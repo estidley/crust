@@ -1,0 +1,62 @@
+<!doctype html><html><head><title>shadow</title><style>
+p{color:rgb(1,2,3)} x-card::part(title){color:rgb(9,8,7)} x-late:not(:defined){width:33px;display:block} x-late:defined{width:44px;display:block}
+body{margin:0;font:16px/20px sans-serif} #wide{width:300px}
+</style></head><body>
+<div id=wide><x-card id=card class=one><p id=light>light</p><b slot=head id=head>head</b><i slot=none id=none>none</i></x-card></div>
+<x-late id=late></x-late>
+<div id=declared><template shadowrootmode=open><style>span{color:rgb(5,5,5)}</style><span>from text</span><slot></slot></template><em>kept</em></div>
+<div id=after style="height:10px"></div>
+<script>
+var R={},P=[];
+function T(n,f){P.push((async()=>{try{R[n]=await f()}catch(e){R[n]="threw "+e.name}})())}
+var $=id=>document.getElementById(id), css=(e,p)=>getComputedStyle(e)[p], box=e=>{let b=e.getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round)};
+var tick=()=>new Promise(y=>setTimeout(y,30));
+(async()=>{
+ let log=[];
+ class Card extends HTMLElement{
+  constructor(){super();this.r=this.attachShadow({mode:"open"});this.r.innerHTML=`<style>:host{display:block;padding:10px}:host(.one){padding:20px}p{color:rgb(4,5,6)}::slotted(p){margin:0;color:rgb(7,7,7)}.box{height:30px}::slotted(b){color:rgb(3,3,3)}</style><div class=box id=in part=title>inside<p id=own>own</p></div><slot name=head id=sh></slot><slot id=sd><u id=fall>fallback</u></slot>`;}
+  connectedCallback(){log.push("in")} disconnectedCallback(){log.push("out")}
+ }
+ customElements.define("x-card",Card);
+ let c=$("card"),r=c.shadowRoot;
+ T("root",()=>[r instanceof ShadowRoot,r instanceof DocumentFragment,r.nodeType,r.nodeName,r.mode,r.host===c,r.parentNode===null,String(r)]);
+ T("hidden from outside",()=>[document.getElementById("in")===null,document.querySelector("#own")===null,document.querySelectorAll("p").length,c.childNodes.length,c.children.length,c.textContent,c.innerHTML.length,c.querySelector("slot")===null]);
+ T("inside",()=>[r.getElementById("in").id,r.querySelector(".box>p").id,r.querySelectorAll("*").length,r.childNodes.length,r.firstElementChild.localName,r.lastElementChild.id,r.contains(r.getElementById("own")),c.contains(r.getElementById("own"))]);
+ T("ways up",()=>{let o=r.getElementById("own");return [o.parentNode.id,o.parentElement.id,r.getElementById("in").parentNode===r,r.getElementById("in").parentElement===null,o.getRootNode()===r,o.getRootNode({composed:true})===document,o.isConnected,r.isConnected,o.closest("x-card")===null,$("light").parentNode===c,$("light").closest("x-card")===c]});
+ T("slots",()=>[$("light").assignedSlot.id,$("head").assignedSlot.id,$("none").assignedSlot,r.getElementById("sd").assignedNodes().length,r.getElementById("sd").assignedElements().map(e=>e.id),r.getElementById("sh").assignedElements()[0].id]);
+ T("styles",()=>[css($("light"),"color"),css(r.getElementById("own"),"color"),css($("head"),"color"),css(c,"display"),css(c,"paddingTop"),css(r.getElementById("in"),"color"),css($("sd")||r.getElementById("sd"),"display")]);
+ T("boxes",()=>[box(c),box(r.getElementById("in")),box($("light")),box($("head")),box($("none")),box($("after"))]);
+ await Promise.all(P);P=[];
+ T("host class",()=>{c.className="two";let a=css(c,"paddingTop");c.className="one";return [a,css(c,"paddingTop")]});
+ await Promise.all(P);P=[];
+ let changes=[];r.addEventListener("slotchange",e=>changes.push(e.target.id));await tick();
+ T("slotchange",async()=>{changes.length=0;$("none").slot="head";let n=document.createElement("s");n.textContent="new";c.append(n);await tick();let a=changes.slice().sort();$("none").slot="none";n.remove();await tick();return [a,changes.length,r.getElementById("sh").assignedNodes().map(e=>e.id)]});
+ await Promise.all(P);P=[];
+ T("fallback",()=>{let d=document.createElement("x-card");document.body.append(d);let q=d.shadowRoot.getElementById("fall"),a=box(q)[2]>0;let f=d.shadowRoot.getElementById("sd").assignedNodes({flatten:true}).length;d.append("x");let b=box(q)[2]>0;d.textContent="";let e=box(q)[2]>0;d.remove();return [a,f,b,e]});
+ T("order",()=>log.join());
+ await Promise.all(P);P=[];
+ T("events",()=>{let l=[],o=r.getElementById("own"),say=w=>e=>l.push(w+":"+(e.target.id||e.target.localName)+":"+e.eventPhase+":"+e.composedPath().length);
+  let hs=[[o,"own"],[r,"root"],[c,"host"],[document,"doc"]].map(([t,w])=>{let h=say(w);t.addEventListener("ping",h);return [t,h]});
+  o.dispatchEvent(new Event("ping",{bubbles:true,composed:true}));l.push("|");o.dispatchEvent(new Event("ping",{bubbles:true}));l.push("|");o.dispatchEvent(new Event("ping",{composed:true}));l.push("|");$("light").dispatchEvent(new Event("ping",{bubbles:true}));hs.forEach(([t,h])=>t.removeEventListener("ping",h));return l.join(" ")});
+ T("click",()=>{let l=[];let h=e=>l.push(e.target.id,e.composedPath()[0].id);document.addEventListener("click",h);r.getElementById("own").click();document.removeEventListener("click",h);return l});
+ T("closed",()=>{let d=document.createElement("div");document.body.append(d);let s=d.attachShadow({mode:"closed"});s.innerHTML="<slot></slot><a>x</a>";d.append("t");let n=0;document.addEventListener("pong",e=>n=e.composedPath().length,{once:true});s.querySelector("a").dispatchEvent(new Event("pong",{bubbles:true,composed:true}));let v=[d.shadowRoot,s.mode,d.firstChild.assignedSlot,n];d.remove();return v});
+ T("focus",()=>{let d=document.createElement("div");document.body.append(d);let s=d.attachShadow({mode:"open"});s.innerHTML="<input id=f>";s.getElementById("f").focus();let v=[document.activeElement===d,s.activeElement&&s.activeElement.id];d.remove();return v});
+ T("point",()=>{let b=r.getElementById("in").getBoundingClientRect();return [document.elementFromPoint(b.x+3,b.y+3).id,r.elementFromPoint(b.x+3,b.y+3).id]});
+ T("no second root",()=>c.attachShadow({mode:"open"}));
+ T("not on images",()=>document.createElement("img").attachShadow({mode:"open"}));
+ T("needs a mode",()=>document.createElement("div").attachShadow({}));
+ await Promise.all(P);P=[];
+ T("sheets",()=>{let s=new CSSStyleSheet();s.replaceSync("div{width:77px}");let d=document.createElement("div");document.body.append(d);let q=d.attachShadow({mode:"open"});q.innerHTML="<div>x</div>";q.adoptedStyleSheets=[s];let a=css(q.firstChild,"width"),o=css($("declared"),"width");s.insertRule("div{height:21px}",1);let b=css(q.firstChild,"height");s.replaceSync("div{width:78px}");let e=css(q.firstChild,"width");q.adoptedStyleSheets=[];let f=css(q.firstChild,"width")!=="78px";document.adoptedStyleSheets=[s];let g=css($("declared"),"width");document.adoptedStyleSheets=[];d.remove();return [a,o!=="77px",b,e,f,g,css($("declared"),"width")!=="78px",s.cssRules.length]});
+ T("manual",async()=>{let d=document.createElement("div");d.innerHTML="<i>1</i><b>2</b>";document.body.append(d);let s=d.attachShadow({mode:"open",slotAssignment:"manual"});s.innerHTML="<slot id=m1></slot><slot id=m2></slot>";let a=s.getElementById("m1"),b=s.getElementById("m2");let z=a.assignedNodes().length;a.assign(d.lastChild);b.assign(d.firstChild);let v=[z,a.assignedNodes()[0].localName,b.assignedNodes()[0].localName,box(d.lastChild)[0]<box(d.firstChild)[0]];d.remove();return v});
+ T("declared",()=>{let d=$("declared"),s=d.shadowRoot;return [!!s,s&&s.querySelector("span").textContent,s&&css(s.querySelector("span"),"color"),d.querySelector("template")===null,d.textContent.trim(),s&&s.querySelector("slot").assignedElements()[0].localName]});
+ T("defined",async()=>{let a=box($("late"))[2];customElements.define("x-late",class extends HTMLElement{});return [a,box($("late"))[2],document.querySelectorAll(":defined").length>5]});
+ T("nested",()=>{let d=document.createElement("div");document.body.append(d);let s=d.attachShadow({mode:"open"});s.innerHTML="<section><slot></slot></section>";let q=s.firstChild.attachShadow({mode:"open"});q.innerHTML="<style>::slotted(*){color:red}</style><h1 style='margin:0'><slot></slot></h1>";d.innerHTML="<span>deep</span>";let e=d.firstChild;let v=[css(e,"fontSize"),box(e)[3]>25,q.querySelector("slot").assignedNodes({flatten:true})[0]===e,q.querySelector("slot").assignedNodes()[0].localName];d.remove();return v});
+ T("part",()=>{let d=document.createElement("x-card");document.body.append(d);let v=css(d.shadowRoot.getElementById("in"),"color");d.remove();return v});
+ T("moving",()=>{let o=r.getElementById("own"),was=o.parentNode;document.body.append(o);let a=[css(o,"color"),document.getElementById("own")===o,r.getElementById("own")===null];was.append(o);return [...a,css(o,"color"),document.getElementById("own")===null]});
+ T("innerHTML again",()=>{let before=box($("light"))[3]>0;let h=r.innerHTML;r.innerHTML="<p>bare</p>";let gone=box($("light"))[2];r.innerHTML=h;return [before,gone,box($("light"))[2]>0,$("light").assignedSlot.id,box(c)]});
+ T("clone",()=>{let d=$("declared").cloneNode(true);return [d.shadowRoot,d.children.length]});
+ T("inherits",()=>{c.style.color="rgb(50,60,70)";let v=css(r.getElementById("sd"),"color");c.style.color="";return v});
+ await Promise.all(P);
+ document.title="done";fetch("/report?"+encodeURIComponent(JSON.stringify(R)));
+})();
+</script></body></html>

@@ -50,6 +50,7 @@ before signing in to anything with this version.
 | `native/src/canvas` | Canvas drawing, and WebGL on its branch |
 | `native/boa` | The script engine, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added |
+| `tools/compare` | Opens test pages in both versions and compares them |
 
 `native/` is a workspace of its own, so run its commands from that folder.
 
@@ -89,6 +90,10 @@ The script engine's own tests need a checkout of the Boa version pinned in
 cargo test -p boa_engine -p boa_gc -p boa_string --features annex-b,intl_bundled --lib
 ```
 
+[`tools/compare`](../tools/compare/README.md) shows where the all-Rust version
+differs from Chromium. Run its pages after every change to what pages can do, and
+add a page for each new feature.
+
 Follow the [rules for speed claims](DESIGN.md#rules-for-speed-claims) when you
 measure something. Use a release build, and let nothing compile meanwhile.
 
@@ -118,14 +123,18 @@ What's left:
      `getExtension`.
    - List only extensions that really work.
    - Keep `createNothing` away from pages. It only fills a gap in a table.
-2. Compare a test page with Chromium: triangles, textures, depth, both versions
-   of WebGL, errors, and wrong calls that must not crash.
+2. Add a WebGL page to `tools/compare`, with triangles, textures, depth, both versions
+   of WebGL, errors, and wrong calls that must not crash. Both browsers should
+   give the same answers.
 3. Update the design notes, and merge the branch.
 
 ### 2. Use less memory on heavy pages
 
 The GitHub page is the one to measure. Styles and pictures take about 45 MB each,
 and scripts add almost nothing.
+
+Workers are worth a look too. In a single run, the `worker` page needed 197 MB,
+and 141 MB in Chromium.
 
 ### 3. Compare again
 

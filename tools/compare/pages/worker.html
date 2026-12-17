@@ -1,0 +1,24 @@
+<!doctype html><title>worker</title><script>
+(async()=>{const R=[];const T=async(n,f)=>{let v;try{v=await Promise.race([f(),new Promise(r=>setTimeout(()=>r("no answer"),900))])}catch(e){v="threw "+(e.name||e)}R.push(n+"="+JSON.stringify(v));document.title=n};
+const w=new Worker("work.js",{name:"toast"});const ask=(m,t)=>new Promise((ok,no)=>{w.onmessage=e=>ok(e.data);w.onerror=e=>{e.preventDefault();no({name:"error event "+/oops/.test(e.message)})};w.postMessage(m,t)});
+await T("types",()=>ask("types"));await T("part",()=>ask("part"));await T("echo",()=>ask({a:[1,"x",null,true],b:{c:1.5}}));
+await T("rich",async()=>{const d=new Date(5),r=await ask({d,m:new Map([[1,{z:2}]]),s:new Set([3]),u:new Uint8Array([1,2,255]),n:9n,r:/a/gi,x:undefined,nan:NaN});return[r.d.getTime(),r.m.get(1).z,r.s.has(3),[...r.u],String(r.n),String(r.r),"x" in r,Number.isNaN(r.nan)]});
+await T("cycle",async()=>{const a={n:1};a.me=a;const r=await ask(a);return r.me===r&&r!==a});
+await T("transfer",async()=>{const b=new ArrayBuffer(8);const r=await ask(b,[b]);return[b.byteLength,r.byteLength]});
+await T("function",()=>ask(()=>1));await T("element",()=>ask(document.body));
+await T("throw",()=>ask("throw"));await T("fetch",()=>ask("fetch"));await T("timer",()=>ask("timer"));await T("name",()=>ask("name"));
+await T("background",async()=>{let ticks=0;const i=setInterval(()=>ticks++,10);const r=await ask("busy");clearInterval(i);return[r,ticks>5]});
+await T("close",()=>ask("close"));await T("after close",async()=>{w.postMessage("part");return await Promise.race([new Promise(r=>w.onmessage=e=>r(e.data)),new Promise(r=>setTimeout(()=>r("quiet"),200))])});
+await T("blob",()=>new Promise(r=>{const b=new Worker(URL.createObjectURL(new Blob(["onmessage=e=>postMessage(e.data+1)"])));b.onmessage=e=>{r(e.data);b.terminate()};b.postMessage(1)}));
+await T("module",()=>new Promise(r=>{const b=new Worker("mod.js",{type:"module"});b.onmessage=e=>r(e.data);b.postMessage(2)}));
+await T("blob module",()=>new Promise(r=>{const b=new Worker(URL.createObjectURL(new Blob(["import {twice} from '"+new URL("twice.js",location.href)+"';postMessage(twice(21))"],{type:"text/javascript"})),{type:"module"});b.onmessage=e=>r(e.data);b.onerror=e=>r("error "+e.message)}));
+await T("listener",()=>new Promise(r=>{const b=new Worker("work.js");let n=0;b.addEventListener("message",()=>n++);b.onmessage=()=>setTimeout(()=>r(n),50);b.postMessage(1)}));
+await T("flood",()=>new Promise(r=>{const b=new Worker("work.js");let n=0,sum=0;b.onmessage=e=>{sum+=e.data;if(++n===500)r(sum)};for(let i=0;i<500;i++)b.postMessage(i)}));
+await T("errors",()=>new Promise(r=>{const b=new Worker("work.js");let n=0;b.onerror=e=>{e.preventDefault();n++};b.onmessage=e=>r([n,e.data]);for(let i=0;i<5;i++)b.postMessage("throw");b.postMessage("part")}));
+await T("message text",()=>new Promise(r=>{const b=new Worker("work.js");b.onerror=e=>{e.preventDefault();r(e.message)};b.postMessage("throw")}));
+await T("buffer transfer",()=>{const b=new Uint8Array([1,2,3]).buffer,c=b.transfer(2);return[b.byteLength,b.detached,c.byteLength]});
+await T("wasm buffer stays",async()=>{const m=new WebAssembly.Memory({initial:1});try{m.buffer.transfer()}catch(e){return[e.name,m.buffer.byteLength]}});
+await T("missing",()=>new Promise(r=>{const b=new Worker("nothere.js");b.onerror=()=>r("error")}));
+await T("elsewhere",async()=>new Worker("https://example.com/a.js"));
+fetch("/report?"+encodeURIComponent(JSON.stringify({R})))})()
+</script>

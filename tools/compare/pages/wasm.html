@@ -1,0 +1,30 @@
+<!doctype html><title>wasm</title><pre id=o></pre><script>
+(async()=>{const R=[];const T=async(n,f)=>{let v;try{v=await f()}catch(e){v="threw "+e.constructor.name}R.push(n+"="+(typeof v==="bigint"?v+"n":JSON.stringify(v)))};
+let seen=[];const token={x:1};const env={log:(a,b)=>{seen.push([a,b]);return a*2+.9},big:(v)=>v*3n,give:(v)=>[v],base:42};
+const bytes=await(await fetch("test.wasm")).arrayBuffer();
+await T("validate",()=>[WebAssembly.validate(bytes),WebAssembly.validate(new Uint8Array([1,2,3]))]);
+await T("bad",()=>new WebAssembly.Module(new Uint8Array([0,97,115,109,9,9,9,9])));
+await T("missing import",()=>WebAssembly.instantiate(bytes,{env:{}}));
+await T("no imports",()=>WebAssembly.instantiate(bytes));
+const{module,instance}=await WebAssembly.instantiate(bytes,{env});const x=instance.exports;
+await T("imports",()=>WebAssembly.Module.imports(module));await T("exports",()=>WebAssembly.Module.exports(module));
+await T("add",()=>[x.add(2,3),x.add(2147483647,1),x.add("7",1.9),x.add.length,x.add.name]);
+await T("fib",()=>x.fib(20));await T("log",()=>[x.callLog(21),seen]);await T("big",()=>x.callBig(2n**62n));await T("big number",()=>x.callBig(5));
+await T("extern",()=>{const r=x.callGive(token);return[r[0]===token,x.callGive(null),x.callGive(undefined)]});
+await T("memory",()=>{const b=new Uint8Array(x.memory.buffer);b[8]=74;return[b.length,String.fromCharCode(...b.slice(8,13)),x.memory.buffer===x.memory.buffer,x.memory instanceof WebAssembly.Memory]});
+await T("grow",()=>{const old=x.memory.buffer;return[x.grow(),old.byteLength,x.memory.buffer.byteLength,String.fromCharCode(new Uint8Array(x.memory.buffer)[8]),x.memory.grow(1),x.memory.buffer.byteLength]});
+await T("grow too far",()=>x.memory.grow(100));
+await T("base",()=>x.base());await T("trap",()=>x.trap());await T("both",()=>x.both());
+await T("table",()=>[x.table.length,x.table.get(0),x.table.get(1)===x.add,x.table.get(2)===x.fib,x.indirect(1)]);
+await T("table set",()=>{x.table.set(3,x.add);return[x.indirect(3),x.table.grow(2),x.table.length]});
+await T("table wrong",()=>x.table.set(0,()=>1));await T("table far",()=>x.table.get(99));await T("null call",()=>x.indirect(0));
+await T("global",()=>{x.bump();const a=x.count.value;x.count.value=9;x.bump();return[a,x.count.value,+x.count]});
+await T("global const",()=>{const g=new WebAssembly.Global({value:"f64"},1.5);g.value=2});await T("global big",()=>new WebAssembly.Global({value:"i64",mutable:true}).value);
+await T("import throws",()=>{const y=new WebAssembly.Instance(module,{env:{...env,log(){throw new RangeError("mine")}}}).exports;try{y.callLog(1)}catch(e){return e.message+e.constructor.name}});
+await T("nested",()=>{let y;y=new WebAssembly.Instance(module,{env:{...env,log:(a)=>a>0?y.callLog(a-1)+1:100}}).exports;return y.callLog(50)});
+await T("own memory",()=>{const m=new WebAssembly.Memory({initial:2,maximum:3});const b=m.buffer;return[b.byteLength,m.grow(1),b.byteLength,m.buffer.byteLength]});
+await T("streaming",async()=>{try{return(await WebAssembly.instantiateStreaming(fetch("test.wasm"),{env})).instance.exports.add(1,1)}catch(e){return e.constructor.name}});
+await T("names",()=>[String(WebAssembly),String(module),Object.isFrozen(x),new WebAssembly.RuntimeError("a")+""]);
+let t=performance.now();x.fib(30);const ms=performance.now()-t;
+document.getElementById("o").textContent=R.join("\n");fetch("/report?"+encodeURIComponent(JSON.stringify({ms:Math.round(ms),R})))})()
+</script>

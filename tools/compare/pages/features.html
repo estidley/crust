@@ -1,0 +1,28 @@
+<!doctype html><html><head><title>Feature test</title><style>
+:root{--c:#D87839}body{margin:0;font:16px sans-serif;background:#FFF6E9;color:#302019}
+header{display:flex;justify-content:space-between;align-items:center;background:var(--c);color:#fff;padding:12px 20px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:20px}
+.card{background:#fff;border-radius:12px;padding:16px;box-shadow:0 2px 8px #0003;min-height:70px}
+.grad{background:linear-gradient(90deg,#FFD58B,#D87839)}.pos{position:relative}.pos b{position:absolute;right:8px;bottom:8px}
+.t{transform:rotate(-4deg)}pre{margin:20px;font:13px monospace}
+</style></head><body><header><strong>Crust</strong><nav>Tabs &middot; Settings</nav></header>
+<div class=grid><div class=card>Grid 1</div><div class="card grad">Gradient</div><div class="card pos">Positioned<b>corner</b></div>
+<div class="card t">Rotated</div><div class=card><svg width=40 height=40><circle cx=20 cy=20 r=18 fill="#D87839"/></svg></div><div class=card><button>Button</button> <input value=text size=8></div></div>
+<pre id=o>scripts did not run</pre><script>
+var R=[],T=function(n,f){try{R.push((f()?"ok   ":"FAIL ")+n)}catch(e){R.push("FAIL "+n+" ("+e.message+")")}};
+T("let, arrow, template",()=>{let a=2;return `${a*2}`==="4"});T("classes, private fields",()=>{class A{#x=3;get x(){return this.#x}}return new A().x===3});
+T("optional chaining, ??",()=>(({}).a?.b??5)===5);T("destructuring, spread",()=>{let[a,...b]=[1,2,3];return b.length===2});
+T("Map, Set, Proxy",()=>new Proxy({},{get:()=>7}).q===7&&new Set([1,1]).size===1);T("BigInt",()=>2n**64n===18446744073709551616n);
+T("regex lookbehind, named",()=>/(?<=\$)(?<n>\d+)/.exec("$42").groups.n==="42");T("Intl numbers",()=>new Intl.NumberFormat("en-US").format(1234567)==="1,234,567");
+T("DOM create, query",()=>{let d=document.createElement("div");d.className="zz";document.body.append(d);return document.querySelector(".zz")===d});
+T("innerHTML",()=>{let d=document.createElement("div");d.innerHTML="<b>x</b>";return d.firstChild.tagName==="B"});
+T("classList, dataset",()=>{let d=document.createElement("div");d.classList.add("q");d.dataset.fooBar="1";return d.getAttribute("data-foo-bar")==="1"});
+T("events, capture",()=>{let s="",p=document.createElement("div"),c=document.createElement("i");p.append(c);document.body.append(p);p.addEventListener("x",()=>s+="c",true);c.addEventListener("x",()=>s+="t");c.dispatchEvent(new Event("x",{bubbles:true}));return s==="ct"});
+T("getComputedStyle grid",()=>getComputedStyle(document.querySelector(".grid")).display==="grid");T("layout sizes",()=>document.querySelector("header").getBoundingClientRect().width>200);
+T("localStorage",()=>{localStorage.setItem("a","1");return localStorage.getItem("a")==="1"});T("fetch",()=>typeof fetch==="function");
+T("MutationObserver",()=>typeof MutationObserver==="function");T("IntersectionObserver",()=>typeof IntersectionObserver==="function");T("custom elements",()=>typeof customElements==="object"&&!!customElements.define);
+T("shadow DOM",()=>!!document.createElement("div").attachShadow({mode:"open"}));T("canvas 2D",()=>!!document.createElement("canvas").getContext("2d"));T("WebGL",()=>!!document.createElement("canvas").getContext("webgl"));
+T("WebAssembly",()=>typeof WebAssembly==="object");T("Worker",()=>typeof Worker==="function");T("WebSocket",()=>typeof WebSocket==="function");T("video element",()=>typeof document.createElement("video").play==="function");
+T("IndexedDB",()=>typeof indexedDB==="object"&&!!indexedDB);
+document.getElementById("o").textContent=R.join("\n");var S=R.filter(x=>x[0]=="o").length+" of "+R.length;fetch("/report?"+encodeURIComponent(S+" | failed: "+R.filter(x=>x[0]=="F").map(x=>x.slice(5).split(" (")[0]).join(", ")));
+</script></body></html>

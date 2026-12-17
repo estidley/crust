@@ -405,6 +405,7 @@ pub fn Window() -> Element {
         "file" => ("File", icon!("site-info")),
         _ => ("", icon!("search")),
     };
+    let blank = url.as_str() == NEW_TAB;
     let address = typed().unwrap_or_else(|| match url.as_str() {
         NEW_TAB => String::new(),
         url => url.to_owned(),
@@ -478,7 +479,9 @@ pub fn Window() -> Element {
                     onmounted: move |event: Event<MountedData>| {
                         bar.set(event.downcast::<NodeHandle>().cloned());
                         // The first tab opened before there was a bar.
-                        spawn(async move { focus_bar(()) });
+                        if blank {
+                            spawn(async move { focus_bar(()) });
+                        }
                     },
                     onfocus: move |_| {
                         if let Some(bar) = bar() {

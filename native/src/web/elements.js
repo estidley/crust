@@ -20,6 +20,11 @@
         makeInterface(`HTML${name}Element`, elementProto, (thing) => list.includes(thing.localName));
     }
     makeInterface("SVGElement", elementProto, (thing) => thing.namespaceURI === "http://www.w3.org/2000/svg");
+    // The engine has none of these, but pages ask whether things are one.
+    for (const name of ["DocumentType", "ProcessingInstruction", "Attr", "NamedNodeMap", "DOMTokenList", "HTMLObjectElement", "HTMLEmbedElement", "HTMLMapElement"]) {
+        if (missing(name)) makeInterface(name, {}, () => false);
+    }
+    for (const name of ["SVGSVGElement", "SVGGraphicsElement"]) makeInterface(name, elementProto, (thing) => thing instanceof SVGElement);
     makeInterface("CharacterData", nodeProto, (thing) => [3, 4, 8].includes(thing.nodeType));
     makeInterface("DocumentFragment", nodeProto, (thing) => thing.nodeType === 11);
     makeInterface("NodeList", Array.prototype, Array.isArray);

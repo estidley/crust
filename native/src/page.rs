@@ -12,9 +12,10 @@ use blitz_html::HtmlProvider;
 use blitz_traits::events::{UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider, NavigationTarget};
 use blitz_traits::net::{Body, Method, Request, Url};
-use blitz_traits::shell::{ShellProvider, Viewport};
+use blitz_traits::shell::{ClipboardError, ShellProvider, Viewport};
 use blitz_vibey_script::ScriptDocument;
 use dioxus_native::SubDocumentAttr;
+use dioxus_native::winit::cursor::CursorIcon;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -83,6 +84,35 @@ pub struct Surroundings {
     pub orders: Orders,
     pub tab: u64,
     pub turn: u64,
+}
+
+/// What a page may do with the window: everything but running it.
+struct PageShell(Arc<dyn ShellProvider>);
+
+impl ShellProvider for PageShell {
+    fn request_redraw(&self) {
+        self.0.request_redraw();
+    }
+
+    fn set_cursor(&self, icon: Option<CursorIcon>) {
+        self.0.set_cursor(icon);
+    }
+
+    fn set_ime_enabled(&self, is_enabled: bool) {
+        self.0.set_ime_enabled(is_enabled);
+    }
+
+    fn set_ime_cursor_area(&self, x: f32, y: f32, width: f32, height: f32) {
+        self.0.set_ime_cursor_area(x, y, width, height);
+    }
+
+    fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
+        self.0.request_clipboard_text()
+    }
+
+    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
+        self.0.set_clipboard_text(text)
+    }
 }
 
 /// Follows links. It knows its own page, so a page can't pass for another one.
@@ -155,7 +185,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),
         navigation_provider: Some(Arc::new(links)),
-        shell_provider: Some(shell),
+        shell_provider: Some(Arc::new(PageShell(shell))),
         html_parser_provider: Some(Arc::new(HtmlProvider)),
         font_ctx: Some(fonts),
         ua_stylesheets: vec![

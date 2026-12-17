@@ -1,6 +1,7 @@
 use arrayvec::ArrayVec;
 use itertools::Itertools;
 use std::{cell::Cell, fmt};
+use thin_vec::ThinVec;
 
 use boa_gc::GcRefCell;
 use boa_macros::{Finalize, Trace};
@@ -41,14 +42,16 @@ pub(crate) struct InlineCache {
     pub(crate) name: JsString,
 
     /// Multiple cached shape-to-slot entries.
-    pub(crate) entries: GcRefCell<ArrayVec<CacheEntry, PIC_CAPACITY>>,
+    ///
+    /// Most code never runs, so this takes no memory before it does.
+    pub(crate) entries: GcRefCell<ThinVec<CacheEntry>>,
 
     /// Whether this access site has seen too many shapes and should no longer be cached.
     #[unsafe_ignore_trace]
     pub(crate) megamorphic: Cell<bool>,
 
     /// What happened when setting the property added it. Once this is full, nothing more is learned.
-    pub(crate) added: GcRefCell<ArrayVec<Addition, PIC_CAPACITY>>,
+    pub(crate) added: GcRefCell<ThinVec<Addition>>,
 }
 
 /// How an object changes when a property is added to it. Constructors do this all the time, and
@@ -154,15 +157,15 @@ impl InlineCache {
     pub(crate) fn new(name: JsString) -> Self {
         Self {
             name,
-            entries: GcRefCell::new(ArrayVec::new()),
+            entries: GcRefCell::new(ThinVec::new()),
             megamorphic: Cell::new(false),
-            added: GcRefCell::new(ArrayVec::new()),
+            added: GcRefCell::new(ThinVec::new()),
         }
     }
 
     /// Whether there's space to remember more.
     pub(crate) fn learns(&self) -> bool {
-        !self.added.borrow().is_full()
+        self.added.borrow().len() < PIC_CAPACITY
     }
 
     /// Remembers what adding the property did to an object.
@@ -171,7 +174,8 @@ impl InlineCache {
         if let Some(new) = Addition::new(before, object, name) {
             let mut added = self.added.borrow_mut();
             added.retain(|old| !same(&old.before, &new.before));
-            if !added.is_full() {
+            if added.len() < PIC_CAPACITY {
+                added.reserve_exact(1);
                 added.push(new);
             }
         }
@@ -212,23 +216,25 @@ impl InlineCache {
         let mut entries = self.entries.borrow_mut();
 
         // Make space by forgetting shapes that are gone.
-        if entries.is_full() {
+        if entries.len() == PIC_CAPACITY {
             entries.retain(|entry| entry.shape.is_alive());
         }
 
-        // Add a new entry if there's space.
-        if entries
-            .try_push(CacheEntry {
-                shape: shape.into(),
-                address: shape.to_addr_usize(),
-                slot,
-            })
-            .is_err()
-        {
+        if entries.len() == PIC_CAPACITY {
             // Polymorphic cache is full, transition to megamorphic.
             self.megamorphic.set(true);
-            entries.clear();
+            *entries = ThinVec::new();
+            return;
         }
+        if entries.is_empty() {
+            // Most places only ever see one shape.
+            entries.reserve_exact(1);
+        }
+        entries.push(CacheEntry {
+            shape: shape.into(),
+            address: shape.to_addr_usize(),
+            slot,
+        });
     }
 
     /// Returns the cached slot for a shape.

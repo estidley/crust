@@ -61,6 +61,8 @@ than JavaScript, such as `fetch`, cookies or `WebSocket`, it sends a message to
 - Lists, typed arrays, and properties that an object gets in its constructor
   skip the general rules when nothing special is involved. So do calls to `Math`,
   canvas and WebGL functions.
+- Looking at an object doesn't count another reference to it, and interpreted and
+  compiled code share the same short way to properties they have seen before.
 
 **WebAssembly.** [Wasmtime](https://wasmtime.dev) turns it into machine code, with
 the same Cranelift. `src/wasm.rs` and `src/web/wasm.js` connect it to pages. In a
@@ -76,7 +78,7 @@ a transaction. `src/web/database.js` has the rules. On a page with 37 checks, on
 the moment at which one event arrives differs from Chromium.
 
 **Canvas.** `src/canvas/` draws with [tiny-skia](https://github.com/linebender/tiny-skia)
-on the processor, and scripts call it directly. `blitz/` holds two parts of Blitz
+on the processor, and scripts call it directly. `blitz/` holds three parts of Blitz
 with the small openings this needs. On a page with 40 checks, everything that
 differs from Chromium is rounding at edges, plus a few places where Chromium
 doesn't follow the standard. Many small steps are as fast as in Chromium or
@@ -123,30 +125,32 @@ each time.
 
 **How it compares.** Measured on 17 December 2026, on one Windows 11 computer.
 One browser at a time, fresh profiles, the same pages, and a window of 1280 by
-900. The script test is the middle of at least five rounds, the rest is one or two.
+900. The script test is the middle of at least ten rounds, the rest is one to
+three.
 
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | 27 | 27 |
-| Script speed test | 59 ms | 60 ms |
+| Script speed test | 59 ms | 59 ms |
 | WebGL, 3,000 cubes | **165 frames a second** | 120 |
-| Window opens | about 390 ms | **about 110 ms** |
-| Memory, example.com | 122 MB | **114 MB** |
-| Memory, Hacker News | 126 MB | **117 MB** |
+| Window opens | about 420 ms | **about 120 ms** |
+| Memory, example.com | 124 MB | **114 MB** |
+| Memory, Hacker News | 127 MB | **116 MB** |
 | Memory, the Rust book | 139 MB | **135 MB** |
-| Memory, a GitHub page | **231 MB** | 303 MB |
-| Memory, a page with workers | **144 MB** | 194 MB |
+| Memory, a GitHub page | **232 MB** | 304 MB |
+| Memory, a page with workers | **144 MB** | 193 MB |
 | Size on disk | 423 MB | **85 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in about half a second later. `src/app.rs` does this. Both times are the middle of
-eleven starts. The first start after a break is slower, at 0.3 seconds for this
-version and up to 1.3 seconds for Chromium.
+at least nine starts. While the computer is busy it's closer to 0.2 seconds. The
+first start after a break is slower, at 0.4 seconds for this version and up to 1.3
+seconds for Chromium.
 
 The script test has five parts, and each version wins some. This one is faster at
 long loops (21 ms against 30) and sorting (11 against 18). Chromium is faster at
-building text (6 ms against 15) and changing the page (2 against 10). Single
-rounds took between 55 and 76 ms here, and between 57 and 67 in Chromium. Scripts that
+building text (7 ms against 14) and changing the page (2 against 11). Single
+rounds took between 54 and 81 ms here, and between 55 and 64 in Chromium. Scripts that
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 

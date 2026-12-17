@@ -23,10 +23,10 @@ less memory.
 
 | Goal | State |
 |---|---|
-| Script speed | Even: 60 ms, Chromium 59 ms, which is less than rounds differ |
-| Window opens | Reached: about 110 ms |
+| Script speed | Even: both 59 ms, though rounds differ by 10 ms |
+| Window opens | Reached: about 120 ms |
 | Page features | Reached: 27 of 27 |
-| Memory | Better on simple pages. A GitHub page needs 303 MB, Chromium 231 MB |
+| Memory | Better on simple pages. A GitHub page needs 304 MB, Chromium 232 MB |
 
 [The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
 list of what doesn't work yet. Read the part about pages sharing one process
@@ -48,7 +48,7 @@ before signing in to anything with this version.
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
 | `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, with a compiler added |
-| `native/blitz` | The page layout engine, with shadow DOM added |
+| `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
 | `tools/compare` | Opens test pages in both versions and compares them |
 
 `native/` is a workspace of its own, so run its commands from that folder.
@@ -77,8 +77,9 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --release
 
-# In native/, after a change to the layout engine
+# In native/, after a change to the layout engine or the painter
 cargo test --release -p blitz-dom --lib
+cargo test --release -p blitz-paint --lib
 ```
 
 The script engine's own tests need a checkout of the Boa version pinned in
@@ -103,7 +104,7 @@ measure something. Use a release build, and let nothing compile meanwhile.
 The GitHub page is the one to measure. Styles and pictures take about 45 MB each,
 and scripts add almost nothing.
 
-Workers are worth a look too. The `worker` page needs 194 MB, and 144 MB in
+Workers are worth a look too. The `worker` page needs 193 MB, and 144 MB in
 Chromium.
 
 ### 2. Make more kinds of scripts fast
@@ -114,10 +115,10 @@ nanoseconds:
 
 | Step | Chromium | All-Rust |
 |---|---|---|
-| Write to a `Float32Array` | 1 | 10 to 30 |
-| `Math.cos` | 21 | 90 |
-| A WebGL call, such as `uniform4f` | 35 | 200 |
-| Call a method that changes its object | 3 | 450 |
+| Write to a `Float32Array` | 1 | 10 to 40 |
+| `Math.cos` | 21 | 80 |
+| A WebGL call, such as `uniform4f` | 35 | 140 |
+| Call a method that changes its object | 3 | 350 |
 | Make an object of a class | 4 | 750 |
 
 The compiler in `native/boa/engine/src/vm/jit` calls back into Rust for these, or

@@ -172,7 +172,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 });
             let has_images = styles.as_ref().is_some_and(|styles| {
                 let images = &styles.get_background().background_image.0;
-                images.iter().any(|image| !matches!(image, GenericImage::None))
+                images
+                    .iter()
+                    .any(|image| !matches!(image, GenericImage::None))
             });
             if *color == GenericColor::TRANSPARENT_BLACK && !has_images {
                 root.children.iter().find_map(|id| {

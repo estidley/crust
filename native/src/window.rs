@@ -2,6 +2,7 @@
 
 use crate::First;
 use crate::address::{self, BOOKMARKS, HISTORY, NEW_TAB};
+use crate::app::Events;
 use crate::net::Net;
 use crate::page::{self, Order, Orders, Surroundings};
 use crate::shelf::Shelves;
@@ -14,7 +15,7 @@ use dioxus_native::prelude::*;
 use dioxus_native::winit::event::WindowEvent;
 use dioxus_native::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use dioxus_native::winit::window::ResizeDirection;
-use dioxus_native::{NodeHandle, SubDocumentAttr, use_window, use_window_event};
+use dioxus_native::{NodeHandle, SubDocumentAttr, use_window};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 const STYLE: &str = include_str!("window.css");
 /// The height of the tabs and the toolbar together, as in `window.css`.
-const TOP: f64 = 82.0;
+pub const TOP: f64 = 82.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// The window has no border of its own, so these strips stand in for it.
@@ -320,43 +321,45 @@ pub fn Window() -> Element {
     });
 
     {
-        let shell = Arc::clone(&shell);
+        let (shell, events) = (Arc::clone(&shell), use_context::<Events>());
         let mut held = ModifiersState::empty();
-        use_window_event(move |event, _| match event {
-            WindowEvent::SurfaceResized(_) => {
-                let now = shell.is_window_maximized();
-                if now != *maximized.peek() {
-                    maximized.set(now);
+        use_hook(move || {
+            events.listen(move |event| match event {
+                WindowEvent::SurfaceResized(_) => {
+                    let now = shell.is_window_maximized();
+                    if now != *maximized.peek() {
+                        maximized.set(now);
+                    }
                 }
-            }
-            WindowEvent::ModifiersChanged(new) => held = new.state(),
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                let PhysicalKey::Code(key) = event.physical_key else {
-                    return;
-                };
-                let beside = |by: isize| {
-                    let tabs = tabs.peek();
-                    let at = tabs.iter().position(|tab| tab.id == *active.peek());
-                    let at = at.unwrap_or(0) as isize + by;
-                    tabs[at.rem_euclid(tabs.len() as isize) as usize].id
-                };
-                match (held.control_key(), held.alt_key(), held.shift_key(), key) {
-                    (true, false, false, KeyCode::KeyT) => open_own(NEW_TAB),
-                    (true, false, true, KeyCode::KeyT) => reopen(()),
-                    (true, false, false, KeyCode::KeyW) => close(active()),
-                    (true, false, false, KeyCode::Tab) => switch(beside(1)),
-                    (true, false, true, KeyCode::Tab) => switch(beside(-1)),
-                    (true, false, false, KeyCode::KeyL) => focus_bar(()),
-                    (true, false, false, KeyCode::KeyD) => star(()),
-                    (true, false, false, KeyCode::KeyH) => open_own(HISTORY),
-                    (true, false, false, KeyCode::KeyR) => step(0),
-                    (false, false, false, KeyCode::F5) => step(0),
-                    (false, true, false, KeyCode::ArrowLeft) => step(-1),
-                    (false, true, false, KeyCode::ArrowRight) => step(1),
-                    _ => {}
+                WindowEvent::ModifiersChanged(new) => held = new.state(),
+                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                    let PhysicalKey::Code(key) = event.physical_key else {
+                        return;
+                    };
+                    let beside = |by: isize| {
+                        let tabs = tabs.peek();
+                        let at = tabs.iter().position(|tab| tab.id == *active.peek());
+                        let at = at.unwrap_or(0) as isize + by;
+                        tabs[at.rem_euclid(tabs.len() as isize) as usize].id
+                    };
+                    match (held.control_key(), held.alt_key(), held.shift_key(), key) {
+                        (true, false, false, KeyCode::KeyT) => open_own(NEW_TAB),
+                        (true, false, true, KeyCode::KeyT) => reopen(()),
+                        (true, false, false, KeyCode::KeyW) => close(active()),
+                        (true, false, false, KeyCode::Tab) => switch(beside(1)),
+                        (true, false, true, KeyCode::Tab) => switch(beside(-1)),
+                        (true, false, false, KeyCode::KeyL) => focus_bar(()),
+                        (true, false, false, KeyCode::KeyD) => star(()),
+                        (true, false, false, KeyCode::KeyH) => open_own(HISTORY),
+                        (true, false, false, KeyCode::KeyR) => step(0),
+                        (false, false, false, KeyCode::F5) => step(0),
+                        (false, true, false, KeyCode::ArrowLeft) => step(-1),
+                        (false, true, false, KeyCode::ArrowRight) => step(1),
+                        _ => {}
+                    }
                 }
-            }
-            _ => {}
+                _ => {}
+            });
         });
     }
 

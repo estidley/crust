@@ -481,7 +481,7 @@ pub struct Scripts {
     pub net: Arc<Net>,
     pub page: Url,
     /// Scripts the page names, loaded ahead of time.
-    pub ready: HashMap<Url, String>,
+    pub ready: RefCell<HashMap<Url, String>>,
     /// Short names for modules.
     pub names: HashMap<String, Url>,
     /// The script that runs now.
@@ -547,9 +547,10 @@ impl ScriptFetcher for Scripts {
         if url.scheme() == "crust-bridge" {
             return Ok(self.answer(url));
         }
-        if let Some(code) = self.ready.get(url) {
+        // Scripts can be big, and each one runs only once.
+        if let Some(code) = self.ready.borrow_mut().remove(url) {
             self.current.replace(url.to_string());
-            return Ok(know_place(code.clone(), url));
+            return Ok(know_place(code, url));
         }
         if let Some(to) = self.named(url) {
             return Ok(stand_in(to, &self.fetch(to)?));

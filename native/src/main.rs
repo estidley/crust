@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod address;
+mod app;
 mod asks;
 mod bridge;
 mod cookies;
@@ -10,6 +11,7 @@ mod page;
 mod shelf;
 mod window;
 
+use app::{App, Painter};
 use blitz_dom::{BULLET_FONT, DocumentConfig, FontContext, StyleThreading};
 use blitz_html::HtmlProvider;
 use blitz_shell::{BlitzShellProxy, WindowConfig, create_default_event_loop};
@@ -17,10 +19,7 @@ use blitz_traits::net::{NetProvider, Url};
 use dioxus_native::prelude::VirtualDom;
 use dioxus_native::winit::icon::{Icon, RgbaIcon};
 use dioxus_native::winit::window::Theme;
-use dioxus_native::{
-    DioxusDocument, DioxusNativeApplication, DioxusNativeWindowRenderer, LogicalSize,
-    RendererOptions, WindowAttributes,
-};
+use dioxus_native::{DioxusDocument, LogicalSize, WindowAttributes};
 use linebender_resource_handle::Blob;
 use net::{Net, Parts};
 use shelf::Shelves;
@@ -44,6 +43,7 @@ fn main() {
         // SAFETY: nothing else runs yet that could read it at the same time.
         unsafe { env::set_var(GRAPHICS, "vulkan") };
     }
+    let painter = Painter::new();
     rustls_graviola::default_provider()
         .install_default()
         .expect("nothing else picks the encryption");
@@ -103,9 +103,8 @@ fn main() {
         // In dark mode the engine makes pages dark, but leaves their text black.
         .with_theme(Some(Theme::Light))
         .with_decorations(false);
-    let renderer = DioxusNativeWindowRenderer::with_options(RendererOptions::default());
-    let config = WindowConfig::with_attributes(Box::new(document), renderer, looks);
-    let app = DioxusNativeApplication::new(proxy, queue, config);
+    let config = WindowConfig::with_attributes(Box::new(document), painter, looks);
+    let app = App::new(proxy, queue, config);
     events.run_app(Box::new(app)).expect("the window can open");
 }
 

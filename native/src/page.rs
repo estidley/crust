@@ -218,7 +218,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
     let scripts = Scripts {
         net: Arc::clone(&net),
         page: url.clone(),
-        ready,
+        ready: RefCell::new(ready),
         current: RefCell::default(),
         names: module_names(&script, &url),
     };

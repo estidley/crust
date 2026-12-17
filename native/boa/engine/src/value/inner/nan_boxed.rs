@@ -674,6 +674,13 @@ impl NanBoxedValue {
         }
     }
 
+    /// Returns the object without counting another reference. It is only good while this value is.
+    #[inline(always)]
+    pub(crate) fn object_ref(&self) -> Option<ManuallyDrop<JsObject>> {
+        // SAFETY: It was just checked that this is an object.
+        self.is_object().then(|| unsafe { self.as_object_unchecked() })
+    }
+
     /// Returns the value as a boxed [`JsObject`] without checking the inner tag.
     ///
     /// # Safety

@@ -9,11 +9,10 @@ use crate::{
         number::f64_to_int32,
         typed_array::{element_at, set_number_at},
     },
-    native_function::{NativeFunctionObject, plain_function},
-    object::shape::slot::SlotAttributes,
+    native_function::{NativeFunctionObject, NativeFunctionPointer},
     vm::{
         CompletionRecord,
-        opcode::{Call, Instruction, OPCODE_HANDLERS},
+        opcode::{Call, OPCODE_HANDLERS, known_property, write_known_property},
     },
 };
 use arrayvec::ArrayVec;
@@ -335,32 +334,12 @@ pub(super) extern "C" fn get_property(
     count: u64,
 ) -> u64 {
     let (dst, value) = (registers as u32 as usize, (registers >> 32) as usize);
+    let value = context.vm.get_register(value);
     if let Some(property) = known_property(value, cache as usize, context) {
         context.vm.set_register(dst, property);
         return base(context);
     }
     step(context, at, count)
-}
-
-fn known_property(value: usize, cache: usize, context: &Context) -> Option<JsValue> {
-    let value = context.vm.get_register(value);
-    let object = if value.is_number() {
-        context.intrinsics().constructors().number().prototype()
-    } else {
-        value.as_object()?
-    };
-    let object = object.borrow();
-    let shape = object.shape();
-    let slot = context.vm.frame().code_block.ic[cache].slot(shape)?;
-    if slot.attributes.has_get() {
-        return None;
-    }
-    let index = slot.index as usize;
-    Some(if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-        shape.prototype()?.borrow().properties().storage[index].clone()
-    } else {
-        object.properties().storage[index].clone()
-    })
 }
 
 /// Writes a property of an object whose shape was seen here before. Anything else is left to `step`.
@@ -372,24 +351,14 @@ pub(super) extern "C" fn set_property(
     count: u64,
 ) -> u64 {
     let (value, object) = (registers as u32 as usize, (registers >> 32) as usize);
-    if write_property(value, object, cache as usize, context).is_some() {
+    let (value, object) = (
+        context.vm.get_register(value),
+        context.vm.get_register(object),
+    );
+    if write_known_property(value, object, cache as usize, context).is_some() {
         return base(context);
     }
     step(context, at, count)
-}
-
-fn write_property(value: usize, object: usize, cache: usize, context: &Context) -> Option<()> {
-    let object = context.vm.get_register(object).as_object()?;
-    let value = context.vm.get_register(value);
-    let cache = &context.vm.frame().code_block.ic[cache];
-    let Some(slot) = cache.slot(object.borrow().shape()) else {
-        return cache.add(&object, value).then_some(());
-    };
-    if slot.attributes.is_accessor_descriptor() || slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-        return None;
-    }
-    object.borrow_mut().properties_mut().storage[slot.index as usize] = value.clone();
-    Some(())
 }
 
 /// Reads an element of a list or a typed array. Anything else is left to `step`.
@@ -404,7 +373,7 @@ pub(super) extern "C" fn get_element(context: &mut Context, registers: u64, at: 
 
 fn known_element(key: usize, object: usize, context: &Context) -> Option<JsValue> {
     let index = u32::try_from(context.vm.get_register(key).as_i32()?).ok()?;
-    let object = context.vm.get_register(object).as_object()?;
+    let object = context.vm.get_register(object).object_ref()?;
     if object.is_array() {
         return object.borrow().properties().get_dense_property(index);
     }
@@ -440,62 +409,60 @@ fn stopped(context: &mut Context, record: CompletionRecord) -> u64 {
     0
 }
 
-/// Calls a builtin function the short way, if it can't run any script with these arguments.
+/// Calls a builtin function the short way. Returns `None` for any other function.
 ///
-/// Such a function can't look at the interpreter, so it doesn't need to be on record while it runs.
-fn call_builtin(count: usize, context: &mut Context) -> Option<()> {
+/// Such a function can't look at the interpreter, or can't run any script with these arguments, so
+/// it doesn't need to be on record while it runs.
+fn call_short(count: usize, context: &mut Context) -> Option<JsResult<()>> {
     let start = context.vm.stack.stack.len() - count - 2;
     let [this, function, arguments @ ..] = &context.vm.stack.stack[start..] else {
         return None;
     };
-    let function = function.as_object()?;
+    let function = function.object_ref()?;
     let function = function.downcast_ref::<NativeFunctionObject>()?;
-    let result = if function.f.is(Array::push) {
-        JsValue::new(fast::push(&this.as_object()?, arguments, context)?)
+    let result = if let Some(plain) = function.plain(context) {
+        drop(function);
+        return call_plain(plain, count, context);
     } else if function.f.is(Number::to_string) {
         let [radix] = arguments else { return None };
         let radix = radix.as_i32().filter(|radix| (2..=36).contains(radix))?;
         let number = this.as_i32()?;
         JsValue::new(Number::to_js_string_radix(f64::from(number), radix as u8))
+    } else if function.f.is(Array::push) {
+        JsValue::new(fast::push(&this.as_object()?, arguments, context)?)
     } else {
         return None;
     };
     drop(function);
     context.vm.stack.stack.truncate(start);
     context.vm.stack.push(result);
-    Some(())
+    Some(Ok(()))
 }
 
-/// Calls a function that doesn't need to be on record. Returns `None` for any other.
-fn call_plain(count: usize, context: &mut Context) -> Option<JsResult<()>> {
+fn call_plain(
+    function: NativeFunctionPointer,
+    count: usize,
+    context: &mut Context,
+) -> Option<JsResult<()>> {
     let mut arguments = ArrayVec::<JsValue, 8>::new();
-    let start = context.vm.stack.stack.len() - count - 2;
-    let function = context.vm.stack.stack[start + 1].as_object()?;
-    let function = plain_function(&function, context)?;
     if count > arguments.capacity() {
         return None;
     }
-    arguments.extend(context.vm.stack.stack.drain(start + 2..));
+    let start = context.vm.stack.stack.len() - count;
+    arguments.extend(context.vm.stack.stack.drain(start..));
     context.vm.stack.pop();
     let this = context.vm.stack.pop();
     Some(function(&this, &arguments, context).map(|result| context.vm.stack.push(result)))
 }
 
 /// Calls a function and waits for it. Returns the same as `step`.
-pub(super) extern "C" fn call(context: &mut Context, at: u64, count: u64) -> u64 {
+pub(super) extern "C" fn call(context: &mut Context, at: u64, count: u64, arguments: u64) -> u64 {
     let frames = context.vm.frames.len();
     let frame = context.vm.frame_mut();
     frame.loop_iteration_count = count;
     frame.pc = (at >> 32) as u32;
-    let (instruction, _) = frame.code_block.bytecode.next_instruction(at as u32 as usize);
-    let Instruction::Call { argument_count } = instruction else {
-        unreachable!("only for calls")
-    };
-    if call_builtin(argument_count.into(), context).is_some() {
-        return base(context);
-    }
-    let called = call_plain(argument_count.into(), context)
-        .unwrap_or_else(|| Call::operation(argument_count, context));
+    let called = call_short(arguments as usize, context)
+        .unwrap_or_else(|| Call::operation((arguments as u32).into(), context));
     let error = match called {
         Ok(()) if context.vm.frames.len() == frames => return base(context),
         Ok(()) => {

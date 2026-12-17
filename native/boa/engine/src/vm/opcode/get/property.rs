@@ -85,6 +85,30 @@ fn get_by_name<const LENGTH: bool>(
     Ok(())
 }
 
+/// Reads a property of a value whose shape was seen here before, unless that runs a getter.
+pub(crate) fn known_property(value: &JsValue, cache: usize, context: &Context) -> Option<JsValue> {
+    let constructors = context.intrinsics().constructors();
+    let own = value.object_ref();
+    let object = match &own {
+        Some(object) => object,
+        None if value.is_number() => constructors.number().prototype_ref(),
+        None if value.is_string() => constructors.string().prototype_ref(),
+        None => return None,
+    };
+    let object = object.borrow();
+    let shape = object.shape();
+    let slot = context.vm.frame().code_block.ic[cache].slot(shape)?;
+    if slot.attributes.has_get() {
+        return None;
+    }
+    let index = slot.index as usize;
+    if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+        shape.inherited(index)
+    } else {
+        Some(object.properties().storage[index].clone())
+    }
+}
+
 fn get_by_value<const PUSH_KEY: bool>(
     (dst, key, receiver, object): (
         RegisterOperand,
@@ -197,7 +221,12 @@ impl GetPropertyByName {
         (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let object = context.vm.get_register(object.into()).clone();
+        let object = context.vm.get_register(object.into());
+        if let Some(property) = known_property(object, index.into(), context) {
+            context.vm.set_register(dst.into(), property);
+            return Ok(());
+        }
+        let object = object.clone();
         get_by_name::<false>((dst, &object, &object, index), context)
     }
 }

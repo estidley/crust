@@ -19,9 +19,46 @@
     const sizeOfCanvas = (canvas) => (canvas.localName === "canvas"
         ? [sizeIn(canvas, "width", 300), sizeIn(canvas, "height", 150)] : [canvas.width, canvas.height]);
 
+    // WebGL is in a script of its own, and only starts on pages that use it.
+    let drawsInDepth = null;
+    const webgl = () => {
+        if (!drawsInDepth) {
+            const calls = draw.webgl();
+            drawsInDepth = calls.script(calls, { drawable, owners, refuse, later });
+            for (const [name, value] of Object.entries(drawsInDepth.interfaces)) add(name, value);
+        }
+        return drawsInDepth;
+    };
+    for (const name of [
+        "WebGLObject", "WebGLRenderingContext", "WebGL2RenderingContext", "WebGLBuffer", "WebGLTexture", "WebGLFramebuffer",
+        "WebGLRenderbuffer", "WebGLProgram", "WebGLShader", "WebGLVertexArrayObject", "WebGLSampler", "WebGLQuery",
+        "WebGLTransformFeedback", "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat", "WebGLSync",
+        "WebGLContextEvent",
+    ]) Object.defineProperty(globalThis, name, {
+        configurable: true, get: () => webgl().interfaces[name], set: (value) => add(name, value),
+    });
+    const contextInDepth = (canvas, kind, options) => {
+        const [width, height] = sizeOfCanvas(canvas);
+        const sheet = draw.make(width, height, false, canvas.localName ? canvas : undefined);
+        const made = webgl().open(canvas, sheet, kind === "webgl2", width, height, options);
+        if (!made) {
+            const statusMessage = "The graphics driver can't do this";
+            canvas.dispatchEvent(new (webgl().interfaces.WebGLContextEvent)("webglcontextcreationerror", { statusMessage, cancelable: true }));
+            return null;
+        }
+        contexts.set(canvas, { kind, context: made.context, sheet, size: [width, height], resize: made.resize });
+        return made.context;
+    };
+    const resizeSheet = (known, width, height) => {
+        draw.resize(known.sheet, width, height);
+        known.resize?.(width, height);
+    };
+
     const contextOf = (canvas, kind, options) => {
+        if (kind === "experimental-webgl") kind = "webgl";
         const known = contexts.get(canvas);
         if (known) return known.kind === kind ? known.context : null;
+        if (kind === "webgl" || kind === "webgl2") return contextInDepth(canvas, kind, options ?? {});
         if (kind !== "2d" && kind !== "bitmaprenderer") return null;
         const [width, height] = sizeOfCanvas(canvas);
         const sheet = draw.make(width, height, options?.alpha === false, canvas.localName ? canvas : undefined);
@@ -50,7 +87,7 @@
         }
         if (thing instanceof ImageBitmap) {
             if (!bitmaps.get(thing)) throw broken("The picture is closed");
-            return { pixels: bitmaps.get(thing), width: thing.width, height: thing.height };
+            return { pixels: bitmaps.get(thing), width: thing.width, height: thing.height, keeps: plainBitmaps.has(thing) ? 2 : 1 };
         }
         if (thing?.localName === "video") return frameOf(thing);
         if (thing?.localName !== "img") throw new TypeError("This can't be drawn");
@@ -74,7 +111,7 @@
         else if ((key === "width" || key === "height") && contexts.has(element)) {
             const known = contexts.get(element);
             known.size = sizeOfCanvas(element);
-            draw.resize(known.sheet, ...known.size);
+            resizeSheet(known, ...known.size);
         }
     };
 
@@ -361,6 +398,8 @@
     });
 
     const bitmaps = new WeakMap();
+    /** Those that a page wants without their colors multiplied by alpha, which only WebGL tells apart. */
+    const plainBitmaps = new WeakSet();
     class ImageBitmap {
         constructor(secret, pixels) {
             if (secret !== bitmaps) refuse();
@@ -400,7 +439,7 @@
             const known = contexts.get(this);
             if (!known) return;
             known.size = [...this.#size];
-            draw.resize(known.sheet, ...this.#size);
+            resizeSheet(known, ...this.#size);
         }
         getContext(kind, options) { return contextOf(this, String(kind), options); }
         async convertToBlob({ type = "image/png", quality } = {}) {
@@ -413,7 +452,7 @@
             if (!known) throw broken("The canvas has no context");
             const [width, height] = this.#size;
             const bitmap = new ImageBitmap(bitmaps, draw.copy(known.sheet, 0, 0, width, height, width, height, false, false));
-            draw.resize(known.sheet, width, height);
+            resizeSheet(known, width, height);
             return bitmap;
         }
     }
@@ -442,5 +481,7 @@
         const across = positive(resizeWidth ?? (resizeHeight ? Math.ceil((width * resizeHeight) / height) : width));
         const down = positive(resizeHeight ?? (resizeWidth ? Math.ceil((height * resizeWidth) / width) : height));
         if (!across || !down) throw broken("The new size is 0");
-        return new ImageBitmap(bitmaps, draw.copy(found.pixels, x, y, width, height, across, down, options.resizeQuality !== "pixelated", options.imageOrientation === "flipY"));
+        const made = new ImageBitmap(bitmaps, draw.copy(found.pixels, x, y, width, height, across, down, options.resizeQuality !== "pixelated", options.imageOrientation === "flipY"));
+        if (options.premultiplyAlpha === "none") plainBitmaps.add(made);
+        return made;
     });

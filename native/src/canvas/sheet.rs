@@ -270,11 +270,12 @@ pub struct Sheet {
     pub shell: Option<Arc<dyn ShellProvider>>,
     /// It has no transparent parts.
     pub opaque: bool,
-    /// Gives the next picture and its size, if something else draws on it.
+    /// Gives the next picture and its size, if something else draws on it. It learns
+    /// whether the window shows the picture, or a script only reads it.
     pub feed: Option<Feed>,
 }
 
-pub type Feed = Box<dyn Fn() -> Option<(Vec<u8>, u32, u32)>>;
+pub type Feed = Box<dyn Fn(bool) -> Option<(Vec<u8>, u32, u32)>>;
 
 impl Sheet {
     pub fn new(width: u32, height: u32, opaque: bool) -> Self {
@@ -340,7 +341,16 @@ impl Sheet {
 
     /// What is on it now. Empty and enormous canvases have no pixels.
     pub fn shown(&mut self) -> Option<&Arc<Pixels>> {
-        if let Some((data, width, height)) = self.feed.as_ref().and_then(|feed| feed()) {
+        self.picture(false)
+    }
+
+    /// What the window should show now.
+    pub fn for_window(&mut self) -> Option<&Arc<Pixels>> {
+        self.picture(true)
+    }
+
+    fn picture(&mut self, shows: bool) -> Option<&Arc<Pixels>> {
+        if let Some((data, width, height)) = self.feed.as_ref().and_then(|feed| feed(shows)) {
             let size = tiny_skia::IntSize::from_wh(width, height);
             let picture = size.and_then(|size| Pixmap::from_vec(data, size));
             (self.width, self.height) = (width, height);

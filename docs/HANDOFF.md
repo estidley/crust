@@ -25,7 +25,7 @@ less memory.
 |---|---|
 | Script speed | Reached: 56 ms, Chromium 57 ms |
 | Window opens | Reached: about 110 ms |
-| Page features | 26 of 27. WebGL is missing |
+| Page features | Reached: 27 of 27 |
 | Memory | Better on three of the four pages measured. A GitHub page needs 262 MB, Chromium 226 MB |
 
 [The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
@@ -35,8 +35,7 @@ before signing in to anything with this version.
 ## Branches
 
 - `main` builds, and its tests pass. Everything finished is here.
-- `webgl` has the unfinished WebGL work. It builds with warnings, and pages can't
-  use it yet.
+- Unfinished work gets a branch of its own. There is none right now.
 
 ## Find your way around
 
@@ -47,7 +46,7 @@ before signing in to anything with this version.
 | `crates/xtask` | Builds and bundles the Chromium version |
 | `native/src` | The all-Rust version's app |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
-| `native/src/canvas` | Canvas drawing, and WebGL on its branch |
+| `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added |
 | `tools/compare` | Opens test pages in both versions and compares them |
@@ -99,42 +98,28 @@ measure something. Use a release build, and let nothing compile meanwhile.
 
 ## What to do next
 
-### 1. Finish WebGL
-
-On the `webgl` branch, the Rust side is written:
-
-- `canvas/driver.rs` opens an OpenGL ES 3 context that doesn't show on screen,
-  and reads its picture back. Its tests pass.
-- `canvas/webgl.rs` has the functions that scripts call, in `tools.canvas.webgl`.
-  It checks sizes and buffers, so a page can't reach memory that isn't its own.
-  No test covers it yet.
-- `canvas/sheet.rs` has `feed`, which hands the picture to the page.
-
-What's left:
-
-1. Write `native/src/web/webgl.js` and add it after `canvas.js` in `WEB`.
-   - Have `contextOf` in `canvas.js` answer for `webgl`, `experimental-webgl` and
-     `webgl2`, and return `null` if the driver can't do it.
-   - Call `make` with the two prototypes it needs, the sheet, and the page's
-     options. Its comment in `webgl.rs` lists them in order.
-   - Call `resize` when the canvas changes size.
-   - Add the interfaces with their constants, and the functions that need sorting
-     out first, such as `texImage2D`, `readPixels`, `getParameter` and
-     `getExtension`.
-   - List only extensions that really work.
-   - Keep `createNothing` away from pages. It only fills a gap in a table.
-2. Add a WebGL page to `tools/compare`, with triangles, textures, depth, both versions
-   of WebGL, errors, and wrong calls that must not crash. Both browsers should
-   give the same answers.
-3. Update the design notes, and merge the branch.
-
-### 2. Use less memory on heavy pages
+### 1. Use less memory on heavy pages
 
 The GitHub page is the one to measure. Styles and pictures take about 45 MB each,
 and scripts add almost nothing.
 
 Workers are worth a look too. In a single run, the `worker` page needed 197 MB,
 and 141 MB in Chromium.
+
+### 2. Make more kinds of scripts fast
+
+The speed test is as fast as in Chromium, but it only covers five things. Others
+are much slower here, and games need them most. Times for one step, in
+nanoseconds:
+
+| Step | Chromium | All-Rust |
+|---|---|---|
+| Write to a `Float32Array` | 1 | 110 |
+| `Math.cos` | 21 | 170 |
+| Call a method that changes its object | 3 | 650 |
+| Make an object of a class | 4 | 2040 |
+
+The compiler in `native/boa/engine/src/vm/jit` leaves these to the interpreter.
 
 ### 3. Compare again
 

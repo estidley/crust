@@ -25,6 +25,7 @@ Use `--only rust` or `--only chromium` to run just one, and `--rust PATH` or
 | `behave` | Requests, cookies, events and other everyday behavior |
 | `shadow` | Shadow DOM |
 | `canvas` | Canvas drawing, down to the pixel |
+| `webgl` | WebGL 1 and 2: shapes, textures, framebuffers, errors and wrong calls |
 | `idb` | IndexedDB |
 | `wasm` | WebAssembly |
 | `worker` | Workers |

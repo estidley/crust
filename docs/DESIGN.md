@@ -80,6 +80,16 @@ doesn't follow the standard. Many small steps are as fast as in Chromium or
 faster, but large shapes aren't, because Chromium leaves those to the graphics
 card.
 
+**WebGL.** Both versions go to the graphics driver through OpenGL ES, in
+`src/canvas/webgl.rs`. It checks every size and buffer first, so a page can't
+reach memory that isn't its own. `src/web/webgl.js` has the rules for what pages
+hand over, and only runs on pages that use WebGL. On a page with 73 checks, the
+only difference from Chromium is two experimental functions. Each finished
+picture is copied from the graphics card and back, which is why large canvases
+and scenes with thousands of shapes are slower than in Chromium. Compressed
+textures are missing, and it needs a driver with OpenGL ES 3, so it doesn't work
+on every computer.
+
 **Video and sound.** `src/media/` uses the player that's part of Windows, which
 follows the same rules as a browser's. Anything that Windows can decode plays,
 including H.264, which the Chromium version can't play. The graphics card decodes
@@ -99,7 +109,7 @@ each time.
 
 **What it can't do yet.**
 
-- WebGL, and video that scripts put together (MediaSource).
+- Video that scripts put together (MediaSource).
 - Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`.
 - Downloads, file uploads, extensions, printing, and questions that pages ask in
   a pop-up window.
@@ -114,7 +124,7 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 
 | | Chromium version | All-Rust version |
 |---|---|---|
-| Page features that work, of 27 | **27** | 26 |
+| Page features that work, of 27 | 27 | 27 |
 | Script speed test | 57 ms | **56 ms** |
 | Window opens | about 390 ms | **about 110 ms** |
 | Memory, example.com | 121 MB | **111 MB** |

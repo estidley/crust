@@ -16,7 +16,8 @@ use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::{Attribute, PropertyDescriptor};
 use boa_engine::value::JsValue;
 use boa_engine::{
-    Context, JsArgs, JsData, JsError, JsNativeError, JsResult, JsString, NativeFunction, js_string,
+    Context, JsArgs, JsData, JsError, JsNativeError, JsResult, JsString, NativeFunction, Source,
+    js_string,
 };
 use boa_gc::{Finalize, GcRefCell, Trace};
 use kurbo::{Affine, BezPath, Point, Vec2};
@@ -987,7 +988,19 @@ fn write(
 
 // --- For `web/canvas.js` ------------------------------------------------------
 
-const TOOLS: [(&str, Work); 18] = [
+const TOOLS: [(&str, Work); 19] = [
+    // webgl(): the functions for WebGL, and in `script` what `web/webgl.js` makes of
+    // them. Most pages never need it, so it isn't there from the start.
+    ("webgl", |_, _, context| {
+        let calls = JsObject::with_null_proto();
+        for (name, work) in webgl::all().chain([("make", webgl::make as Work)]) {
+            let work = function(name, 0, work, context);
+            calls.set(JsString::from(name), work, true, context)?;
+        }
+        let script = context.eval(Source::from_bytes(include_str!("../web/webgl.js")))?;
+        calls.set(js_string!("script"), script, true, context)?;
+        Ok(calls.into())
+    }),
     // make(width, height, opaque, element): a context, shown in the element if there is one.
     ("make", |_, arguments, context| {
         let Some([width, height]) = numbers(arguments, 0, context)? else {
@@ -1308,12 +1321,6 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
         true,
         context,
     )?;
-    let calls = JsObject::with_null_proto();
-    for (name, work) in webgl::all().chain([("make", webgl::make as Work)]) {
-        let work = function(name, 0, work, context);
-        calls.set(JsString::from(name), work, true, context)?;
-    }
-    canvas.set(js_string!("webgl"), calls, true, context)?;
     let [drawing, path, gradient, pattern] =
         std::array::from_fn(|_| JsObject::with_object_proto(context.intrinsics()));
     let shared = Attribute::WRITABLE | Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
@@ -1429,7 +1436,7 @@ impl Widget for Show {
         let mut scene = Scene::new();
         let mut sheet = self.sheet.borrow_mut();
         if std::mem::take(&mut sheet.fresh) || self.last.is_none() {
-            self.last = sheet.shown().map(|pixels| ImageData {
+            self.last = sheet.for_window().map(|pixels| ImageData {
                 data: Blob::new(Arc::clone(pixels) as _),
                 format: ImageFormat::Rgba8,
                 alpha_type: ImageAlphaType::AlphaPremultiplied,

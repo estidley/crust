@@ -16,8 +16,8 @@ use boa_engine::{
 use boa_gc::GcRefCell;
 use glow::HasContext;
 
-use super::driver::{Driver, Wishes};
-use super::{Canvas, NOTHING, Work, buffer, wrong};
+use super::driver::{Driver, Holds, Masks, Wishes};
+use super::{Canvas, NOTHING, Work, buffer, source, wrong};
 
 const MOST_ATTRIBUTES: usize = 32;
 const FLIP: u32 = 0x9240;
@@ -28,6 +28,7 @@ const PREMULTIPLY: u32 = 0x9241;
 struct Arrays {
     enabled: u32,
     sources: [u32; MOST_ATTRIBUTES],
+    offsets: [i32; MOST_ATTRIBUTES],
     elements: u32,
 }
 
@@ -47,7 +48,11 @@ pub struct Surface {
     pack_buffer: Cell<u32>,
     flip: Cell<bool>,
     premultiply: Cell<bool>,
-    masks: Cell<([bool; 4], bool, u32)>,
+    masks: Cell<Masks>,
+    /// The program in use.
+    program: Cell<u32>,
+    /// How often each program was linked.
+    links: RefCell<HashMap<u32, u32>>,
 }
 
 /// A context as scripts have it.
@@ -70,6 +75,9 @@ struct Thing {
     kind: u32,
     #[unsafe_ignore_trace]
     name: Cell<Option<NonZeroU32>>,
+    /// Buffers, textures and the like only count as such once they were bound.
+    #[unsafe_ignore_trace]
+    used: Cell<bool>,
 }
 
 #[derive(Trace, Finalize, JsData)]
@@ -78,6 +86,9 @@ struct Place {
     owner: Rc<Surface>,
     #[unsafe_ignore_trace]
     place: glow::UniformLocation,
+    /// The program, and how often it was linked: places are only good for that link.
+    #[unsafe_ignore_trace]
+    program: (u32, u32),
 }
 
 const BUFFER: u32 = 0;
@@ -88,6 +99,8 @@ const PROGRAM: u32 = 4;
 const SHADER: u32 = 5;
 const VERTICES: u32 = 6;
 const SAMPLER: u32 = 7;
+const QUERY: u32 = 8;
+const FEEDBACK: u32 = 9;
 
 impl Surface {
     fn gl(&self) -> &glow::Context {
@@ -102,6 +115,19 @@ impl Surface {
         }
     }
 
+    /// Keeps the driver's error, before a call that would lose it.
+    fn keep_errors(&self) {
+        // SAFETY: this only asks.
+        let error = unsafe { self.gl().get_error() };
+        if error != glow::NO_ERROR {
+            self.fail(error);
+        }
+    }
+
+    fn link_of(&self, program: u32) -> u32 {
+        self.links.borrow().get(&program).copied().unwrap_or(0)
+    }
+
     fn vertices(&self, change: impl FnOnce(&mut Arrays)) {
         change(
             self.arrays
@@ -114,8 +140,7 @@ impl Surface {
     /// Readies the picture for drawing. Pages expect it to be empty in each frame.
     fn begin(&self) {
         if self.showed.replace(false) && !self.keep {
-            let (colors, depth, stencil) = self.masks.get();
-            self.driver.wipe(colors, depth, stencil);
+            self.driver.wipe(self.masks.get());
         }
     }
 
@@ -135,12 +160,14 @@ impl Surface {
         good
     }
 
-    /// The new picture, if there is one.
-    pub fn news(&self) -> Option<(Vec<u8>, u32, u32)> {
+    /// The new picture, if there is one. `shows` says whether the window shows it.
+    pub fn news(&self, shows: bool) -> Option<(Vec<u8>, u32, u32)> {
+        if shows {
+            self.showed.set(true);
+        }
         if !self.drawn.replace(false) {
             return None;
         }
-        self.showed.set(true);
         let (width, height) = self.driver.size();
         Some((self.driver.pixels(), width, height))
     }
@@ -242,6 +269,52 @@ fn bytes(value: &JsValue, context: &mut Context) -> JsResult<Option<Vec<u8>>> {
     Ok(data)
 }
 
+/// Where the part of a typed array is that a script wants: from, to, and the size of
+/// one number. `at` is where the script says how many numbers to skip and to take.
+fn part_of(
+    value: &JsValue,
+    length: usize,
+    given: &[JsValue],
+    at: usize,
+    context: &mut Context,
+) -> JsResult<Option<(usize, usize, usize)>> {
+    let one = match value.as_object().map(JsTypedArray::from_object) {
+        Some(Ok(array)) => array.byte_length(context)? / array.length(context)?.max(1),
+        _ => 1,
+    };
+    let count = length / one.max(1);
+    let skip = given.get_or_undefined(at).to_length(context)? as usize;
+    let take = given.get_or_undefined(at + 1).to_length(context)? as usize;
+    let end = if take == 0 {
+        Some(count)
+    } else {
+        skip.checked_add(take)
+    };
+    let found = end.filter(|end| skip <= *end && *end <= count);
+    Ok(found.map(|end| (skip, end, one)))
+}
+
+/// The bytes that a script wants to send, of which it can leave out some.
+fn bytes_part(
+    given: &[JsValue],
+    at: usize,
+    part: usize,
+    context: &mut Context,
+) -> JsResult<Option<Vec<u8>>> {
+    let value = given.get_or_undefined(at);
+    let Some(mut data) = bytes(value, context)? else {
+        return Ok(None);
+    };
+    if given.len() > part {
+        let Some((from, to, one)) = part_of(value, data.len(), given, part, context)? else {
+            return Ok(None);
+        };
+        data.truncate(to * one);
+        data.drain(..from * one);
+    }
+    Ok(Some(data))
+}
+
 /// The numbers of a list, or of a typed array.
 fn list<T>(
     value: &JsValue,
@@ -270,12 +343,29 @@ fn floats(value: &JsValue, context: &mut Context) -> JsResult<Vec<f32>> {
         .transpose()?
         .flatten()
     {
-        let number = |part: &[u8]| f32::from_le_bytes([part[0], part[1], part[2], part[3]]);
-        return Ok(bytes.chunks_exact(4).map(number).collect());
+        let (parts, _) = bytes.as_chunks::<4>();
+        return Ok(parts.iter().map(|part| f32::from_le_bytes(*part)).collect());
     }
     list(value, context, |value, context| {
         Ok(value.to_number(context)? as f32)
     })
+}
+
+/// Leaves the numbers that a script wants to send. Nothing is left if there aren't as
+/// many.
+fn numbers_part<T>(
+    mut values: Vec<T>,
+    given: &[JsValue],
+    part: usize,
+    context: &mut Context,
+) -> JsResult<Vec<T>> {
+    if given.len() > part {
+        let found = part_of(&JsValue::undefined(), values.len(), given, part, context)?;
+        let (from, to, _) = found.unwrap_or_default();
+        values.truncate(to);
+        values.drain(..from);
+    }
+    Ok(values)
 }
 
 /// How many bytes a pixel has. Nothing for what there is not.
@@ -304,9 +394,19 @@ fn pixel_size(format: u32, kind: u32) -> Option<usize> {
     })
 }
 
-/// How many bytes the driver reads or writes for a picture, with its current way
-/// of laying out rows.
-fn picture_size(gl: &glow::Context, packs: bool, size: [i32; 3], pixel: usize) -> Option<usize> {
+/// Where the pixels of a picture are in what a script hands over.
+struct Layout {
+    /// How many bytes the driver reads or writes.
+    needed: usize,
+    /// Where the first row starts.
+    start: usize,
+    /// How far it is from one row to the next.
+    row: usize,
+}
+
+/// Works out how the driver reads or writes a picture, with its current way of laying
+/// out rows.
+fn layout(gl: &glow::Context, packs: bool, size: [i32; 3], pixel: usize) -> Option<Layout> {
     let names = match packs {
         true => [
             glow::PACK_ALIGNMENT,
@@ -324,7 +424,7 @@ fn picture_size(gl: &glow::Context, packs: bool, size: [i32; 3], pixel: usize) -
     // SAFETY: these only ask for numbers.
     let ask = |name| unsafe { usize::try_from(gl.get_parameter_i32(name)).ok() };
     let [align, row_length, skip_pixels, skip_rows] = names.map(ask);
-    let (image_height, skip_images) = match packs {
+    let (image_height, skip_images) = match packs || size[2] == 1 {
         true => (0, 0),
         false => (
             ask(glow::UNPACK_IMAGE_HEIGHT)?,
@@ -334,7 +434,11 @@ fn picture_size(gl: &glow::Context, packs: bool, size: [i32; 3], pixel: usize) -
     let [width, height, depth] = size.map(|length| usize::try_from(length).ok());
     let (width, height, depth) = (width?, height?, depth?);
     if width == 0 || height == 0 || depth == 0 {
-        return Some(0);
+        return Some(Layout {
+            needed: 0,
+            start: 0,
+            row: 0,
+        });
     }
     let across = if row_length? > 0 { row_length? } else { width };
     let row = across
@@ -345,10 +449,17 @@ fn picture_size(gl: &glow::Context, packs: bool, size: [i32; 3], pixel: usize) -
     } else {
         height
     };
-    let before = rows.checked_mul(skip_images.checked_add(depth - 1)?)?;
-    let before = before.checked_add(skip_rows?)?.checked_add(height - 1)?;
-    let last = skip_pixels?.checked_add(width)?.checked_mul(pixel)?;
-    before.checked_mul(row)?.checked_add(last)
+    let images = skip_images.checked_add(depth - 1)?;
+    let before = rows.checked_mul(images)?.checked_add(skip_rows?)?;
+    let last = before.checked_add(height - 1)?.checked_mul(row)?;
+    let start = skip_pixels?.checked_mul(pixel)?;
+    Some(Layout {
+        needed: last
+            .checked_add(start)?
+            .checked_add(width.checked_mul(pixel)?)?,
+        start: skip_rows?.checked_mul(row)?.checked_add(start)?,
+        row,
+    })
 }
 
 /// ES 3 wants to know exactly how big the numbers of a picture are. WebGL 1 pages
@@ -368,37 +479,435 @@ fn exact_format(second: bool, internal: i32, format: u32, kind: u32) -> i32 {
     exact as i32
 }
 
-/// Turns rows around and multiplies colors by their alpha, if the page wants that.
-fn arranged(
+/// Multiplies colors by their alpha.
+fn multiply(pixels: &mut [u8], format: u32) {
+    let parts = if format == glow::RGBA { 4 } else { 2 };
+    for pixel in pixels.chunks_exact_mut(parts) {
+        let alpha = u32::from(pixel[parts - 1]);
+        for part in &mut pixel[..parts - 1] {
+            *part = ((u32::from(*part) * alpha + 127) / 255) as u8;
+        }
+    }
+}
+
+/// Turns rows around and multiplies colors by their alpha, if the page wants that. The
+/// data stays as long as it is, because the driver reads all of it.
+fn arrange(
     surface: &Surface,
-    mut data: Vec<u8>,
+    data: &mut [u8],
+    place: &Layout,
     size: [i32; 3],
     format: u32,
     kind: u32,
-) -> Vec<u8> {
-    if surface.premultiply.get()
-        && kind == glow::UNSIGNED_BYTE
-        && matches!(format, glow::RGBA | glow::LUMINANCE_ALPHA)
-    {
-        let parts = if format == glow::RGBA { 4 } else { 2 };
-        for pixel in data.chunks_exact_mut(parts) {
-            let alpha = u32::from(pixel[parts - 1]);
-            for part in &mut pixel[..parts - 1] {
-                *part = ((u32::from(*part) * alpha + 127) / 255) as u8;
-            }
+) {
+    let [width, height, _] = size.map(|length| usize::try_from(length).unwrap_or(0));
+    let length = width * pixel_size(format, kind).unwrap_or(0);
+    let has_alpha = matches!(format, glow::RGBA | glow::LUMINANCE_ALPHA);
+    if surface.premultiply.get() && has_alpha && kind == glow::UNSIGNED_BYTE {
+        for at in 0..height {
+            let from = place.start + at * place.row;
+            multiply(&mut data[from..from + length], format);
         }
     }
-    let height = usize::try_from(size[1]).unwrap_or(0);
-    if surface.flip.get() && height > 1 && size[2] == 1 {
-        let pixel = pixel_size(format, kind).unwrap_or(1);
-        let last = size[0] as usize * pixel;
-        // The last row can be without the bytes that fill it up.
-        let row = (data.len() - last) / (height - 1);
-        data.resize(row * height, 0);
-        let turned: Vec<u8> = data.chunks_exact(row).rev().flatten().copied().collect();
-        data = turned;
+    if surface.flip.get() {
+        for at in 0..height / 2 {
+            let upper = place.start + at * place.row;
+            let lower = place.start + (height - 1 - at) * place.row;
+            let (above, below) = data.split_at_mut(lower);
+            above[upper..upper + length].swap_with_slice(&mut below[..length]);
+        }
     }
-    data
+}
+
+/// The form in which the numbers of a texture of this exact format can be sent.
+fn sent_as(internal: u32) -> Option<(u32, u32)> {
+    let (byte, short) = (glow::UNSIGNED_BYTE, glow::UNSIGNED_SHORT);
+    Some(match internal {
+        glow::R8 => (glow::RED, byte),
+        glow::R8_SNORM => (glow::RED, glow::BYTE),
+        glow::R16F => (glow::RED, glow::HALF_FLOAT),
+        glow::R32F => (glow::RED, glow::FLOAT),
+        glow::R8UI => (glow::RED_INTEGER, byte),
+        glow::R8I => (glow::RED_INTEGER, glow::BYTE),
+        glow::R16UI => (glow::RED_INTEGER, short),
+        glow::R16I => (glow::RED_INTEGER, glow::SHORT),
+        glow::R32UI => (glow::RED_INTEGER, glow::UNSIGNED_INT),
+        glow::R32I => (glow::RED_INTEGER, glow::INT),
+        glow::RG8 => (glow::RG, byte),
+        glow::RG8_SNORM => (glow::RG, glow::BYTE),
+        glow::RG16F => (glow::RG, glow::HALF_FLOAT),
+        glow::RG32F => (glow::RG, glow::FLOAT),
+        glow::RG8UI => (glow::RG_INTEGER, byte),
+        glow::RG8I => (glow::RG_INTEGER, glow::BYTE),
+        glow::RG16UI => (glow::RG_INTEGER, short),
+        glow::RG16I => (glow::RG_INTEGER, glow::SHORT),
+        glow::RG32UI => (glow::RG_INTEGER, glow::UNSIGNED_INT),
+        glow::RG32I => (glow::RG_INTEGER, glow::INT),
+        glow::RGB8 | glow::SRGB8 | glow::RGB565 => (glow::RGB, byte),
+        glow::RGB8_SNORM => (glow::RGB, glow::BYTE),
+        glow::RGB16F => (glow::RGB, glow::HALF_FLOAT),
+        glow::R11F_G11F_B10F | glow::RGB9_E5 | glow::RGB32F => (glow::RGB, glow::FLOAT),
+        glow::RGB8UI => (glow::RGB_INTEGER, byte),
+        glow::RGB8I => (glow::RGB_INTEGER, glow::BYTE),
+        glow::RGB16UI => (glow::RGB_INTEGER, short),
+        glow::RGB16I => (glow::RGB_INTEGER, glow::SHORT),
+        glow::RGB32UI => (glow::RGB_INTEGER, glow::UNSIGNED_INT),
+        glow::RGB32I => (glow::RGB_INTEGER, glow::INT),
+        glow::RGBA8 | glow::SRGB8_ALPHA8 | glow::RGB5_A1 | glow::RGBA4 => (glow::RGBA, byte),
+        glow::RGBA8_SNORM => (glow::RGBA, glow::BYTE),
+        glow::RGB10_A2 => (glow::RGBA, glow::UNSIGNED_INT_2_10_10_10_REV),
+        glow::RGBA16F => (glow::RGBA, glow::HALF_FLOAT),
+        glow::RGBA32F => (glow::RGBA, glow::FLOAT),
+        glow::RGBA8UI => (glow::RGBA_INTEGER, byte),
+        glow::RGBA8I => (glow::RGBA_INTEGER, glow::BYTE),
+        glow::RGB10_A2UI => (glow::RGBA_INTEGER, glow::UNSIGNED_INT_2_10_10_10_REV),
+        glow::RGBA16UI => (glow::RGBA_INTEGER, short),
+        glow::RGBA16I => (glow::RGBA_INTEGER, glow::SHORT),
+        glow::RGBA32UI => (glow::RGBA_INTEGER, glow::UNSIGNED_INT),
+        glow::RGBA32I => (glow::RGBA_INTEGER, glow::INT),
+        glow::DEPTH_COMPONENT16 => (glow::DEPTH_COMPONENT, short),
+        glow::DEPTH_COMPONENT24 => (glow::DEPTH_COMPONENT, glow::UNSIGNED_INT),
+        glow::DEPTH_COMPONENT32F => (glow::DEPTH_COMPONENT, glow::FLOAT),
+        glow::DEPTH24_STENCIL8 => (glow::DEPTH_STENCIL, glow::UNSIGNED_INT_24_8),
+        glow::DEPTH32F_STENCIL8 => (glow::DEPTH_STENCIL, glow::FLOAT_32_UNSIGNED_INT_24_8_REV),
+        _ => return None,
+    })
+}
+
+/// What a renderbuffer of this exact format holds.
+fn holds(internal: u32) -> Option<Holds> {
+    if internal == glow::STENCIL_INDEX8 {
+        return Some(Holds::Stencil);
+    }
+    let (format, kind) = sent_as(internal)?;
+    Some(match (format, kind) {
+        (glow::DEPTH_COMPONENT, _) => Holds::Depth,
+        (glow::DEPTH_STENCIL, _) => Holds::Both,
+        (
+            glow::RED_INTEGER | glow::RG_INTEGER | glow::RGB_INTEGER | glow::RGBA_INTEGER,
+            glow::BYTE | glow::SHORT | glow::INT,
+        ) => Holds::Whole,
+        (glow::RED_INTEGER | glow::RG_INTEGER | glow::RGB_INTEGER | glow::RGBA_INTEGER, _) => {
+            Holds::Natural
+        }
+        _ => Holds::Fractions,
+    })
+}
+
+/// Lets `work` send rows without gaps, and puts back what the page has set.
+fn without_gaps(gl: &glow::Context, work: impl FnOnce()) {
+    let names = [
+        glow::UNPACK_ALIGNMENT,
+        glow::UNPACK_ROW_LENGTH,
+        glow::UNPACK_SKIP_PIXELS,
+        glow::UNPACK_SKIP_ROWS,
+        glow::UNPACK_IMAGE_HEIGHT,
+        glow::UNPACK_SKIP_IMAGES,
+    ];
+    // SAFETY: these only ask for numbers and set them.
+    unsafe {
+        let before = names.map(|name| gl.get_parameter_i32(name));
+        for name in names {
+            gl.pixel_store_i32(name, i32::from(name == glow::UNPACK_ALIGNMENT));
+        }
+        work();
+        for (name, value) in names.into_iter().zip(before) {
+            gl.pixel_store_i32(name, value);
+        }
+    }
+}
+
+/// Fills a level of a texture with zeros. New textures have whatever was in that memory
+/// before, and a page must not see that.
+fn fill_with_zeros(
+    surface: &Surface,
+    target: u32,
+    level: i32,
+    size: [i32; 3],
+    sent: (u32, u32),
+    deep: bool,
+) {
+    const MOST: usize = 1 << 22;
+    let gl = surface.gl();
+    let [width, height, depth] = size;
+    let Some(pixel) = pixel_size(sent.0, sent.1).filter(|_| size.iter().all(|side| *side > 0))
+    else {
+        return;
+    };
+    let row = width as usize * pixel;
+    let rows = (MOST / row).clamp(1, height as usize);
+    let empty = vec![0; row * rows];
+    without_gaps(gl, || {
+        for layer in 0..depth {
+            for top in (0..height).step_by(rows) {
+                let down = (height - top).min(rows as i32);
+                let data = glow::PixelUnpackData::Slice(Some(&empty[..row * down as usize]));
+                // SAFETY: there are as many zeros as the driver reads.
+                unsafe {
+                    if deep {
+                        gl.tex_sub_image_3d(
+                            target, level, 0, top, layer, width, down, 1, sent.0, sent.1, data,
+                        );
+                    } else {
+                        gl.tex_sub_image_2d(
+                            target, level, 0, top, width, down, sent.0, sent.1, data,
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Makes a texture with all its levels, which start out empty.
+fn store(surface: &Surface, target: u32, levels: i32, internal: u32, size: [i32; 3], deep: bool) {
+    let Some(sent) = sent_as(internal) else {
+        surface.fail(glow::INVALID_ENUM);
+        return;
+    };
+    if surface.unpack_buffer.get() != 0 {
+        // The zeros would come from the page's buffer.
+        // SAFETY: this only unbinds it, and the end of this function binds it again.
+        unsafe { surface.gl().bind_buffer(glow::PIXEL_UNPACK_BUFFER, None) };
+    }
+    surface.keep_errors();
+    let gl = surface.gl();
+    let [width, height, depth] = size;
+    // SAFETY: this reads no memory of the page.
+    let error = unsafe {
+        match deep {
+            true => gl.tex_storage_3d(target, levels, internal, width, height, depth),
+            false => gl.tex_storage_2d(target, levels, internal, width, height),
+        }
+        gl.get_error()
+    };
+    if error == glow::NO_ERROR {
+        let is_cube = target == glow::TEXTURE_CUBE_MAP;
+        let faces = if is_cube { 6 } else { 1 };
+        for level in 0..levels {
+            let smaller = |side: i32| (side >> level.min(30)).max(1);
+            let layers = if target == glow::TEXTURE_3D {
+                smaller(depth)
+            } else {
+                depth
+            };
+            let size = [smaller(width), smaller(height), layers];
+            for face in 0..faces {
+                let target = if is_cube {
+                    glow::TEXTURE_CUBE_MAP_POSITIVE_X + face
+                } else {
+                    target
+                };
+                fill_with_zeros(surface, target, level, size, sent, deep);
+            }
+        }
+    } else {
+        surface.fail(error);
+    }
+    if let Some(name) = NonZeroU32::new(surface.unpack_buffer.get()) {
+        // SAFETY: the name is the one that was bound before.
+        unsafe { gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(glow::NativeBuffer(name))) };
+    }
+}
+
+/// Makes the memory of the renderbuffer that is bound, which starts out empty.
+fn store_render(
+    this: &JsValue,
+    samples: Option<i32>,
+    format: u32,
+    width: i32,
+    height: i32,
+) -> JsResult<JsValue> {
+    let surface = surface(this)?;
+    // WebGL 1 doesn't say how big its depth and stencil are.
+    let format = match format {
+        glow::DEPTH_STENCIL => glow::DEPTH24_STENCIL8,
+        format => format,
+    };
+    let Some(holds) = holds(format) else {
+        surface.fail(glow::INVALID_ENUM);
+        return NOTHING;
+    };
+    surface.keep_errors();
+    let (gl, target) = (surface.gl(), glow::RENDERBUFFER);
+    // SAFETY: this reads no memory of the page.
+    let error = unsafe {
+        match samples {
+            Some(count) => {
+                gl.renderbuffer_storage_multisample(target, count, format, width, height);
+            }
+            None => gl.renderbuffer_storage(target, format, width, height),
+        }
+        gl.get_error()
+    };
+    if error != glow::NO_ERROR {
+        surface.fail(error);
+    } else if width > 0 && height > 0 {
+        surface
+            .driver
+            .empty_renderbuffer(surface.masks.get(), holds);
+    }
+    NOTHING
+}
+
+/// Turns the colors of a picture into what a page wants a texture to have. Nothing for
+/// what Crust can't do.
+fn packed(colors: &[u8], format: u32, kind: u32) -> Option<Vec<u8>> {
+    let (pixels, _) = colors.as_chunks::<4>();
+    let short = |pack: fn(u16, u16, u16, u16) -> u16| {
+        let pixels = pixels.iter().map(|pixel| pixel.map(u16::from));
+        let packed = pixels.map(|[red, green, blue, alpha]| pack(red, green, blue, alpha));
+        Some(packed.flat_map(u16::to_le_bytes).collect())
+    };
+    match (format, kind) {
+        (glow::RGB, glow::UNSIGNED_SHORT_5_6_5) => {
+            return short(|red, green, blue, _| (red >> 3) << 11 | (green >> 2) << 5 | blue >> 3);
+        }
+        (glow::RGBA, glow::UNSIGNED_SHORT_4_4_4_4) => {
+            return short(|red, green, blue, alpha| {
+                (red >> 4) << 12 | (green >> 4) << 8 | (blue >> 4) << 4 | alpha >> 4
+            });
+        }
+        (glow::RGBA, glow::UNSIGNED_SHORT_5_5_5_1) => {
+            return short(|red, green, blue, alpha| {
+                (red >> 3) << 11 | (green >> 3) << 6 | (blue >> 3) << 1 | alpha >> 7
+            });
+        }
+        _ => {}
+    }
+    let parts: &[usize] = match format {
+        glow::RGBA | glow::RGBA_INTEGER => &[0, 1, 2, 3],
+        glow::RGB | glow::RGB_INTEGER => &[0, 1, 2],
+        glow::RG | glow::RG_INTEGER => &[0, 1],
+        glow::RED | glow::RED_INTEGER | glow::LUMINANCE => &[0],
+        glow::LUMINANCE_ALPHA => &[0, 3],
+        glow::ALPHA => &[3],
+        _ => return None,
+    };
+    let parts = pixels
+        .iter()
+        .flat_map(|pixel| parts.iter().map(|part| pixel[*part]));
+    Some(match kind {
+        glow::UNSIGNED_BYTE => parts.collect(),
+        glow::FLOAT => parts
+            .flat_map(|part| (f32::from(part) / 255.0).to_le_bytes())
+            .collect(),
+        glow::HALF_FLOAT => parts.flat_map(|part| half(part).to_le_bytes()).collect(),
+        _ => return None,
+    })
+}
+
+/// A part of a color, from 0 to 255, as a half float from 0 to 1.
+fn half(part: u8) -> u16 {
+    if part == 0 {
+        return 0;
+    }
+    let value = f32::from(part) / 255.0;
+    let power = value.log2().floor();
+    let rest = (value / power.exp2() - 1.0) * 1024.0;
+    (((power + 15.0) as u16) << 10) + rest.round() as u16
+}
+
+/// Sends a picture that a page shows, or the colors of an `ImageData`: target, level,
+/// internal, x, y, z, format, kind, the picture, width, height, whether it's a part,
+/// whether it has depth, what an `ImageBitmap` keeps (0 for other pictures, 1 for
+/// multiplied colors, 2 for plain ones). Without a size, it sends all of a picture.
+/// False, if the picture is from a site that doesn't let the page read it.
+fn send_image(this: &JsValue, given: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let surface = surface(this)?;
+    let (target, level, internal) = (
+        u(given, 0, context)?,
+        i(given, 1, context)?,
+        i(given, 2, context)?,
+    );
+    let [x, y, z] = whole_numbers(given, 3, context)?;
+    let (format, mut kind) = (u(given, 6, context)?, u(given, 7, context)?);
+    let [mut width, mut height] = whole_numbers(given, 9, context)?;
+    let (is_part, has_depth) = (b(given, 11, context)?, b(given, 12, context)?);
+    let (flips, multiplies) = match i(given, 13, context)? {
+        0 => (surface.flip.get(), surface.premultiply.get()),
+        keeps => (false, keeps == 1),
+    };
+    let picture = given.get_or_undefined(8);
+    // Pictures have their colors multiplied already, and an `ImageData` doesn't.
+    let (colors, across, multiplied) = match bytes(picture, context) {
+        Ok(Some(data)) => (data, width, false),
+        _ => {
+            let Some((pixels, clean)) = source(picture)? else {
+                surface.fail(glow::INVALID_VALUE);
+                return Ok(true.into());
+            };
+            if !clean {
+                return Ok(false.into());
+            }
+            let (across, down) = (pixels.0.width() as i32, pixels.0.height() as i32);
+            width = if width > 0 { width } else { across };
+            height = if height > 0 { height } else { down };
+            if width > across || height > down {
+                surface.fail(glow::INVALID_OPERATION);
+                return Ok(true.into());
+            }
+            (pixels.0.data().to_vec(), across, true)
+        }
+    };
+    if kind == 0x8D61 {
+        kind = glow::HALF_FLOAT;
+    }
+    let row = usize::try_from(across).unwrap_or(0) * 4;
+    let length = usize::try_from(width).unwrap_or(0) * 4;
+    let rows = usize::try_from(height).unwrap_or(0);
+    if row == 0 || rows == 0 || colors.len() < row * rows {
+        surface.fail(glow::INVALID_VALUE);
+        return Ok(true.into());
+    }
+    let mut wanted = Vec::with_capacity(length * rows);
+    for at in 0..rows {
+        let at = if flips { rows - 1 - at } else { at };
+        wanted.extend_from_slice(&colors[at * row..at * row + length]);
+    }
+    drop(colors);
+    match (multiplies, multiplied) {
+        (true, false) => multiply(&mut wanted, glow::RGBA),
+        (false, true) => {
+            let (pixels, _) = wanted.as_chunks_mut::<4>();
+            for pixel in pixels
+                .iter_mut()
+                .filter(|pixel| !matches!(pixel[3], 0 | 255))
+            {
+                let alpha = u32::from(pixel[3]);
+                for part in &mut pixel[..3] {
+                    *part = ((u32::from(*part) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
+            }
+        }
+        _ => {}
+    }
+    let Some(data) = packed(&wanted, format, kind).filter(|_| surface.unpack_buffer.get() == 0)
+    else {
+        surface.fail(glow::INVALID_OPERATION);
+        return Ok(true.into());
+    };
+    let gl = surface.gl();
+    let internal = exact_format(surface.second, internal, format, kind);
+    let pixels = glow::PixelUnpackData::Slice(Some(&data));
+    // SAFETY: the data is exactly as long as a picture of this size without gaps.
+    without_gaps(gl, || unsafe {
+        match (is_part, has_depth) {
+            (false, false) => gl.tex_image_2d(
+                target, level, internal, width, height, 0, format, kind, pixels,
+            ),
+            (true, false) => {
+                gl.tex_sub_image_2d(target, level, x, y, width, height, format, kind, pixels);
+            }
+            (false, true) => gl.tex_image_3d(
+                target, level, internal, width, height, 1, 0, format, kind, pixels,
+            ),
+            (true, true) => gl.tex_sub_image_3d(
+                target, level, x, y, z, width, height, 1, format, kind, pixels,
+            ),
+        }
+    });
+    Ok(true.into())
 }
 
 /// Sends a picture to a texture: `given` is target, level, internal format or x, …
@@ -441,8 +950,15 @@ fn send_picture(this: &JsValue, given: &[JsValue], context: &mut Context) -> JsR
         surface.fail(glow::INVALID_ENUM);
         return NOTHING;
     };
-    let needed = picture_size(gl, false, size, pixel);
+    let place = layout(gl, false, size, pixel);
+    let needed = place.as_ref().map(|place| place.needed);
     let fits = needed.is_some_and(|needed| data.as_ref().is_none_or(|data| data.len() >= needed));
+    // WebGL doesn't turn around or multiply what has depth.
+    let arranges = surface.flip.get() || surface.premultiply.get();
+    if arranges && has_depth && (data.is_some() || offset.is_some()) {
+        surface.fail(glow::INVALID_OPERATION);
+        return NOTHING;
+    }
     let needs_data = is_part && offset.is_none() && data.is_none();
     if !fits || needs_data || (offset.is_none() && surface.unpack_buffer.get() != 0) {
         surface.fail(if needed.is_none() {
@@ -452,11 +968,16 @@ fn send_picture(this: &JsValue, given: &[JsValue], context: &mut Context) -> JsR
         });
         return NOTHING;
     }
-    let arrange = |mut data: Vec<u8>| {
-        data.truncate(needed.unwrap_or(0));
-        arranged(&surface, data, size, format, kind)
-    };
-    let data = data.map(|data| if data.is_empty() { data } else { arrange(data) });
+    let data = data.map(|mut data| {
+        if let Some(place) = place.filter(|place| place.needed > 0 && arranges) {
+            arrange(&surface, &mut data, &place, size, format, kind);
+        }
+        data
+    });
+    let starts_empty = !is_part && data.is_none() && offset.is_none();
+    if starts_empty {
+        surface.keep_errors();
+    }
     let pixels = match offset {
         Some(offset) => glow::PixelUnpackData::BufferOffset(offset as u32),
         None => glow::PixelUnpackData::Slice(data.as_deref()),
@@ -478,6 +999,15 @@ fn send_picture(this: &JsValue, given: &[JsValue], context: &mut Context) -> JsR
             (true, true) => gl.tex_sub_image_3d(
                 target, level, x, y, z, width, height, depth, format, kind, pixels,
             ),
+        }
+    }
+    // SAFETY: this only asks.
+    if starts_empty {
+        match unsafe { gl.get_error() } {
+            glow::NO_ERROR => {
+                fill_with_zeros(&surface, target, level, size, (format, kind), has_depth);
+            }
+            error => surface.fail(error),
         }
     }
     NOTHING
@@ -502,6 +1032,7 @@ fn wrap(
         owner,
         kind,
         name: Cell::new(Some(name)),
+        used: Cell::new(false),
     };
     let object = JsObject::from_proto_and_data(proto, thing);
     drawing(this, |drawing| {
@@ -527,10 +1058,10 @@ fn forget(this: &JsValue, value: &JsValue, kind: u32) -> JsResult<Option<NonZero
     let Ok(Some(found)) = name(&surface, value, kind) else {
         return Ok(None);
     };
-    if let Some(object) = value.as_object() {
-        if let Some(thing) = object.downcast_ref::<Thing>() {
-            thing.name.set(None);
-        }
+    if let Some(object) = value.as_object()
+        && let Some(thing) = object.downcast_ref::<Thing>()
+    {
+        thing.name.set(None);
     }
     drawing(this, |drawing| {
         drawing.things.borrow_mut().remove(&(kind, found.get()))
@@ -542,8 +1073,9 @@ fn forget(this: &JsValue, value: &JsValue, kind: u32) -> JsResult<Option<NonZero
 macro_rules! plain {
     ($($name:literal $call:ident ($($given:ident: $read:ident),*);)*) => {
         [$(($name, |this, given, context| {
-            let mut at = 0;
-            $(let $given = $read(given, at, context)?; at += 1;)*
+            let _ = (given.len(), &context);
+            let at = 0;
+            $(let $given = $read(given, at, context)?; let at = at + 1;)*
             let _ = at;
             let surface = surface(this)?;
             // SAFETY: these functions read no memory of the page.
@@ -576,7 +1108,12 @@ macro_rules! things {
                 let object = given.get_or_undefined(0).as_object();
                 let thing = object.as_ref().and_then(|object| object.downcast_ref::<Thing>());
                 let surface = surface(this)?;
-                let is = thing.is_some_and(|thing| thing.kind == $kind && thing.name.get().is_some() && Rc::ptr_eq(&thing.owner, &surface));
+                let is = thing.is_some_and(|thing| {
+                    thing.kind == $kind
+                        && thing.name.get().is_some()
+                        && Rc::ptr_eq(&thing.owner, &surface)
+                        && (thing.used.get() || !BOUND_FIRST.contains(&$kind))
+                });
                 Ok(is.into())
             }),
         )*]
@@ -617,15 +1154,57 @@ fn unbind(surface: &Surface, kind: u32, name: u32) {
     }
 }
 
-/// A uniform's place, if it's one of this context. Others are skipped.
-fn place(surface: &Rc<Surface>, value: &JsValue) -> Option<glow::UniformLocation> {
-    let object = value.as_object()?;
-    let place = object.downcast_ref::<Place>()?;
-    if !Rc::ptr_eq(&place.owner, surface) {
+/// A uniform's place, if it's one of this context and of the program as it is
+/// linked now. Others are refused, and null is skipped.
+fn place(
+    surface: &Rc<Surface>,
+    value: &JsValue,
+    program: u32,
+) -> JsResult<Option<glow::UniformLocation>> {
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    let place = object.downcast_ref::<Place>();
+    let place = place.ok_or_else(|| wrong("This is no place of a uniform"))?;
+    let current = (program, surface.link_of(program));
+    if !Rc::ptr_eq(&place.owner, surface) || place.program != current {
         surface.fail(glow::INVALID_OPERATION);
-        return None;
+        return Ok(None);
     }
-    Some(place.place.clone())
+    Ok(Some(place.place))
+}
+
+/// Things that the driver only makes when they are first bound.
+const BOUND_FIRST: [u32; 7] = [BUFFER, TEXTURE, FRAME, RENDER, VERTICES, QUERY, FEEDBACK];
+
+/// Notes that a thing was bound.
+fn note_use(value: &JsValue) {
+    let object = value.as_object();
+    if let Some(thing) = object
+        .as_ref()
+        .and_then(|object| object.downcast_ref::<Thing>())
+    {
+        thing.used.set(true);
+    }
+}
+
+/// A name as GLSL has them. Others are an error, and the driver can't take them.
+fn good_name(surface: &Surface, name: &str) -> bool {
+    let most = if surface.second { 1024 } else { 256 };
+    let good = name.len() <= most
+        && name.bytes().all(|letter| {
+            matches!(letter, b' '..=b'~')
+                && !matches!(letter, b'"' | b'$' | b'\'' | b'@' | b'\\' | 0x60)
+        });
+    if !good {
+        surface.fail(glow::INVALID_VALUE);
+    }
+    good
+}
+
+/// Names that WebGL keeps for itself.
+fn reserved(name: &str) -> bool {
+    name.starts_with("webgl_") || name.starts_with("_webgl_")
 }
 
 macro_rules! uniforms {
@@ -636,7 +1215,7 @@ macro_rules! uniforms {
                 $(let $given = $read(given, at, context)?; at += 1;)*
                 let _ = at;
                 let surface = surface(this)?;
-                if let Some(place) = place(&surface, given.get_or_undefined(0)) {
+                if let Some(place) = place(&surface, given.get_or_undefined(0), surface.program.get())? {
                     // SAFETY: these functions read no memory of the page.
                     unsafe { surface.gl().$set(Some(&place), $($given),*) };
                 }
@@ -644,11 +1223,12 @@ macro_rules! uniforms {
             }),
             ($many, |this, given, context| {
                 let values = $read_many(given.get_or_undefined(1), context)?;
+                let values = numbers_part(values, given, 2, context)?;
                 let surface = surface(this)?;
-                let Some(place) = place(&surface, given.get_or_undefined(0)) else {
+                let Some(place) = place(&surface, given.get_or_undefined(0), surface.program.get())? else {
                     return NOTHING;
                 };
-                if values.is_empty() || values.len() % $size != 0 {
+                if values.is_empty() || !values.len().is_multiple_of($size) {
                     surface.fail(glow::INVALID_VALUE);
                     return NOTHING;
                 }
@@ -664,12 +1244,13 @@ macro_rules! matrices {
     ($($name:literal $call:ident $size:literal;)*) => {
         [$(($name, |this, given, context| {
             let values = floats(given.get_or_undefined(2), context)?;
+            let values = numbers_part(values, given, 3, context)?;
             let turned = given.get_or_undefined(1).to_boolean();
             let surface = surface(this)?;
-            let Some(place) = place(&surface, given.get_or_undefined(0)) else {
+            let Some(place) = place(&surface, given.get_or_undefined(0), surface.program.get())? else {
                 return NOTHING;
             };
-            if values.is_empty() || values.len() % $size != 0 || (turned && !surface.second) {
+            if values.is_empty() || !values.len().is_multiple_of($size) || (turned && !surface.second) {
                 surface.fail(glow::INVALID_VALUE);
                 return NOTHING;
             }
@@ -688,7 +1269,7 @@ fn natural(value: &JsValue, context: &mut Context) -> JsResult<Vec<u32>> {
     list(value, context, JsValue::to_u32)
 }
 
-const PLAIN: [(&str, Work); 49] = plain! {
+const PLAIN: [(&str, Work); 44] = plain! {
     "activeTexture" active_texture(a: u);
     "blendColor" blend_color(a: f, c: f, d: f, e: f);
     "blendEquation" blend_equation(a: u);
@@ -726,21 +1307,16 @@ const PLAIN: [(&str, Work); 49] = plain! {
     "vertexAttribI4i" vertex_attrib_4_i32(a: u, c: i, d: i, e: i, g: i);
     "vertexAttribI4ui" vertex_attrib_4_u32(a: u, c: u, d: u, e: u, g: u);
     "vertexAttribDivisor" vertex_attrib_divisor(a: u, c: u);
-    "renderbufferStorageMultisample" renderbuffer_storage_multisample(a: u, c: i, d: u, e: i, g: i);
-    "texStorage2D" tex_storage_2d(a: u, c: i, d: u, e: i, g: i);
-    "texStorage3D" tex_storage_3d(a: u, c: i, d: u, e: i, g: i, h: i);
-    "copyTexImage2D" copy_tex_image_2d(a: u, c: i, d: u, e: i, g: i, h: i, j: i, k: i);
-    "copyTexSubImage2D" copy_tex_sub_image_2d(a: u, c: i, d: i, e: i, g: i, h: i, j: i, k: i);
-    "copyTexSubImage3D" copy_tex_sub_image_3d(a: u, c: i, d: i, e: i, g: i, h: i, j: i, k: i, l: i);
     "copyBufferSubData" copy_buffer_sub_data(a: u, c: u, d: i, e: i, g: i);
     "readBufferOf" read_buffer(a: u);
     "beginTransformFeedback" begin_transform_feedback(a: u);
     "endTransformFeedback" end_transform_feedback();
     "pauseTransformFeedback" pause_transform_feedback();
     "resumeTransformFeedback" resume_transform_feedback();
+    "endQuery" end_query(a: u);
 };
 
-const THINGS: [(&str, Work); 24] = things! {
+const THINGS: [(&str, Work); 30] = things! {
     "createBuffer" create_buffer "deleteBuffer" delete_buffer "isBuffer" BUFFER NativeBuffer;
     "createTexture" create_texture "deleteTexture" delete_texture "isTexture" TEXTURE NativeTexture;
     "createFramebuffer" create_framebuffer "deleteFramebuffer" delete_framebuffer "isFramebuffer" FRAME NativeFramebuffer;
@@ -748,6 +1324,8 @@ const THINGS: [(&str, Work); 24] = things! {
     "createProgram" create_program "deleteProgram" delete_program "isProgram" PROGRAM NativeProgram;
     "createVertexArray" create_vertex_array "deleteVertexArray" delete_vertex_array "isVertexArray" VERTICES NativeVertexArray;
     "createSampler" create_sampler "deleteSampler" delete_sampler "isSampler" SAMPLER NativeSampler;
+    "createQuery" create_query "deleteQuery" delete_query "isQuery" QUERY NativeQuery;
+    "createTransformFeedback" create_transform_feedback "deleteTransformFeedback" delete_transform_feedback "isTransformFeedback" FEEDBACK NativeTransformFeedback;
     "createNothing" create_buffer "deleteShader" delete_shader "isShader" SHADER NativeShader;
 };
 
@@ -766,11 +1344,30 @@ const UNIFORMS: [(&str, Work); 24] = uniforms! {
     "uniform4ui" uniform_4_u32(a c d e) u, "uniform4uiv" uniform_4_u32_slice natural 4;
 };
 
-const MATRICES: [(&str, Work); 3] = matrices! {
+const MATRICES: [(&str, Work); 9] = matrices! {
     "uniformMatrix2fv" uniform_matrix_2_f32_slice 4;
     "uniformMatrix3fv" uniform_matrix_3_f32_slice 9;
     "uniformMatrix4fv" uniform_matrix_4_f32_slice 16;
+    "uniformMatrix2x3fv" uniform_matrix_2x3_f32_slice 6;
+    "uniformMatrix3x2fv" uniform_matrix_3x2_f32_slice 6;
+    "uniformMatrix2x4fv" uniform_matrix_2x4_f32_slice 8;
+    "uniformMatrix4x2fv" uniform_matrix_4x2_f32_slice 8;
+    "uniformMatrix3x4fv" uniform_matrix_3x4_f32_slice 12;
+    "uniformMatrix4x3fv" uniform_matrix_4x3_f32_slice 12;
 };
+
+/// Refuses objects that never came from a WebGL context.
+fn expect_thing(value: &JsValue) -> JsResult<()> {
+    let is_thing = match value.as_object() {
+        Some(object) => object.downcast_ref::<Thing>().is_some(),
+        None => value.is_null_or_undefined(),
+    };
+    if is_thing {
+        Ok(())
+    } else {
+        Err(wrong("This is no object of a WebGL context"))
+    }
+}
 
 /// Runs `work` with a thing's name, or not at all if the thing isn't one of this
 /// context.
@@ -781,6 +1378,7 @@ fn with_name(
     work: impl FnOnce(&Surface, Option<NonZeroU32>),
 ) -> JsResult<JsValue> {
     let surface = surface(this)?;
+    expect_thing(value)?;
     if let Ok(name) = name(&surface, value, kind) {
         work(&surface, name);
     }
@@ -798,6 +1396,7 @@ fn with_one<R: Into<JsValue>>(
     if value.is_null_or_undefined() {
         return Err(wrong("This needs an object of the context"));
     }
+    expect_thing(value)?;
     match name(&surface, value, kind) {
         Ok(Some(name)) => Ok(work(&surface, name).into()),
         _ => Ok(JsValue::null()),
@@ -829,7 +1428,10 @@ fn point_to(surface: &Surface, index: u32, offset: i32) -> bool {
         });
         return false;
     }
-    surface.vertices(|arrays| arrays.sources[index as usize] = source);
+    surface.vertices(|arrays| {
+        arrays.sources[index as usize] = source;
+        arrays.offsets[index as usize] = offset;
+    });
     source != 0
 }
 
@@ -843,6 +1445,8 @@ fn draw(
     let surface = surface(this)?;
     if offset < 0 {
         surface.fail(glow::INVALID_VALUE);
+    } else if surface.program.get() == 0 {
+        surface.fail(glow::INVALID_OPERATION);
     } else if surface.can_draw(with_elements) {
         let gl = surface.gl();
         surface.begin();
@@ -855,6 +1459,123 @@ fn draw(
 fn information(size: i32, kind: u32, name: &str, context: &mut Context) -> JsValue {
     let facts = [size.into(), kind.into(), JsString::from(name).into()];
     JsArray::from_iter(facts, context).into()
+}
+
+/// Questions that have a list of answers, which `numbers` doesn't take.
+const LISTS: [u32; 3] = [
+    glow::COMPRESSED_TEXTURE_FORMATS,
+    glow::PROGRAM_BINARY_FORMATS,
+    glow::SHADER_BINARY_FORMATS,
+];
+
+/// What can be asked of textures and samplers. Each has one answer.
+const TEXTURE_NUMBERS: [u32; 14] = [
+    glow::TEXTURE_MAG_FILTER,
+    glow::TEXTURE_MIN_FILTER,
+    glow::TEXTURE_WRAP_S,
+    glow::TEXTURE_WRAP_T,
+    glow::TEXTURE_WRAP_R,
+    glow::TEXTURE_BASE_LEVEL,
+    glow::TEXTURE_MAX_LEVEL,
+    glow::TEXTURE_COMPARE_FUNC,
+    glow::TEXTURE_COMPARE_MODE,
+    glow::TEXTURE_MIN_LOD,
+    glow::TEXTURE_MAX_LOD,
+    glow::TEXTURE_IMMUTABLE_FORMAT,
+    glow::TEXTURE_IMMUTABLE_LEVELS,
+    glow::TEXTURE_MAX_ANISOTROPY_EXT,
+];
+
+/// What can be asked of programs. Each has one answer.
+const PROGRAM_NUMBERS: [u32; 9] = [
+    glow::DELETE_STATUS,
+    glow::LINK_STATUS,
+    glow::VALIDATE_STATUS,
+    glow::ATTACHED_SHADERS,
+    glow::ACTIVE_ATTRIBUTES,
+    glow::ACTIVE_UNIFORMS,
+    glow::TRANSFORM_FEEDBACK_BUFFER_MODE,
+    glow::TRANSFORM_FEEDBACK_VARYINGS,
+    glow::ACTIVE_UNIFORM_BLOCKS,
+];
+
+/// What can be asked of the parts of framebuffers. Each has one answer.
+const FRAME_NUMBERS: [u32; 12] = [
+    glow::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+    glow::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,
+    glow::FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL,
+    glow::FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE,
+    glow::FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER,
+    glow::FRAMEBUFFER_ATTACHMENT_RED_SIZE,
+    glow::FRAMEBUFFER_ATTACHMENT_GREEN_SIZE,
+    glow::FRAMEBUFFER_ATTACHMENT_BLUE_SIZE,
+    glow::FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE,
+    glow::FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE,
+    glow::FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE,
+    glow::FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE,
+];
+
+/// What is bound at numbered places. Each has one answer.
+const INDEXED: [u32; 6] = [
+    glow::TRANSFORM_FEEDBACK_BUFFER_BINDING,
+    glow::TRANSFORM_FEEDBACK_BUFFER_START,
+    glow::TRANSFORM_FEEDBACK_BUFFER_SIZE,
+    glow::UNIFORM_BUFFER_BINDING,
+    glow::UNIFORM_BUFFER_START,
+    glow::UNIFORM_BUFFER_SIZE,
+];
+
+/// How to ask which buffer a target has.
+fn binding_of(target: u32) -> Option<u32> {
+    Some(match target {
+        glow::ARRAY_BUFFER => glow::ARRAY_BUFFER_BINDING,
+        glow::ELEMENT_ARRAY_BUFFER => glow::ELEMENT_ARRAY_BUFFER_BINDING,
+        glow::COPY_READ_BUFFER => glow::COPY_READ_BUFFER_BINDING,
+        glow::COPY_WRITE_BUFFER => glow::COPY_WRITE_BUFFER_BINDING,
+        glow::PIXEL_PACK_BUFFER => glow::PIXEL_PACK_BUFFER_BINDING,
+        glow::PIXEL_UNPACK_BUFFER => glow::PIXEL_UNPACK_BUFFER_BINDING,
+        glow::TRANSFORM_FEEDBACK_BUFFER => glow::TRANSFORM_FEEDBACK_BUFFER_BINDING,
+        glow::UNIFORM_BUFFER => glow::UNIFORM_BUFFER_BINDING,
+        _ => return None,
+    })
+}
+
+/// Whether a program has an attribute, uniform, block or varying with this index.
+/// Asking the driver for one that isn't there gives nonsense.
+fn within(surface: &Surface, program: glow::Program, count: u32, index: u32) -> bool {
+    // SAFETY: this only asks.
+    let there = unsafe { surface.gl().get_program_parameter_i32(program, count) };
+    let is = i64::from(index) < i64::from(there);
+    if !is {
+        surface.fail(glow::INVALID_VALUE);
+    }
+    is
+}
+
+/// A program of this context. Scripts must not hand over `null`.
+fn program_of(this: &JsValue, value: &JsValue) -> JsResult<Option<(Rc<Surface>, glow::Program)>> {
+    let surface = surface(this)?;
+    if value.is_null_or_undefined() {
+        return Err(wrong("This needs an object of the context"));
+    }
+    expect_thing(value)?;
+    Ok(match name(&surface, value, PROGRAM) {
+        Ok(Some(name)) => Some((surface, glow::NativeProgram(name))),
+        _ => None,
+    })
+}
+
+/// N whole numbers, from `at` on.
+fn whole_numbers<const N: usize>(
+    given: &[JsValue],
+    at: usize,
+    context: &mut Context,
+) -> JsResult<[i32; N]> {
+    let mut numbers = [0; N];
+    for (place, number) in numbers.iter_mut().enumerate() {
+        *number = i(given, at + place, context)?;
+    }
+    Ok(numbers)
 }
 
 const CALLS: &[(&str, Work)] = &[
@@ -871,7 +1592,9 @@ const CALLS: &[(&str, Work)] = &[
     }),
     ("bindBuffer", |this, given, context| {
         let target = u(given, 0, context)?;
-        with_name(this, given.get_or_undefined(1), BUFFER, |surface, name| {
+        let thing = given.get_or_undefined(1);
+        with_name(this, thing, BUFFER, |surface, name| {
+            note_use(thing);
             bind_buffer(surface, target, name);
             // SAFETY: the name is one that the driver gave out. So it is below.
             unsafe {
@@ -883,44 +1606,35 @@ const CALLS: &[(&str, Work)] = &[
     }),
     ("bindBufferBase", |this, given, context| {
         let (target, index) = (u(given, 0, context)?, u(given, 1, context)?);
-        with_name(
-            this,
-            given.get_or_undefined(2),
-            BUFFER,
-            |surface, name| unsafe {
-                surface
-                    .gl()
-                    .bind_buffer_base(target, index, name.map(glow::NativeBuffer));
-            },
-        )
+        let thing = given.get_or_undefined(2);
+        with_name(this, thing, BUFFER, |surface, name| unsafe {
+            note_use(thing);
+            surface
+                .gl()
+                .bind_buffer_base(target, index, name.map(glow::NativeBuffer));
+        })
     }),
     ("bindBufferRange", |this, given, context| {
         let (target, index) = (u(given, 0, context)?, u(given, 1, context)?);
         let (start, size) = (i(given, 3, context)?, i(given, 4, context)?);
-        with_name(
-            this,
-            given.get_or_undefined(2),
-            BUFFER,
-            |surface, name| unsafe {
-                let buffer = name.map(glow::NativeBuffer);
-                surface
-                    .gl()
-                    .bind_buffer_range(target, index, buffer, start, size);
-            },
-        )
+        let thing = given.get_or_undefined(2);
+        with_name(this, thing, BUFFER, |surface, name| unsafe {
+            note_use(thing);
+            let buffer = name.map(glow::NativeBuffer);
+            surface
+                .gl()
+                .bind_buffer_range(target, index, buffer, start, size);
+        })
     }),
     ("bindTexture", |this, given, context| {
         let target = u(given, 0, context)?;
-        with_name(
-            this,
-            given.get_or_undefined(1),
-            TEXTURE,
-            |surface, name| unsafe {
-                surface
-                    .gl()
-                    .bind_texture(target, name.map(glow::NativeTexture));
-            },
-        )
+        let thing = given.get_or_undefined(1);
+        with_name(this, thing, TEXTURE, |surface, name| unsafe {
+            note_use(thing);
+            surface
+                .gl()
+                .bind_texture(target, name.map(glow::NativeTexture));
+        })
     }),
     ("bindSampler", |this, given, context| {
         let unit = u(given, 0, context)?;
@@ -950,58 +1664,58 @@ const CALLS: &[(&str, Work)] = &[
     }),
     ("bindFramebuffer", |this, given, context| {
         let target = u(given, 0, context)?;
-        with_name(
-            this,
-            given.get_or_undefined(1),
-            FRAME,
-            |surface, name| unsafe {
-                let frame = name
-                    .map(glow::NativeFramebuffer)
-                    .or(surface.driver.own_picture());
-                surface.gl().bind_framebuffer(target, frame);
-            },
-        )
+        let thing = given.get_or_undefined(1);
+        with_name(this, thing, FRAME, |surface, name| unsafe {
+            note_use(thing);
+            let frame = name
+                .map(glow::NativeFramebuffer)
+                .or(surface.driver.own_picture());
+            surface.gl().bind_framebuffer(target, frame);
+        })
     }),
     ("bindRenderbuffer", |this, given, context| {
         let target = u(given, 0, context)?;
-        with_name(
-            this,
-            given.get_or_undefined(1),
-            RENDER,
-            |surface, name| unsafe {
-                surface
-                    .gl()
-                    .bind_renderbuffer(target, name.map(glow::NativeRenderbuffer));
-            },
-        )
-    }),
-    ("bindVertexArray", |this, given, _| {
-        with_name(
-            this,
-            given.get_or_undefined(0),
-            VERTICES,
-            |surface, name| unsafe {
-                surface.array_object.set(number(name));
-                surface
-                    .gl()
-                    .bind_vertex_array(name.map(glow::NativeVertexArray));
-            },
-        )
-    }),
-    ("renderbufferStorage", |this, given, context| {
-        let (target, mut format) = (u(given, 0, context)?, u(given, 1, context)?);
-        let (width, height) = (i(given, 2, context)?, i(given, 3, context)?);
-        // WebGL 1 doesn't say how big its depth and stencil are.
-        if format == glow::DEPTH_STENCIL {
-            format = glow::DEPTH24_STENCIL8;
-        }
-        let surface = surface(this)?;
-        // SAFETY: this reads no memory of the page.
-        unsafe {
+        let thing = given.get_or_undefined(1);
+        with_name(this, thing, RENDER, |surface, name| unsafe {
+            note_use(thing);
             surface
                 .gl()
-                .renderbuffer_storage(target, format, width, height)
-        };
+                .bind_renderbuffer(target, name.map(glow::NativeRenderbuffer));
+        })
+    }),
+    ("bindVertexArray", |this, given, _| {
+        let thing = given.get_or_undefined(0);
+        with_name(this, thing, VERTICES, |surface, name| unsafe {
+            note_use(thing);
+            surface.array_object.set(number(name));
+            surface
+                .gl()
+                .bind_vertex_array(name.map(glow::NativeVertexArray));
+        })
+    }),
+    ("renderbufferStorage", |this, given, context| {
+        let format = u(given, 1, context)?;
+        let [width, height] = whole_numbers(given, 2, context)?;
+        store_render(this, None, format, width, height)
+    }),
+    ("renderbufferStorageMultisample", |this, given, context| {
+        let (samples, format) = (i(given, 1, context)?, u(given, 2, context)?);
+        let [width, height] = whole_numbers(given, 3, context)?;
+        store_render(this, Some(samples), format, width, height)
+    }),
+    ("texStorage2D", |this, given, context| {
+        let (target, levels) = (u(given, 0, context)?, i(given, 1, context)?);
+        let format = u(given, 2, context)?;
+        let [width, height] = whole_numbers(given, 3, context)?;
+        let size = [width, height, 1];
+        store(&*surface(this)?, target, levels, format, size, false);
+        NOTHING
+    }),
+    ("texStorage3D", |this, given, context| {
+        let (target, levels) = (u(given, 0, context)?, i(given, 1, context)?);
+        let format = u(given, 2, context)?;
+        let size = whole_numbers(given, 3, context)?;
+        store(&*surface(this)?, target, levels, format, size, true);
         NOTHING
     }),
     ("framebufferTexture2D", |this, given, context| {
@@ -1081,7 +1795,7 @@ const CALLS: &[(&str, Work)] = &[
             // Memory that was used before must not show up in a page.
             let empty = vec![0; size as usize];
             unsafe { surface.gl().buffer_data_u8_slice(target, &empty, usage) };
-        } else if let Some(data) = bytes(source, context)? {
+        } else if let Some(data) = bytes_part(given, 1, 3, context)? {
             unsafe { surface.gl().buffer_data_u8_slice(target, &data, usage) };
         } else {
             surface.fail(glow::INVALID_VALUE);
@@ -1090,7 +1804,7 @@ const CALLS: &[(&str, Work)] = &[
     }),
     ("bufferSubData", |this, given, context| {
         let (target, start) = (u(given, 0, context)?, i(given, 1, context)?);
-        let data = bytes(given.get_or_undefined(2), context)?;
+        let data = bytes_part(given, 2, 3, context)?;
         let surface = surface(this)?;
         match data {
             Some(data) if start >= 0 => unsafe {
@@ -1101,44 +1815,7 @@ const CALLS: &[(&str, Work)] = &[
         NOTHING
     }),
     ("sendPicture", send_picture),
-    // sendPacked(target, level, format, x, y, width, height, data, whether it's a part)
-    ("sendPacked", |this, given, context| {
-        let (target, level, format) = (
-            u(given, 0, context)?,
-            i(given, 1, context)?,
-            u(given, 2, context)?,
-        );
-        let (x, y) = (i(given, 3, context)?, i(given, 4, context)?);
-        let (width, height) = (i(given, 5, context)?, i(given, 6, context)?);
-        let data = bytes(given.get_or_undefined(7), context)?.unwrap_or_default();
-        let is_part = b(given, 8, context)?;
-        let surface = surface(this)?;
-        if surface.unpack_buffer.get() != 0 {
-            surface.fail(glow::INVALID_OPERATION);
-            return NOTHING;
-        }
-        let gl = surface.gl();
-        // SAFETY: the driver is told how much data there is.
-        unsafe {
-            if is_part {
-                let data = glow::CompressedPixelUnpackData::Slice(&data);
-                gl.compressed_tex_sub_image_2d(target, level, x, y, width, height, format, data);
-            } else {
-                let size = data.len() as i32;
-                gl.compressed_tex_image_2d(
-                    target,
-                    level,
-                    format as i32,
-                    width,
-                    height,
-                    0,
-                    size,
-                    &data,
-                );
-            }
-        }
-        NOTHING
-    }),
+    ("sendImage", send_image),
     ("pixelStorei", |this, given, context| {
         let (name, value) = (u(given, 0, context)?, i(given, 1, context)?);
         let surface = surface(this)?;
@@ -1152,29 +1829,80 @@ const CALLS: &[(&str, Work)] = &[
         }
         NOTHING
     }),
-    // readPixels(x, y, width, height, format, kind) gives the bytes back.
+    // read(x, y, width, height, format, kind, buffer, start, room) reads into an
+    // `ArrayBuffer`. What isn't on the picture stays as it was.
     ("read", |this, given, context| {
-        let (x, y) = (i(given, 0, context)?, i(given, 1, context)?);
-        let (width, height) = (i(given, 2, context)?, i(given, 3, context)?);
+        let [x, y, width, height] = whole_numbers(given, 0, context)?;
         let (format, kind) = (u(given, 4, context)?, u(given, 5, context)?);
-        let room = given.get_or_undefined(6).to_length(context)? as usize;
+        let target = given.get_or_undefined(6).as_object();
+        let target = JsArrayBuffer::from_object(target.ok_or_else(|| wrong("No bytes"))?)?;
+        let start = given.get_or_undefined(7).to_length(context)? as usize;
+        let room = given.get_or_undefined(8).to_length(context)? as usize;
         let surface = surface(this)?;
-        let gl = surface.gl();
-        let needed = pixel_size(format, kind)
-            .and_then(|pixel| picture_size(gl, true, [width, height, 1], pixel));
-        let Some(needed) =
-            needed.filter(|needed| *needed <= room && surface.pack_buffer.get() == 0)
-        else {
+        if width < 0 || height < 0 {
+            surface.fail(glow::INVALID_VALUE);
+            return NOTHING;
+        }
+        let pixel = pixel_size(format, kind);
+        let place = pixel.and_then(|pixel| layout(surface.gl(), true, [width, height, 1], pixel));
+        let mut all = target.data_mut();
+        let data = all.as_mut().and_then(|all| all.get_mut(start..)).zip(place);
+        let fitting = data.filter(|(data, place)| {
+            place.needed <= data.len().min(room) && surface.pack_buffer.get() == 0
+        });
+        let Some((data, place)) = fitting else {
             surface.fail(glow::INVALID_OPERATION);
             return NOTHING;
         };
-        let mut data = vec![0; needed];
-        // SAFETY: there is room for all that the driver writes.
-        unsafe {
-            let target = glow::PixelPackData::Slice(Some(&mut data));
-            gl.read_pixels(x, y, width, height, format, kind, target);
+        surface.begin();
+        surface.driver.reading(|gl, own| {
+            // SAFETY: there is room for all that the driver writes.
+            unsafe {
+                let target = glow::PixelPackData::Slice(Some(&mut data[..place.needed]));
+                gl.read_pixels(x, y, width, height, format, kind, target);
+            }
+            // The page's own picture has no alpha then.
+            let opaque = own && !surface.driver.wishes.alpha;
+            if opaque && (format, kind) == (glow::RGBA, glow::UNSIGNED_BYTE) {
+                let (across, down) = surface.driver.size();
+                let on = |from: i32, count: i32, most: u32| {
+                    let most = i64::from(most);
+                    let part = |at: i64| at.clamp(0, most) - i64::from(from);
+                    let (from, to) = (i64::from(from), i64::from(from) + i64::from(count));
+                    part(from) as usize..(part(to).max(part(from))) as usize
+                };
+                for row in on(y, height, down) {
+                    for column in on(x, width, across) {
+                        data[place.start + row * place.row + column * 4 + 3] = 255;
+                    }
+                }
+            }
+        });
+        NOTHING
+    }),
+    // readInto(x, y, width, height, format, kind, offset) reads into a buffer.
+    ("readInto", |this, given, context| {
+        let [x, y, width, height] = whole_numbers(given, 0, context)?;
+        let (format, kind) = (u(given, 4, context)?, u(given, 5, context)?);
+        let offset = i(given, 6, context)?;
+        let surface = surface(this)?;
+        if surface.pack_buffer.get() == 0 {
+            surface.fail(glow::INVALID_OPERATION);
+            return NOTHING;
         }
-        buffer(&data, context)
+        let Ok(offset) = u32::try_from(offset) else {
+            surface.fail(glow::INVALID_VALUE);
+            return NOTHING;
+        };
+        surface.begin();
+        surface.driver.reading(|gl, _| {
+            // SAFETY: a buffer is bound, and the driver checks where it ends.
+            unsafe {
+                let target = glow::PixelPackData::BufferOffset(offset);
+                gl.read_pixels(x, y, width, height, format, kind, target);
+            }
+        });
+        NOTHING
     }),
     // --- Vertices ---
     ("enableVertexAttribArray", |this, given, context| {
@@ -1410,6 +2138,7 @@ const CALLS: &[(&str, Work)] = &[
             given.get_or_undefined(0),
             PROGRAM,
             |surface, name| unsafe {
+                *surface.links.borrow_mut().entry(name.get()).or_default() += 1;
                 surface.gl().link_program(glow::NativeProgram(name));
             },
         )
@@ -1430,7 +2159,13 @@ const CALLS: &[(&str, Work)] = &[
             given.get_or_undefined(0),
             PROGRAM,
             |surface, name| unsafe {
-                surface.gl().use_program(name.map(glow::NativeProgram));
+                let program = name.map(glow::NativeProgram);
+                if program.is_some_and(|program| !surface.gl().get_program_link_status(program)) {
+                    surface.fail(glow::INVALID_OPERATION);
+                    return;
+                }
+                surface.program.set(number(name));
+                surface.gl().use_program(program);
             },
         )
     }),
@@ -1446,6 +2181,10 @@ const CALLS: &[(&str, Work)] = &[
     }),
     ("programNumber", |this, given, context| {
         let what = u(given, 1, context)?;
+        if !PROGRAM_NUMBERS.contains(&what) {
+            surface(this)?.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
         with_one(
             this,
             given.get_or_undefined(0),
@@ -1464,6 +2203,13 @@ const CALLS: &[(&str, Work)] = &[
             given.get_or_undefined(0),
             PROGRAM,
             |surface, name| unsafe {
+                if !good_name(surface, &text) {
+                    return;
+                }
+                if reserved(&text) {
+                    surface.fail(glow::INVALID_OPERATION);
+                    return;
+                }
                 surface
                     .gl()
                     .bind_attrib_location(glow::NativeProgram(name), index, &text);
@@ -1477,6 +2223,9 @@ const CALLS: &[(&str, Work)] = &[
             given.get_or_undefined(0),
             PROGRAM,
             |surface, name| unsafe {
+                if !good_name(surface, &text) || reserved(&text) {
+                    return -1;
+                }
                 let found = surface
                     .gl()
                     .get_attrib_location(glow::NativeProgram(name), &text);
@@ -1491,6 +2240,9 @@ const CALLS: &[(&str, Work)] = &[
         let Ok(Some(program)) = name(&owner, given.get_or_undefined(0), PROGRAM) else {
             return Ok(JsValue::null());
         };
+        if !good_name(&owner, &text) || reserved(&text) {
+            return Ok(JsValue::null());
+        }
         // SAFETY: the program is one of the driver.
         let place = unsafe {
             owner
@@ -1502,7 +2254,13 @@ const CALLS: &[(&str, Work)] = &[
         };
         let kinds = drawing(this, |drawing| drawing.kinds.clone())?;
         let proto = kinds.get(js_string!("place"), context)?.as_object();
-        Ok(JsObject::from_proto_and_data(proto, Place { owner, place }).into())
+        let program = (program.get(), owner.link_of(program.get()));
+        let place = Place {
+            owner,
+            place,
+            program,
+        };
+        Ok(JsObject::from_proto_and_data(proto, place).into())
     }),
     ("activeAttribute", |this, given, context| {
         let index = u(given, 1, context)?;
@@ -1512,9 +2270,10 @@ const CALLS: &[(&str, Work)] = &[
             given.get_or_undefined(0),
             PROGRAM,
             |surface, name| unsafe {
-                found = surface
-                    .gl()
-                    .get_active_attribute(glow::NativeProgram(name), index);
+                let program = glow::NativeProgram(name);
+                found = within(surface, program, glow::ACTIVE_ATTRIBUTES, index)
+                    .then(|| surface.gl().get_active_attribute(program, index))
+                    .flatten();
             },
         )?;
         Ok(found.map_or_else(JsValue::null, |found| {
@@ -1529,9 +2288,10 @@ const CALLS: &[(&str, Work)] = &[
             given.get_or_undefined(0),
             PROGRAM,
             |surface, name| unsafe {
-                found = surface
-                    .gl()
-                    .get_active_uniform(glow::NativeProgram(name), index);
+                let program = glow::NativeProgram(name);
+                found = within(surface, program, glow::ACTIVE_UNIFORMS, index)
+                    .then(|| surface.gl().get_active_uniform(program, index))
+                    .flatten();
             },
         )?;
         Ok(found.map_or_else(JsValue::null, |found| {
@@ -1545,6 +2305,9 @@ const CALLS: &[(&str, Work)] = &[
             given.get_or_undefined(0),
             PROGRAM,
             |surface, name| unsafe {
+                if !good_name(surface, &text) {
+                    return glow::INVALID_INDEX;
+                }
                 let found = surface
                     .gl()
                     .get_uniform_block_index(glow::NativeProgram(name), &text);
@@ -1581,36 +2344,53 @@ const CALLS: &[(&str, Work)] = &[
         let what = u(given, 0, context)?;
         Ok(unsafe { surface(this)?.gl().is_enabled(what) }.into())
     }),
+    // texNumber(target, what, whether it's a fraction)
     ("texNumber", |this, given, context| {
         let (target, what) = (u(given, 0, context)?, u(given, 1, context)?);
-        Ok(unsafe { surface(this)?.gl().get_tex_parameter_i32(target, what) }.into())
+        let fraction = b(given, 2, context)?;
+        let surface = surface(this)?;
+        if !TEXTURE_NUMBERS.contains(&what) {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        let gl = surface.gl();
+        // SAFETY: each of these has one answer.
+        Ok(match fraction {
+            true => f64::from(unsafe { gl.get_tex_parameter_f32(target, what) }).into(),
+            false => unsafe { gl.get_tex_parameter_i32(target, what) }.into(),
+        })
     }),
-    // number(what, how many): `webgl.js` knows what comes in which form.
+    // numbers(what, how many, whether they are whole): `webgl.js` knows what comes
+    // in which form.
     ("numbers", |this, given, context| {
         let (what, count) = (
             u(given, 0, context)?,
             i(given, 1, context)?.clamp(1, 4) as usize,
         );
+        let whole = b(given, 2, context)?;
         let surface = surface(this)?;
-        // Room for the longest answers, whatever the driver thinks of the question.
-        let mut values = [0.0; 64];
-        unsafe { surface.gl().get_parameter_f32_slice(what, &mut values) };
-        let values: Vec<JsValue> = values[..count]
-            .iter()
-            .map(|value| JsValue::from(f64::from(*value)))
-            .collect();
-        Ok(JsArray::from_iter(values, context).into())
-    }),
-    ("words", |this, given, context| {
-        let what = u(given, 0, context)?;
-        let surface = surface(this)?;
-        if !matches!(
-            what,
-            glow::VENDOR | glow::RENDERER | glow::VERSION | glow::SHADING_LANGUAGE_VERSION
-        ) {
+        // These can be longer than any room there is.
+        if LISTS.contains(&what) {
+            surface.fail(glow::INVALID_ENUM);
             return Ok(JsValue::null());
         }
-        Ok(JsString::from(unsafe { surface.gl().get_parameter_string(what) }).into())
+        // Room for the longest answers, whatever the driver thinks of the question.
+        let values: Vec<JsValue> = if whole {
+            let mut values = [0; 64];
+            unsafe { surface.gl().get_parameter_i64_slice(what, &mut values) };
+            values[..count]
+                .iter()
+                .map(|value| JsValue::from(*value as f64))
+                .collect()
+        } else {
+            let mut values = [0.0; 64];
+            unsafe { surface.gl().get_parameter_f32_slice(what, &mut values) };
+            values[..count]
+                .iter()
+                .map(|value| JsValue::from(f64::from(*value)))
+                .collect()
+        };
+        Ok(JsArray::from_iter(values, context).into())
     }),
     ("has", |this, given, context| {
         let name = text(given, 0, context)?;
@@ -1634,9 +2414,535 @@ const CALLS: &[(&str, Work)] = &[
         let (width, height) = (u(given, 0, context)?, u(given, 1, context)?);
         let surface = surface(this)?;
         surface.driver.resize(width, height);
+        surface.driver.wipe(surface.masks.get());
         surface.showed.set(false);
         changed(this, &surface)?;
         NOTHING
+    }),
+    // --- Copies from what is drawn ---
+    ("copyTexImage2D", |this, given, context| {
+        let (target, level, format) = (
+            u(given, 0, context)?,
+            i(given, 1, context)?,
+            u(given, 2, context)?,
+        );
+        let [x, y, width, height, border] = whole_numbers(given, 3, context)?;
+        let surface = surface(this)?;
+        surface.begin();
+        surface.driver.reading(|gl, _| unsafe {
+            gl.copy_tex_image_2d(target, level, format, x, y, width, height, border);
+        });
+        NOTHING
+    }),
+    ("copyTexSubImage2D", |this, given, context| {
+        let target = u(given, 0, context)?;
+        let [level, left, top, x, y, width, height] = whole_numbers(given, 1, context)?;
+        let surface = surface(this)?;
+        surface.begin();
+        surface.driver.reading(|gl, _| unsafe {
+            gl.copy_tex_sub_image_2d(target, level, left, top, x, y, width, height);
+        });
+        NOTHING
+    }),
+    ("copyTexSubImage3D", |this, given, context| {
+        let target = u(given, 0, context)?;
+        let [level, left, top, layer, x, y, width, height] = whole_numbers(given, 1, context)?;
+        let surface = surface(this)?;
+        surface.begin();
+        surface.driver.reading(|gl, _| unsafe {
+            gl.copy_tex_sub_image_3d(target, level, left, top, layer, x, y, width, height);
+        });
+        NOTHING
+    }),
+    // --- More questions ---
+    // fail(error): for checks that `webgl.js` makes itself.
+    ("fail", |this, given, context| {
+        let error = u(given, 0, context)?;
+        surface(this)?.fail(error);
+        NOTHING
+    }),
+    // thing(kind, name): what scripts know by the driver's name.
+    ("thing", |this, given, context| {
+        let (kind, name) = (u(given, 0, context)?, i(given, 1, context)?);
+        known(this, kind, name)
+    }),
+    ("bufferNumber", |this, given, context| {
+        let (target, what) = (u(given, 0, context)?, u(given, 1, context)?);
+        let surface = surface(this)?;
+        if !matches!(what, glow::BUFFER_SIZE | glow::BUFFER_USAGE) {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        // SAFETY: each of these has one answer.
+        Ok(unsafe { surface.gl().get_buffer_parameter_i32(target, what) }.into())
+    }),
+    ("renderNumber", |this, given, context| {
+        let (target, what) = (u(given, 0, context)?, u(given, 1, context)?);
+        let surface = surface(this)?;
+        if !(glow::RENDERBUFFER_WIDTH..=glow::RENDERBUFFER_STENCIL_SIZE).contains(&what)
+            && what != glow::RENDERBUFFER_SAMPLES
+        {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        // SAFETY: each of these has one answer.
+        Ok(unsafe { surface.gl().get_renderbuffer_parameter_i32(target, what) }.into())
+    }),
+    ("frameNumber", |this, given, context| {
+        let (target, part, what) = (
+            u(given, 0, context)?,
+            u(given, 1, context)?,
+            u(given, 2, context)?,
+        );
+        let surface = surface(this)?;
+        if !FRAME_NUMBERS.contains(&what) {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        let gl = surface.gl();
+        // SAFETY: each of these has one answer.
+        let found = unsafe { gl.get_framebuffer_attachment_parameter_i32(target, part, what) };
+        Ok(found.into())
+    }),
+    // vertexNumbers(index, what): four numbers, of which the first is the answer for
+    // all but the current value.
+    ("vertexNumbers", |this, given, context| {
+        let (index, what) = (u(given, 0, context)?, u(given, 1, context)?);
+        let surface = surface(this)?;
+        if index as usize >= MOST_ATTRIBUTES {
+            surface.fail(glow::INVALID_VALUE);
+            return Ok(JsValue::null());
+        }
+        let mut values = [0.0; 4];
+        // SAFETY: there is room for the longest answer.
+        unsafe {
+            surface
+                .gl()
+                .get_vertex_attrib_parameter_f32_slice(index, what, &mut values)
+        };
+        let values = values.map(|value| JsValue::from(f64::from(value)));
+        Ok(JsArray::from_iter(values, context).into())
+    }),
+    ("getVertexAttribOffset", |this, given, context| {
+        let (index, what) = (u(given, 0, context)?, u(given, 1, context)?);
+        let surface = surface(this)?;
+        if what != glow::VERTEX_ATTRIB_ARRAY_POINTER || index as usize >= MOST_ATTRIBUTES {
+            let bad_index = index as usize >= MOST_ATTRIBUTES;
+            surface.fail(if bad_index {
+                glow::INVALID_VALUE
+            } else {
+                glow::INVALID_ENUM
+            });
+            return Ok(0.into());
+        }
+        let arrays = surface.arrays.borrow();
+        let own = arrays.get(&surface.array_object.get());
+        Ok(own.map_or(0, |own| own.offsets[index as usize]).into())
+    }),
+    ("samplerParameterf", |this, given, context| {
+        let (what, value) = (u(given, 1, context)?, f(given, 2, context)?);
+        with_one(
+            this,
+            given.get_or_undefined(0),
+            SAMPLER,
+            |surface, name| unsafe {
+                surface
+                    .gl()
+                    .sampler_parameter_f32(glow::NativeSampler(name), what, value);
+            },
+        )
+    }),
+    // samplerNumber(sampler, what, whether it's a fraction)
+    ("samplerNumber", |this, given, context| {
+        let (what, fraction) = (u(given, 1, context)?, b(given, 2, context)?);
+        if !TEXTURE_NUMBERS.contains(&what) {
+            surface(this)?.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        with_one(
+            this,
+            given.get_or_undefined(0),
+            SAMPLER,
+            |surface, name| unsafe {
+                let (gl, sampler) = (surface.gl(), glow::NativeSampler(name));
+                match fraction {
+                    true => f64::from(gl.get_sampler_parameter_f32(sampler, what)),
+                    false => f64::from(gl.get_sampler_parameter_i32(sampler, what)),
+                }
+            },
+        )
+    }),
+    // uniformNumbers(program, place, how many, 0 for fractions, 1 for whole numbers
+    // and 2 for natural ones)
+    ("uniformNumbers", |this, given, context| {
+        let count = i(given, 2, context)?.clamp(1, 16) as usize;
+        let kind = u(given, 3, context)?;
+        let owner = surface(this)?;
+        let Ok(Some(program)) = name(&owner, given.get_or_undefined(0), PROGRAM) else {
+            return Ok(JsValue::null());
+        };
+        let Some(place) = place(&owner, given.get_or_undefined(1), program.get())? else {
+            return Ok(JsValue::null());
+        };
+        let (gl, program) = (owner.gl(), glow::NativeProgram(program));
+        // SAFETY: there is room for the largest uniform, a 4 by 4 matrix.
+        let values: Vec<JsValue> = unsafe {
+            match kind {
+                1 => {
+                    let mut values = [0; 16];
+                    gl.get_uniform_i32(program, &place, &mut values);
+                    values[..count].iter().map(|&value| value.into()).collect()
+                }
+                2 => {
+                    let mut values = [0; 16];
+                    gl.get_uniform_u32(program, &place, &mut values);
+                    values[..count].iter().map(|&value| value.into()).collect()
+                }
+                _ => {
+                    let mut values = [0.0; 16];
+                    gl.get_uniform_f32(program, &place, &mut values);
+                    let value = |value: &f32| f64::from(*value).into();
+                    values[..count].iter().map(value).collect()
+                }
+            }
+        };
+        Ok(JsArray::from_iter(values, context).into())
+    }),
+    ("getFragDataLocation", |this, given, context| {
+        let text = text(given, 1, context)?;
+        let found = with_one(
+            this,
+            given.get_or_undefined(0),
+            PROGRAM,
+            |surface, name| unsafe {
+                if !good_name(surface, &text) || reserved(&text) {
+                    return -1;
+                }
+                surface
+                    .gl()
+                    .get_frag_data_location(glow::NativeProgram(name), &text)
+            },
+        )?;
+        Ok(if found.is_null() { (-1).into() } else { found })
+    }),
+    ("clearBufferiv", |this, given, context| {
+        let (part, index) = (u(given, 0, context)?, u(given, 1, context)?);
+        let values = whole(given.get_or_undefined(2), context)?;
+        let surface = surface(this)?;
+        if values.len() < if part == glow::COLOR { 4 } else { 1 } {
+            surface.fail(glow::INVALID_VALUE);
+            return NOTHING;
+        }
+        let gl = surface.gl();
+        surface.begin();
+        // SAFETY: there are as many numbers as the driver reads.
+        unsafe { gl.clear_buffer_i32_slice(part, index, &values) };
+        changed(this, &surface)?;
+        NOTHING
+    }),
+    ("clearBufferuiv", |this, given, context| {
+        let (part, index) = (u(given, 0, context)?, u(given, 1, context)?);
+        let values = natural(given.get_or_undefined(2), context)?;
+        let surface = surface(this)?;
+        if values.len() < 4 {
+            surface.fail(glow::INVALID_VALUE);
+            return NOTHING;
+        }
+        let gl = surface.gl();
+        surface.begin();
+        // SAFETY: there are as many numbers as the driver reads.
+        unsafe { gl.clear_buffer_u32_slice(part, index, &values) };
+        changed(this, &surface)?;
+        NOTHING
+    }),
+    ("clearBufferfi", |this, given, context| {
+        let (part, index) = (u(given, 0, context)?, u(given, 1, context)?);
+        let (depth, stencil) = (f(given, 2, context)?, i(given, 3, context)?);
+        let surface = surface(this)?;
+        let gl = surface.gl();
+        surface.begin();
+        // SAFETY: this reads no memory of the page.
+        unsafe { gl.clear_buffer_depth_stencil(part, index, depth, stencil) };
+        changed(this, &surface)?;
+        NOTHING
+    }),
+    // bufferBytes(target, start, length): a part of a buffer, for getBufferSubData.
+    ("bufferBytes", |this, given, context| {
+        let target = u(given, 0, context)?;
+        let (start, length) = (i(given, 1, context)?, i(given, 2, context)?);
+        let surface = surface(this)?;
+        let Some(binding) = binding_of(target) else {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        };
+        let gl = surface.gl();
+        // SAFETY: these only ask.
+        let (bound, size) = unsafe {
+            let bound = gl.get_parameter_i32(binding);
+            (
+                bound,
+                gl.get_buffer_parameter_i32(target, glow::BUFFER_SIZE),
+            )
+        };
+        if bound == 0 {
+            surface.fail(glow::INVALID_OPERATION);
+            return Ok(JsValue::null());
+        }
+        let end = start.checked_add(length);
+        if start < 0 || length < 0 || end.is_none_or(|end| end > size) {
+            surface.fail(glow::INVALID_VALUE);
+            return Ok(JsValue::null());
+        }
+        if length == 0 {
+            return buffer(&[], context);
+        }
+        // SAFETY: the part is inside the buffer, and the driver gives as many bytes.
+        let data = unsafe {
+            let at = gl.map_buffer_range(target, start, length, glow::MAP_READ_BIT);
+            (!at.is_null()).then(|| {
+                let data = std::slice::from_raw_parts(at, length as usize).to_vec();
+                gl.unmap_buffer(target);
+                data
+            })
+        };
+        match data {
+            Some(data) => buffer(&data, context),
+            None => {
+                surface.keep_errors();
+                Ok(JsValue::null())
+            }
+        }
+    }),
+    // invalidate(target, attachments, x, y, width, height): a part, if there is a size.
+    ("invalidate", |this, given, context| {
+        let target = u(given, 0, context)?;
+        let parts = natural(given.get_or_undefined(1), context)?;
+        let surface = surface(this)?;
+        let gl = surface.gl();
+        if given.len() > 2 {
+            let [x, y, width, height] = whole_numbers(given, 2, context)?;
+            unsafe { gl.invalidate_sub_framebuffer(target, &parts, x, y, width, height) };
+        } else {
+            unsafe { gl.invalidate_framebuffer(target, &parts) };
+        }
+        NOTHING
+    }),
+    // formatNumbers(target, internal format, what): how many samples a picture may have.
+    ("formatNumbers", |this, given, context| {
+        let (target, format, what) = (
+            u(given, 0, context)?,
+            u(given, 1, context)?,
+            u(given, 2, context)?,
+        );
+        let surface = surface(this)?;
+        if what != glow::SAMPLES {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        let gl = surface.gl();
+        let mut count = [0];
+        let counted = glow::NUM_SAMPLE_COUNTS;
+        // SAFETY: the driver writes as many numbers as there is room for.
+        unsafe { gl.get_internal_format_i32_slice(target, format, counted, &mut count) };
+        let mut values = vec![0; usize::try_from(count[0]).unwrap_or(0).min(64)];
+        if !values.is_empty() {
+            unsafe { gl.get_internal_format_i32_slice(target, format, what, &mut values) };
+        }
+        let values = values.into_iter().map(JsValue::from);
+        Ok(JsArray::from_iter(values, context).into())
+    }),
+    // precision(kind of shader, kind of number): its range and precision.
+    ("precision", |this, given, context| {
+        let (shader, kind) = (u(given, 0, context)?, u(given, 1, context)?);
+        let surface = surface(this)?;
+        let shader_is = matches!(shader, glow::VERTEX_SHADER | glow::FRAGMENT_SHADER);
+        if !shader_is || !(glow::LOW_FLOAT..=glow::HIGH_INT).contains(&kind) {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        // SAFETY: both kinds were checked.
+        let found = unsafe { surface.gl().get_shader_precision_format(shader, kind) };
+        Ok(found.map_or_else(JsValue::null, |found| {
+            let numbers = [found.range_min, found.range_max, found.precision];
+            JsArray::from_iter(numbers.map(JsValue::from), context).into()
+        }))
+    }),
+    // indexed(what, index): what is bound at a place of a target, and where.
+    ("indexed", |this, given, context| {
+        let (what, index) = (u(given, 0, context)?, u(given, 1, context)?);
+        let surface = surface(this)?;
+        if !INDEXED.contains(&what) {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        // SAFETY: each of these has one answer.
+        let found = unsafe { surface.gl().get_parameter_indexed_i64(what, index) };
+        Ok((found as f64).into())
+    }),
+    // blockNumbers(program, block, what)
+    ("blockNumbers", |this, given, context| {
+        let (index, what) = (u(given, 1, context)?, u(given, 2, context)?);
+        let Some((surface, program)) = program_of(this, given.get_or_undefined(0))? else {
+            return Ok(JsValue::null());
+        };
+        if !within(&surface, program, glow::ACTIVE_UNIFORM_BLOCKS, index) {
+            return Ok(JsValue::null());
+        }
+        let gl = surface.gl();
+        let one = |what| unsafe { gl.get_active_uniform_block_parameter_i32(program, index, what) };
+        Ok(match what {
+            glow::UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES => {
+                let count = one(glow::UNIFORM_BLOCK_ACTIVE_UNIFORMS);
+                let mut found = vec![0; usize::try_from(count).unwrap_or(0).min(1 << 16)];
+                // SAFETY: there is room for all of them.
+                unsafe {
+                    gl.get_active_uniform_block_parameter_i32_slice(
+                        program, index, what, &mut found,
+                    )
+                };
+                JsArray::from_iter(found.into_iter().map(JsValue::from), context).into()
+            }
+            glow::UNIFORM_BLOCK_BINDING
+            | glow::UNIFORM_BLOCK_DATA_SIZE
+            | glow::UNIFORM_BLOCK_ACTIVE_UNIFORMS
+            | glow::UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER
+            | glow::UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER => one(what).into(),
+            _ => {
+                surface.fail(glow::INVALID_ENUM);
+                JsValue::null()
+            }
+        })
+    }),
+    ("getActiveUniformBlockName", |this, given, context| {
+        let index = u(given, 1, context)?;
+        let Some((surface, program)) = program_of(this, given.get_or_undefined(0))? else {
+            return Ok(JsValue::null());
+        };
+        if !within(&surface, program, glow::ACTIVE_UNIFORM_BLOCKS, index) {
+            return Ok(JsValue::null());
+        }
+        // The driver's way of asking clears errors.
+        surface.keep_errors();
+        // SAFETY: the block is there.
+        let found = unsafe { surface.gl().get_active_uniform_block_name(program, index) };
+        Ok(JsString::from(found).into())
+    }),
+    // uniformIndices(program, names)
+    ("uniformIndices", |this, given, context| {
+        let names = list(given.get_or_undefined(1), context, |value, context| {
+            Ok(value.to_string(context)?.to_std_string_lossy())
+        })?;
+        let Some((surface, program)) = program_of(this, given.get_or_undefined(0))? else {
+            return Ok(JsValue::null());
+        };
+        if !names.iter().all(|name| good_name(&surface, name)) {
+            return Ok(JsValue::null());
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        // SAFETY: the names have no zero in them.
+        let found = unsafe { surface.gl().get_uniform_indices(program, &names) };
+        let found = found
+            .into_iter()
+            .map(|index| JsValue::from(index.unwrap_or(glow::INVALID_INDEX)));
+        Ok(JsArray::from_iter(found, context).into())
+    }),
+    // uniformsNumbers(program, indices, what)
+    ("uniformsNumbers", |this, given, context| {
+        let indices = natural(given.get_or_undefined(1), context)?;
+        let what = u(given, 2, context)?;
+        let Some((surface, program)) = program_of(this, given.get_or_undefined(0))? else {
+            return Ok(JsValue::null());
+        };
+        if !(glow::UNIFORM_TYPE..=glow::UNIFORM_IS_ROW_MAJOR).contains(&what) {
+            surface.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        let known = |index: &u32| within(&surface, program, glow::ACTIVE_UNIFORMS, *index);
+        if !indices.iter().all(known) {
+            return Ok(JsValue::null());
+        }
+        // SAFETY: the driver gets as many numbers as there are.
+        let found = unsafe {
+            surface
+                .gl()
+                .get_active_uniforms_parameter(program, &indices, what)
+        };
+        Ok(JsArray::from_iter(found.into_iter().map(JsValue::from), context).into())
+    }),
+    // feedbackVaryings(program, names, how they are written)
+    ("transformFeedbackVaryings", |this, given, context| {
+        let names = list(given.get_or_undefined(1), context, |value, context| {
+            Ok(value.to_string(context)?.to_std_string_lossy())
+        })?;
+        let mode = u(given, 2, context)?;
+        let Some((surface, program)) = program_of(this, given.get_or_undefined(0))? else {
+            return NOTHING;
+        };
+        if !names.iter().all(|name| good_name(&surface, name)) {
+            return NOTHING;
+        }
+        if !matches!(mode, glow::INTERLEAVED_ATTRIBS | glow::SEPARATE_ATTRIBS) {
+            surface.fail(glow::INVALID_ENUM);
+            return NOTHING;
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        // SAFETY: the names have no zero in them.
+        unsafe {
+            surface
+                .gl()
+                .transform_feedback_varyings(program, &names, mode)
+        };
+        NOTHING
+    }),
+    ("feedbackVarying", |this, given, context| {
+        let index = u(given, 1, context)?;
+        let Some((surface, program)) = program_of(this, given.get_or_undefined(0))? else {
+            return Ok(JsValue::null());
+        };
+        let varyings = glow::TRANSFORM_FEEDBACK_VARYINGS;
+        if !within(&surface, program, varyings, index) {
+            return Ok(JsValue::null());
+        }
+        // SAFETY: the varying is there.
+        let found = unsafe { surface.gl().get_transform_feedback_varying(program, index) };
+        Ok(found.map_or_else(JsValue::null, |found| {
+            information(found.size, found.tftype, &found.name, context)
+        }))
+    }),
+    ("bindTransformFeedback", |this, given, context| {
+        let target = u(given, 0, context)?;
+        let thing = given.get_or_undefined(1);
+        with_name(this, thing, FEEDBACK, |surface, name| unsafe {
+            note_use(thing);
+            let feedback = name.map(glow::NativeTransformFeedback);
+            surface.gl().bind_transform_feedback(target, feedback);
+        })
+    }),
+    ("beginQuery", |this, given, context| {
+        let target = u(given, 0, context)?;
+        let thing = given.get_or_undefined(1);
+        with_one(this, thing, QUERY, |surface, name| unsafe {
+            note_use(thing);
+            surface.gl().begin_query(target, glow::NativeQuery(name));
+        })
+    }),
+    // queryNumber(query, what)
+    ("queryNumber", |this, given, context| {
+        let what = u(given, 1, context)?;
+        if !matches!(what, glow::QUERY_RESULT | glow::QUERY_RESULT_AVAILABLE) {
+            surface(this)?.fail(glow::INVALID_ENUM);
+            return Ok(JsValue::null());
+        }
+        with_one(
+            this,
+            given.get_or_undefined(0),
+            QUERY,
+            |surface, name| unsafe {
+                surface
+                    .gl()
+                    .get_query_parameter_u32(glow::NativeQuery(name), what)
+            },
+        )
     }),
 ];
 
@@ -1677,13 +2983,16 @@ pub fn make(_: &JsValue, given: &[JsValue], context: &mut Context) -> JsResult<J
         flip: Cell::new(false),
         premultiply: Cell::new(false),
         masks: Cell::new(([true; 4], true, u32::MAX)),
+        program: Cell::new(0),
+        links: RefCell::default(),
     });
     {
         let sheet = canvas
             .downcast_ref::<Canvas>()
             .ok_or_else(|| wrong("This is no canvas"))?;
+        surface.driver.wipe(surface.masks.get());
         let source = Rc::downgrade(&surface);
-        sheet.sheet.borrow_mut().feed = Some(Box::new(move || source.upgrade()?.news()));
+        sheet.sheet.borrow_mut().feed = Some(Box::new(move |shows| source.upgrade()?.news(shows)));
     }
     let drawing = Drawing {
         surface,
@@ -1698,4 +3007,37 @@ pub fn make(_: &JsValue, given: &[JsValue], context: &mut Context) -> JsResult<J
 pub fn all() -> impl Iterator<Item = (&'static str, Work)> {
     let sets: [&[(&str, Work)]; 5] = [&PLAIN, &THINGS, &UNIFORMS, &MATRICES, CALLS];
     sets.into_iter().flatten().copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_floats() {
+        assert_eq!(half(0), 0);
+        assert_eq!(half(255), 0x3C00);
+        // A bit more than a half.
+        assert_eq!(half(128), 0x3804);
+    }
+
+    #[test]
+    fn colors_in_other_forms() {
+        let pixel = [255, 128, 0, 64];
+        let as_is = |format, kind| packed(&pixel, format, kind);
+        let byte = glow::UNSIGNED_BYTE;
+        assert_eq!(as_is(glow::RGB, byte), Some(vec![255, 128, 0]));
+        assert_eq!(as_is(glow::LUMINANCE_ALPHA, byte), Some(vec![255, 64]));
+        assert_eq!(as_is(glow::ALPHA, byte), Some(vec![64]));
+        let short = as_is(glow::RGB, glow::UNSIGNED_SHORT_5_6_5);
+        assert_eq!(short, Some(0xFC00_u16.to_le_bytes().to_vec()));
+        assert_eq!(as_is(glow::DEPTH_COMPONENT, byte), None);
+    }
+
+    #[test]
+    fn colors_times_alpha() {
+        let mut pixels = [255, 100, 0, 128, 10, 20, 30, 0];
+        multiply(&mut pixels, glow::RGBA);
+        assert_eq!(pixels, [128, 50, 0, 128, 0, 0, 0, 0]);
+    }
 }

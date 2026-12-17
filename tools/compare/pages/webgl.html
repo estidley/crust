@@ -1,0 +1,578 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebGL</title>
+<body>
+<script>
+// Draws with WebGL 1 and 2, reads the pixels back, and reports what came out.
+const report = {};
+const check = async (name, work) => {
+    try {
+        const result = await work();
+        report[name] = result === undefined ? null : result;
+    } catch (error) {
+        report[name] = `threw ${error.name}`;
+        console.log(name, String(error), String(error.stack).slice(0, 300));
+    }
+};
+const make = (kind, options, width = 16, height = 16) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas.getContext(kind, { antialias: false, ...options });
+};
+const build = (gl, vertex, fragment, before) => {
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+        gl.attachShader(program, shader);
+    }
+    before?.(program);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    return program;
+};
+const fill = (gl, name, numbers, size) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(numbers), gl.STATIC_DRAW);
+    const at = gl.getAttribLocation(gl.getParameter(gl.CURRENT_PROGRAM), name);
+    gl.enableVertexAttribArray(at);
+    gl.vertexAttribPointer(at, size, gl.FLOAT, false, 0, 0);
+    return at;
+};
+const whole = [-1, -1, 1, -1, -1, 1, 1, 1];
+const pixel = (gl, x, y) => {
+    const data = new Uint8Array(4);
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    return Array.from(data);
+};
+const corners = (gl) => [pixel(gl, 2, 2), pixel(gl, 13, 2), pixel(gl, 2, 13), pixel(gl, 13, 13)];
+const square = (gl) => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+const flat = "attribute vec2 place; void main() { gl_Position = vec4(place, 0.0, 1.0); }";
+const plain = "precision mediump float; uniform vec4 color; void main() { gl_FragColor = color; }";
+const pictured = "attribute vec2 place; varying vec2 at; void main() { at = place * 0.5 + 0.5; gl_Position = vec4(place, 0.0, 1.0); }";
+const picture = "precision mediump float; varying vec2 at; uniform sampler2D from; void main() { gl_FragColor = texture2D(from, at); }";
+const paint = (gl, color) => {
+    const program = build(gl, flat, plain);
+    fill(gl, "place", whole, 2);
+    gl.uniform4f(gl.getUniformLocation(program, "color"), ...color);
+    return program;
+};
+const textured = (gl) => {
+    const program = build(gl, pictured, picture);
+    fill(gl, "place", whole, 2);
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    for (const [what, value] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, what, value);
+    return { program, texture };
+};
+const four = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128]);
+const pause = (time) => new Promise((done) => setTimeout(done, time));
+
+const inBoth = {
+    "kind of context": (kind) => {
+        const gl = make(kind);
+        return [Object.prototype.toString.call(gl), gl.canvas.width, gl.drawingBufferWidth, gl.canvas.getContext(kind) === gl, gl.canvas.getContext("2d"),
+            gl.getParameter(gl.VERSION).slice(0, 9), gl.getParameter(gl.SHADING_LANGUAGE_VERSION).slice(0, 17)];
+    },
+    "attributes": (kind) => make(kind, { alpha: false, stencil: true }).getContextAttributes(),
+    "clearing": (kind) => {
+        const gl = make(kind);
+        gl.clearColor(0.2, 0.4, 0.6, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return pixel(gl, 5, 5);
+    },
+    "no alpha": (kind) => {
+        const gl = make(kind, { alpha: false });
+        gl.clearColor(1, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return [pixel(gl, 5, 5), gl.getParameter(gl.ALPHA_BITS)];
+    },
+    "a triangle": (kind) => {
+        const gl = make(kind);
+        const program = build(gl, flat, plain);
+        fill(gl, "place", [-1, -1, 1, -1, -1, 1], 2);
+        gl.uniform4fv(gl.getUniformLocation(program, "color"), [1, 0.5, 0, 1]);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        return [...corners(gl), gl.getError()];
+    },
+    "colors between corners": (kind) => {
+        const gl = make(kind);
+        build(gl, "attribute vec2 place; attribute vec3 shade; varying vec3 color; void main() { color = shade; gl_Position = vec4(place, 0, 1); }",
+            "precision mediump float; varying vec3 color; void main() { gl_FragColor = vec4(color, 1); }");
+        fill(gl, "place", whole, 2);
+        fill(gl, "shade", [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1], 3);
+        square(gl);
+        return corners(gl);
+    },
+    "indices": (kind) => {
+        const gl = make(kind);
+        paint(gl, [0, 1, 0, 1]);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 2, 1, 3]), gl.STATIC_DRAW);
+        gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 6);
+        return [...corners(gl), gl.getError()];
+    },
+    "a texture of bytes": (kind) => {
+        const gl = make(kind);
+        textured(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, four);
+        square(gl);
+        return [...corners(gl), gl.getError()];
+    },
+    "a texture upside down": (kind) => {
+        const gl = make(kind);
+        textured(gl);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, four);
+        square(gl);
+        return [...corners(gl), gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)];
+    },
+    "other kinds of textures": (kind) => [
+        ["LUMINANCE", "UNSIGNED_BYTE", new Uint8Array([50, 100, 150, 200])], ["ALPHA", "UNSIGNED_BYTE", new Uint8Array([50, 100, 150, 200])],
+        ["LUMINANCE_ALPHA", "UNSIGNED_BYTE", new Uint8Array([50, 100, 150, 200, 1, 2, 3, 4])], ["RGB", "UNSIGNED_BYTE", new Uint8Array(12).fill(77)],
+        ["RGB", "UNSIGNED_SHORT_5_6_5", new Uint16Array([0xf800, 0x07e0, 0x001f, 0xffff])],
+        ["RGBA", "UNSIGNED_SHORT_4_4_4_4", new Uint16Array([0xf00f, 0x0f0f, 0x00ff, 0x8888])],
+        ["RGBA", "UNSIGNED_SHORT_5_5_5_1", new Uint16Array([0xf801, 0x07c1, 0x003f, 0x8420])],
+    ].map(([format, type, data]) => {
+        const gl = make(kind);
+        textured(gl);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl[format], 2, 2, 0, gl[format], gl[type], data);
+        square(gl);
+        return [format, ...corners(gl), gl.getError()];
+    }),
+    "part of a texture": (kind) => {
+        const gl = make(kind);
+        textured(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        square(gl);
+        const empty = pixel(gl, 13, 13);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([9, 8, 7, 255]));
+        square(gl);
+        return [empty, ...corners(gl), gl.getError()];
+    },
+    "a texture from a canvas": (kind) => {
+        const gl = make(kind);
+        textured(gl);
+        const source = document.createElement("canvas");
+        source.width = source.height = 2;
+        const two = source.getContext("2d");
+        two.fillStyle = "rgb(200, 100, 50)";
+        two.fillRect(0, 0, 2, 1);
+        two.fillStyle = "rgba(0, 0, 255, 0.5)";
+        two.fillRect(1, 1, 1, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        square(gl);
+        return [...corners(gl), gl.getError()];
+    },
+    "a texture from ImageData and a bitmap": async (kind) => {
+        const gl = make(kind);
+        textured(gl);
+        const data = new ImageData(new Uint8ClampedArray(four), 2, 2);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, data);
+        square(gl);
+        const first = corners(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, await createImageBitmap(data));
+        square(gl);
+        return [first, corners(gl), gl.getError()];
+    },
+    "depth": (kind) => {
+        const gl = make(kind);
+        const color = gl.getUniformLocation(build(gl, "attribute vec3 place; void main() { gl_Position = vec4(place, 1.0); }", plain), "color");
+        gl.enable(gl.DEPTH_TEST);
+        for (const [z, shade] of [[-0.5, [1, 0, 0, 1]], [0.5, [0, 1, 0, 1]]]) {
+            fill(gl, "place", [-1, -1, z, 1, -1, z, -1, 1, z], 3);
+            gl.uniform4fv(color, shade);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+        return [pixel(gl, 2, 2), gl.getParameter(gl.DEPTH_BITS) >= 16, gl.getParameter(gl.DEPTH_FUNC)];
+    },
+    "blending, scissors and masks": (kind) => {
+        const gl = make(kind);
+        gl.clearColor(0, 0, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        paint(gl, [1, 0, 0, 0.5]);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, 0, 8, 16);
+        square(gl);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.colorMask(false, true, false, true);
+        gl.clearColor(1, 1, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return [pixel(gl, 2, 2), pixel(gl, 13, 2), gl.getParameter(gl.COLOR_WRITEMASK), Array.from(gl.getParameter(gl.SCISSOR_BOX))];
+    },
+    "stencil": (kind) => {
+        const gl = make(kind, { stencil: true });
+        paint(gl, [1, 1, 0, 1]);
+        gl.enable(gl.STENCIL_TEST);
+        gl.stencilFunc(gl.ALWAYS, 1, 255);
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, 0, 8, 16);
+        square(gl);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.stencilFunc(gl.EQUAL, 1, 255);
+        square(gl);
+        return corners(gl);
+    },
+    "drawing on a texture": (kind) => {
+        const gl = make(kind);
+        const { program, texture } = textured(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        const frame = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+        const missing = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        const depth = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, 4, 4);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        gl.viewport(0, 0, 4, 4);
+        gl.clearColor(0, 1, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const inside = pixel(gl, 1, 1);
+        const attached = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) === texture;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, 16, 16);
+        gl.useProgram(program);
+        square(gl);
+        return [missing, complete, inside, attached, pixel(gl, 5, 5), gl.isFramebuffer(frame), gl.getError()];
+    },
+    "uniforms": (kind) => {
+        const gl = make(kind);
+        const program = build(gl, flat, `precision mediump float; uniform vec4 color; uniform float parts[3]; uniform mat2 turn; uniform bool on; uniform ivec2 pair;
+            void main() { gl_FragColor = on ? vec4(parts[0], parts[2], (turn * vec2(1, 0)).y, color.a) : vec4(pair, 0, 1); }`);
+        const at = (name) => gl.getUniformLocation(program, name);
+        fill(gl, "place", whole, 2);
+        gl.uniform4f(at("color"), 0, 0, 0, 1);
+        gl.uniform1fv(at("parts"), [0.2, 0.4, 0.6]);
+        gl.uniformMatrix2fv(at("turn"), false, [0, 0.8, 0, 0]);
+        gl.uniform1i(at("on"), 1);
+        gl.uniform2i(at("pair"), 3, 4);
+        square(gl);
+        const found = Array.from({ length: gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) }, (_, index) => gl.getActiveUniform(program, index));
+        return [pixel(gl, 3, 3), at("nothing"), gl.getUniform(program, at("on")), Array.from(gl.getUniform(program, at("pair"))),
+            Array.from(gl.getUniform(program, at("turn"))).map((part) => part.toFixed(2)), gl.getUniform(program, at("parts[1]")).toFixed(3),
+            found.map(({ name, size, type }) => `${name} ${size} ${type}`).sort(), gl.getError()];
+    },
+    "questions about vertices": (kind) => {
+        const gl = make(kind);
+        paint(gl, [0, 0, 0, 1]);
+        const info = gl.getActiveAttrib(gl.getParameter(gl.CURRENT_PROGRAM), 0);
+        gl.vertexAttrib3fv(5, [1, 2, 3]);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 12, 4);
+        return [info.name, info.size, info.type, gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_SIZE), gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_STRIDE),
+            gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_ENABLED), gl.getVertexAttrib(0, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) === gl.getParameter(gl.ARRAY_BUFFER_BINDING),
+            gl.getVertexAttribOffset(0, gl.VERTEX_ATTRIB_ARRAY_POINTER), Array.from(gl.getVertexAttrib(5, gl.CURRENT_VERTEX_ATTRIB)), gl.getError()];
+    },
+    "broken shaders": (kind) => {
+        const gl = make(kind);
+        const shader = gl.createShader(gl.FRAGMENT_SHADER);
+        gl.shaderSource(shader, "void main() { nonsense }");
+        gl.compileShader(shader);
+        const program = gl.createProgram();
+        gl.attachShader(program, shader);
+        gl.linkProgram(program);
+        const before = gl.getError();
+        gl.useProgram(program);
+        return [gl.getShaderParameter(shader, gl.COMPILE_STATUS), gl.getShaderInfoLog(shader).length > 0, gl.getShaderSource(shader), gl.getShaderParameter(shader, gl.SHADER_TYPE),
+            gl.getProgramParameter(program, gl.LINK_STATUS), gl.getAttachedShaders(program)[0] === shader, before, gl.getError()];
+    },
+    "wrong calls": (kind) => {
+        const gl = make(kind);
+        const errors = {};
+        const attempt = (name, work) => {
+            try { work(); errors[name] = gl.getError(); } catch (error) { errors[name] = error.name; }
+        };
+        attempt("no program", () => gl.drawArrays(gl.TRIANGLES, 0, 3));
+        paint(gl, [1, 1, 1, 1]);
+        attempt("too many corners", () => gl.drawArrays(gl.TRIANGLES, 0, 300));
+        attempt("below zero", () => gl.drawArrays(gl.TRIANGLES, -1, 3));
+        attempt("no indices", () => gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0));
+        attempt("no such switch", () => gl.enable(12345));
+        attempt("no texture", () => gl.bindTexture(gl.TEXTURE_2D, {}));
+        attempt("from another context", () => gl.bindBuffer(gl.ARRAY_BUFFER, make(kind).createBuffer()));
+        attempt("too few bytes", () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(3)));
+        attempt("too little room", () => gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(3)));
+        attempt("no such number", () => gl.getParameter(99999));
+        attempt("size below zero", () => gl.bufferData(gl.ARRAY_BUFFER, -5, gl.STATIC_DRAW));
+        attempt("view below zero", () => gl.viewport(0, 0, -1, 5));
+        attempt("no place", () => gl.uniform1f({}, 1));
+        attempt("no such part", () => gl.clear(1));
+        const buffer = gl.createBuffer();
+        const unused = gl.isBuffer(buffer);
+        gl.deleteBuffer(buffer);
+        attempt("deleted buffer", () => gl.bindBuffer(gl.ARRAY_BUFFER, buffer));
+        return [errors, unused, gl.isBuffer(null)];
+    },
+    "indices past the end": (kind) => {
+        const gl = make(kind);
+        paint(gl, [1, 1, 1, 1]);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 60000]), gl.STATIC_DRAW);
+        gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+        gl.getError();
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return pixel(gl, 5, 5);
+    },
+    "pixels off the picture": (kind) => {
+        const gl = make(kind);
+        gl.clearColor(0, 0, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const data = new Uint8Array(4 * 4).fill(7);
+        gl.readPixels(-1, -1, 2, 2, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        return [Array.from(data), gl.getError()];
+    },
+    "a new size": (kind) => {
+        const gl = make(kind);
+        gl.clearColor(1, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.canvas.width = 32;
+        return [pixel(gl, 5, 5), gl.drawingBufferWidth, gl.drawingBufferHeight, Array.from(gl.getParameter(gl.VIEWPORT)), gl.getParameter(gl.COLOR_CLEAR_VALUE)[0]];
+    },
+    "shown on another canvas": (kind) => {
+        const gl = make(kind);
+        gl.clearColor(0.5, 0, 0, 0.5);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, 0, 16, 8);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 16;
+        const two = canvas.getContext("2d");
+        two.drawImage(gl.canvas, 0, 0);
+        return [Array.from(two.getImageData(5, 2, 1, 1).data), Array.from(two.getImageData(5, 13, 1, 1).data), gl.canvas.toDataURL().length > 50];
+    },
+    "kept and dropped pictures": async (kind) => {
+        const results = [];
+        for (const preserveDrawingBuffer of [true, false]) {
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 16;
+            document.body.append(canvas);
+            const gl = canvas.getContext(kind, { preserveDrawingBuffer });
+            gl.clearColor(0, 1, 0, 1);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            for (let at = 0; at < 4; at++) await new Promise(requestAnimationFrame);
+            await pause(60);
+            results.push(pixel(gl, 5, 5));
+            canvas.remove();
+        }
+        return results;
+    },
+    "extensions": (kind) => {
+        const gl = make(kind);
+        const listed = gl.getSupportedExtensions();
+        return [["OES_element_index_uint", "OES_texture_float", "OES_vertex_array_object", "ANGLE_instanced_arrays", "OES_standard_derivatives", "WEBGL_depth_texture",
+            "EXT_texture_filter_anisotropic", "EXT_color_buffer_float", "OES_texture_float_linear", "WEBGL_draw_buffers"]
+            .map((name) => [name, listed.includes(name), gl.getExtension(name) !== null]), gl.getExtension("NOTHING")];
+    },
+    "limits": (kind) => {
+        const gl = make(kind);
+        const { rangeMin, rangeMax, precision } = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+        return [gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 4096, gl.getParameter(gl.MAX_VERTEX_ATTRIBS) >= 16, gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) >= 16,
+            gl.getParameter(gl.MAX_VIEWPORT_DIMS).length, Object.prototype.toString.call(gl.getParameter(gl.ALIASED_LINE_WIDTH_RANGE)), rangeMin, rangeMax, precision];
+    },
+    "mipmaps": (kind) => {
+        const gl = make(kind);
+        textured(gl);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255, 200, 0, 0, 255, 0, 0, 0, 255, 200, 0, 0, 255]));
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_NEAREST);
+        gl.viewport(0, 0, 1, 1);
+        square(gl);
+        return [pixel(gl, 0, 0), gl.getTexParameter(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER), gl.getError()];
+    },
+};
+
+const new3 = "#version 300 es\n";
+const flat3 = `${new3}in vec2 place; out vec2 at; void main() { at = place * 0.5 + 0.5; gl_Position = vec4(place, 0, 1); }`;
+const shade3 = (text) => `${new3}precision highp float; precision highp sampler3D; precision highp sampler2DArray; precision highp usampler2D; ${text}`;
+const inSecond = {
+    "uniform blocks": (gl) => {
+        const program = build(gl, flat3, shade3("uniform Shades { vec4 first; vec4 second; }; out vec4 color; void main() { color = first + second; }"));
+        fill(gl, "place", whole, 2);
+        const index = gl.getUniformBlockIndex(program, "Shades");
+        gl.uniformBlockBinding(program, index, 2);
+        const buffer = gl.createBuffer();
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, 2, buffer);
+        gl.bufferData(gl.UNIFORM_BUFFER, new Float32Array([0.2, 0, 0, 1, 0, 0.4, 0, 0]), gl.DYNAMIC_DRAW);
+        square(gl);
+        return [pixel(gl, 3, 3), gl.getActiveUniformBlockName(program, index), gl.getActiveUniformBlockParameter(program, index, gl.UNIFORM_BLOCK_DATA_SIZE),
+            Array.from(gl.getActiveUniforms(program, gl.getUniformIndices(program, ["first", "second"]), gl.UNIFORM_OFFSET)),
+            gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, 2) === buffer, gl.getError()];
+    },
+    "drawing many at once": (gl) => {
+        build(gl, `${new3}in vec2 place; void main() { gl_Position = vec4(place + vec2(float(gl_InstanceID) * 1.5, 0), 0, 1); }`,
+            shade3("out vec4 color; void main() { color = vec4(1, 0.2, 0, 1); }"));
+        const array = gl.createVertexArray();
+        gl.bindVertexArray(array);
+        fill(gl, "place", [-1, -1, -0.5, -1, -1, 1, -0.5, 1], 2);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 2);
+        return [pixel(gl, 1, 8), pixel(gl, 8, 8), pixel(gl, 14, 8), gl.isVertexArray(array), gl.getParameter(gl.VERTEX_ARRAY_BINDING) === array, gl.getError()];
+    },
+    "several pictures at once": (gl) => {
+        build(gl, flat3, shade3("layout(location = 0) out vec4 one; layout(location = 1) out vec4 two; void main() { one = vec4(1, 0, 0, 1); two = vec4(0, 0, 1, 1); }"));
+        fill(gl, "place", whole, 2);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+        for (const at of [0, 1]) {
+            gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 16, 16);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + at, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
+        }
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+        square(gl);
+        const first = pixel(gl, 3, 3);
+        gl.readBuffer(gl.COLOR_ATTACHMENT1);
+        const second = pixel(gl, 3, 3);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.blitFramebuffer(0, 0, 16, 16, 0, 0, 16, 16, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return [first, second, pixel(gl, 3, 3), gl.getParameter(gl.DRAW_BUFFER0), gl.getError()];
+    },
+    "textures with depth": (gl) => {
+        const program = build(gl, flat3, shade3(`uniform sampler3D deep; uniform sampler2DArray layers; in vec2 at; out vec4 color;
+            void main() { color = at.x < 0.5 ? texture(deep, vec3(0.5, 0.5, at.y)) : texture(layers, vec3(0.5, 0.5, at.y < 0.5 ? 0.0 : 1.0)); }`));
+        fill(gl, "place", whole, 2);
+        [[gl.TEXTURE_3D, "deep"], [gl.TEXTURE_2D_ARRAY, "layers"]].forEach(([target, name], unit) => {
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(target, gl.createTexture());
+            gl.texImage3D(target, 0, gl.RGBA8, 1, 1, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255]));
+            gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.uniform1i(gl.getUniformLocation(program, name), unit);
+        });
+        square(gl);
+        return [...corners(gl), gl.getError()];
+    },
+    "textures of whole numbers": (gl) => {
+        build(gl, flat3, shade3("uniform usampler2D from; in vec2 at; out vec4 color; void main() { color = vec4(texture(from, at)) / 1000.0; }"));
+        fill(gl, "place", whole, 2);
+        gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16UI, 1, 1, 0, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, new Uint16Array([200, 400, 600, 1000]));
+        square(gl);
+        return [pixel(gl, 3, 3), gl.getError()];
+    },
+    "a part of a bigger picture": (gl) => {
+        textured(gl);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 4);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 1);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 1);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, Uint8Array.from({ length: 4 * 4 * 3 }, (_, at) => at * 5), 0);
+        square(gl);
+        return [...corners(gl), gl.getError()];
+    },
+    "transform feedback": (gl) => {
+        const program = build(gl, `${new3}in vec2 place; out float total; void main() { total = place.x + place.y * 10.0; gl_Position = vec4(0); }`,
+            shade3("out vec4 color; void main() { color = vec4(1); }"), (program) => gl.transformFeedbackVaryings(program, ["total"], gl.SEPARATE_ATTRIBS));
+        fill(gl, "place", [1, 2, 3, 4, 5, 6], 2);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, gl.createBuffer());
+        gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 12, gl.DYNAMIC_READ);
+        gl.enable(gl.RASTERIZER_DISCARD);
+        gl.beginTransformFeedback(gl.POINTS);
+        gl.drawArrays(gl.POINTS, 0, 3);
+        gl.endTransformFeedback();
+        const found = new Float32Array(3);
+        gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, found);
+        const { name, size, type } = gl.getTransformFeedbackVarying(program, 0);
+        return [Array.from(found), name, size, type, gl.getError()];
+    },
+    "queries and syncs": async (gl) => {
+        build(gl, flat3, shade3("out vec4 color; void main() { color = vec4(1); }"));
+        fill(gl, "place", whole, 2);
+        const query = gl.createQuery();
+        gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
+        square(gl);
+        gl.endQuery(gl.ANY_SAMPLES_PASSED);
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const early = gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE);
+        for (let at = 0; at < 100 && !gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE); at++) await pause(10);
+        const status = gl.clientWaitSync(sync, 0, 0);
+        return [early, gl.getQueryParameter(query, gl.QUERY_RESULT), status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED, gl.isSync(sync), gl.getError()];
+    },
+    "samplers": (gl) => {
+        const sampler = gl.createSampler();
+        gl.samplerParameteri(sampler, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+        gl.samplerParameterf(sampler, gl.TEXTURE_MAX_LOD, 2.5);
+        gl.bindSampler(1, sampler);
+        gl.activeTexture(gl.TEXTURE1);
+        return [gl.getSamplerParameter(sampler, gl.TEXTURE_WRAP_S), gl.getSamplerParameter(sampler, gl.TEXTURE_MAX_LOD), gl.getParameter(gl.SAMPLER_BINDING) === sampler, gl.getError()];
+    },
+    "smooth edges on a framebuffer": (gl) => {
+        const program = build(gl, flat, plain);
+        fill(gl, "place", [-1, -1, 1, -1, -1, 1], 2);
+        gl.uniform4f(gl.getUniformLocation(program, "color"), 1, 1, 1, 1);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, gl.createRenderbuffer());
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RGBA8, 16, 16);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, gl.getParameter(gl.RENDERBUFFER_BINDING));
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.blitFramebuffer(0, 0, 16, 16, 0, 0, 16, 16, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        const edge = pixel(gl, 7, 8)[0];
+        return [pixel(gl, 2, 2), pixel(gl, 14, 14), edge > 0 && edge < 255, gl.getRenderbufferParameter(gl.RENDERBUFFER, gl.RENDERBUFFER_SAMPLES), gl.getError()];
+    },
+};
+
+const onPage = {
+    "old extensions at work": () => {
+        const gl = make("webgl");
+        const arrays = gl.getExtension("OES_vertex_array_object");
+        const many = gl.getExtension("ANGLE_instanced_arrays");
+        const program = build(gl, "attribute vec2 place; attribute float move; void main() { gl_Position = vec4(place + vec2(move, 0), 0, 1); }", plain);
+        gl.uniform4f(gl.getUniformLocation(program, "color"), 1, 0, 1, 1);
+        const array = arrays.createVertexArrayOES();
+        arrays.bindVertexArrayOES(array);
+        fill(gl, "place", [-1, -1, -0.5, -1, -1, 1, -0.5, 1], 2);
+        many.vertexAttribDivisorANGLE(fill(gl, "move", [0, 1.5], 1), 1);
+        arrays.bindVertexArrayOES(null);
+        arrays.bindVertexArrayOES(array);
+        many.drawArraysInstancedANGLE(gl.TRIANGLE_STRIP, 0, 4, 2);
+        return [pixel(gl, 1, 8), pixel(gl, 8, 8), pixel(gl, 14, 8), arrays.isVertexArrayOES(array), gl.getError()];
+    },
+    "a canvas off the page": () => {
+        const canvas = new OffscreenCanvas(8, 8);
+        const gl = canvas.getContext("webgl2");
+        gl.clearColor(0, 1, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const bitmap = canvas.transferToImageBitmap();
+        return [bitmap.width, pixel(gl, 2, 2)];
+    },
+    "names on the page": () => ["RenderingContext", "Buffer", "Texture", "Program", "Shader", "Framebuffer", "Renderbuffer", "UniformLocation", "ActiveInfo", "VertexArrayObject",
+        "Sampler", "Query", "Sync", "TransformFeedback", "ShaderPrecisionFormat", "ContextEvent", "Object"].filter((name) => typeof globalThis[`WebGL${name}`] !== "function"),
+    "numbers on the interfaces": () => [WebGLRenderingContext.TRIANGLES, WebGLRenderingContext.prototype.TEXTURE_2D, WebGLRenderingContext.TEXTURE_3D ?? null,
+        WebGL2RenderingContext.TEXTURE_3D, Object.keys(WebGLRenderingContext).length, Object.keys(WebGL2RenderingContext).length],
+    "functions on the interfaces": () => {
+        const list = (kind) => Object.entries(Object.getOwnPropertyDescriptors(kind.prototype))
+            .filter(([name, { value }]) => typeof value === "function" && name !== "constructor").map(([name]) => name).sort();
+        const [one, both] = [list(WebGLRenderingContext), list(WebGL2RenderingContext)];
+        return { one: one.join(" "), more: both.filter((name) => !one.includes(name)).join(" ") };
+    },
+};
+
+const run = async () => {
+    for (const kind of ["webgl", "webgl2"]) {
+        for (const [name, work] of Object.entries(inBoth)) await check(`${kind}: ${name}`, () => work(kind));
+    }
+    for (const [name, work] of Object.entries(inSecond)) await check(`webgl2: ${name}`, () => work(make("webgl2")));
+    for (const [name, work] of Object.entries(onPage)) await check(name, work);
+    await fetch("/report", { method: "POST", body: JSON.stringify(report) });
+};
+run();
+</script>

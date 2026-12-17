@@ -123,6 +123,20 @@ struct Target {
     plain_color: Option<glow::Renderbuffer>,
 }
 
+/// Which parts of a picture the page lets drawing change: colors, depth and stencil.
+pub type Masks = ([bool; 4], bool, u32);
+
+/// What a renderbuffer holds.
+#[derive(Clone, Copy)]
+pub enum Holds {
+    Fractions,
+    Whole,
+    Natural,
+    Depth,
+    Stencil,
+    Both,
+}
+
 /// OpenGL for one canvas.
 pub struct Driver {
     pub gl: glow::Context,
@@ -198,8 +212,17 @@ impl Driver {
     /// Makes new, empty pictures.
     pub fn resize(&self, width: u32, height: u32) {
         self.choose();
-        self.forget_pictures();
         let gl = &self.gl;
+        // The page goes on drawing on its own framebuffer, if it has one bound.
+        let own = self.target.borrow().drawn;
+        let frames = [
+            (glow::DRAW_FRAMEBUFFER, glow::DRAW_FRAMEBUFFER_BINDING),
+            (glow::READ_FRAMEBUFFER, glow::READ_FRAMEBUFFER_BINDING),
+        ]
+        // SAFETY: this only asks.
+        .map(|(target, what)| (target, unsafe { gl.get_parameter_framebuffer(what) }))
+        .map(|(target, bound)| (target, bound.filter(|_| bound != own)));
+        self.forget_pictures();
         // SAFETY: plain calls with names that OpenGL gave out itself.
         unsafe {
             let most = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE);
@@ -244,32 +267,84 @@ impl Driver {
             };
             target.plain = frame(target.plain_color, false);
             target.drawn = frame(target.color, target.depth.is_some());
+            for (kind, frame) in frames {
+                gl.bind_framebuffer(kind, frame.or(target.drawn));
+            }
         }
     }
 
-    /// Empties the page's own picture, and puts back what the page has set.
-    pub fn wipe(&self, colors: [bool; 4], depth: bool, stencil: u32) {
+    /// Empties the page's own picture.
+    pub fn wipe(&self, masks: Masks) {
+        self.clearing(masks, |gl| {
+            // SAFETY: plain calls with names that OpenGL gave out itself.
+            unsafe {
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.own_picture());
+                gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.0; 4]);
+                if self.wishes.depth || self.wishes.stencil {
+                    gl.clear_buffer_depth_stencil(glow::DEPTH_STENCIL, 0, 1.0, 0);
+                }
+            }
+        });
+    }
+
+    /// Empties the renderbuffer that is bound, which starts out with whatever was in
+    /// that memory before.
+    pub fn empty_renderbuffer(&self, masks: Masks, holds: Holds) {
+        self.clearing(masks, |gl| {
+            // SAFETY: as above. The framebuffer is only there for this.
+            unsafe {
+                let picture = gl.get_parameter_renderbuffer(glow::RENDERBUFFER_BINDING);
+                let frame = gl.create_framebuffer().ok();
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, frame);
+                let part = match holds {
+                    Holds::Depth => glow::DEPTH_ATTACHMENT,
+                    Holds::Stencil => glow::STENCIL_ATTACHMENT,
+                    Holds::Both => glow::DEPTH_STENCIL_ATTACHMENT,
+                    _ => glow::COLOR_ATTACHMENT0,
+                };
+                let (target, kind) = (glow::DRAW_FRAMEBUFFER, glow::RENDERBUFFER);
+                gl.framebuffer_renderbuffer(target, part, kind, picture);
+                if gl.check_framebuffer_status(target) == glow::FRAMEBUFFER_COMPLETE {
+                    match holds {
+                        Holds::Fractions => gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.0; 4]),
+                        Holds::Whole => gl.clear_buffer_i32_slice(glow::COLOR, 0, &[0; 4]),
+                        Holds::Natural => gl.clear_buffer_u32_slice(glow::COLOR, 0, &[0; 4]),
+                        Holds::Depth => gl.clear_buffer_f32_slice(glow::DEPTH, 0, &[1.0]),
+                        Holds::Stencil => gl.clear_buffer_i32_slice(glow::STENCIL, 0, &[0]),
+                        Holds::Both => {
+                            gl.clear_buffer_depth_stencil(glow::DEPTH_STENCIL, 0, 1.0, 0);
+                        }
+                    }
+                }
+                if let Some(frame) = frame {
+                    gl.delete_framebuffer(frame);
+                }
+            }
+        });
+    }
+
+    /// Lets `work` clear everything, and puts back what the page has set.
+    fn clearing(&self, (colors, depth, stencil): Masks, work: impl FnOnce(&glow::Context)) {
         self.choose();
         let gl = &self.gl;
         // SAFETY: plain calls with names that OpenGL gave out itself.
         unsafe {
             let drawn = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
-            let cut = gl.is_enabled(glow::SCISSOR_TEST);
-            gl.disable(glow::SCISSOR_TEST);
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.own_picture());
+            let switches = [glow::SCISSOR_TEST, glow::RASTERIZER_DISCARD]
+                .map(|switch| (switch, gl.is_enabled(switch)));
+            switches.iter().for_each(|(switch, _)| gl.disable(*switch));
             gl.color_mask(true, true, true, true);
             gl.depth_mask(true);
             gl.stencil_mask_separate(glow::FRONT, u32::MAX);
-            gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.0; 4]);
-            if self.wishes.depth || self.wishes.stencil {
-                gl.clear_buffer_depth_stencil(glow::DEPTH_STENCIL, 0, 1.0, 0);
-            }
+            work(gl);
             gl.color_mask(colors[0], colors[1], colors[2], colors[3]);
             gl.depth_mask(depth);
             gl.stencil_mask_separate(glow::FRONT, stencil);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, drawn);
-            if cut {
-                gl.enable(glow::SCISSOR_TEST);
+            for (switch, on) in switches {
+                if on {
+                    gl.enable(switch);
+                }
             }
         }
     }
@@ -289,6 +364,39 @@ impl Driver {
                     self.gl.bind_framebuffer(target, self.own_picture());
                 }
             }
+        }
+    }
+
+    /// Runs `work` with what the page reads from. When that is the page's own
+    /// picture, it reads a copy without the extra samples, as drivers can't read
+    /// those. `work` learns whether it reads the page's own picture.
+    pub fn reading<R>(&self, work: impl FnOnce(&glow::Context, bool) -> R) -> R {
+        self.choose();
+        let gl = &self.gl;
+        let target = self.target.borrow();
+        // SAFETY: plain calls with names that OpenGL gave out itself, and everything
+        // that a page may have set is put back.
+        unsafe {
+            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            if read.is_none() || read != target.drawn {
+                return work(gl, false);
+            }
+            let drawn = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let cut = gl.is_enabled(glow::SCISSOR_TEST);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, target.plain);
+            let (width, height) = self.size.get();
+            let (across, down) = (width as i32, height as i32);
+            let (color, exact) = (glow::COLOR_BUFFER_BIT, glow::NEAREST);
+            gl.blit_framebuffer(0, 0, across, down, 0, 0, across, down, color, exact);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, drawn);
+            if cut {
+                gl.enable(glow::SCISSOR_TEST);
+            }
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, target.plain);
+            let result = work(gl, true);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+            result
         }
     }
 
@@ -358,10 +466,11 @@ impl Driver {
         for line in upside_down.chunks_exact(row).rev() {
             pixels.extend_from_slice(line);
         }
+        let (parts, _) = pixels.as_chunks_mut::<4>();
         if !self.wishes.alpha {
-            pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+            parts.iter_mut().for_each(|pixel| pixel[3] = 255);
         } else if !self.wishes.premultiplied {
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in parts {
                 let alpha = u32::from(pixel[3]);
                 for part in &mut pixel[..3] {
                     *part = ((u32::from(*part) * alpha + 127) / 255) as u8;
@@ -369,7 +478,7 @@ impl Driver {
             }
         } else {
             // A page can write colors that are brighter than their alpha allows.
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in parts {
                 let alpha = pixel[3];
                 pixel[..3]
                     .iter_mut()

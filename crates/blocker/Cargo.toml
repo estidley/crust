@@ -1,0 +1,9 @@
+[package]
+name = "crust-blocker"
+description = "Ad and tracker blocking for Crust"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+adblock = { git = "https://github.com/brave/adblock-rust.git", rev = "6028a6d5735f1e81346eeef73c194c7240035248", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }

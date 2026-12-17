@@ -1,0 +1,26 @@
+! Title: Crust starter list
+! Common ad and tracking hosts, blocked on other sites. Full lists take over later.
+||2mdn.net^$third-party
+||adform.net^$third-party
+||adnxs.com^$third-party
+||adsrvr.org^$third-party
+||amazon-adsystem.com^$third-party
+||casalemedia.com^$third-party
+||criteo.com^$third-party
+||criteo.net^$third-party
+||doubleclick.net^$third-party
+||google-analytics.com^$third-party
+||googleadservices.com^$third-party
+||googlesyndication.com^$third-party
+||googletagmanager.com^$third-party
+||hotjar.com^$third-party
+||moatads.com^$third-party
+||openx.net^$third-party
+||outbrain.com^$third-party
+||pubmatic.com^$third-party
+||quantserve.com^$third-party
+||rubiconproject.com^$third-party
+||scorecardresearch.com^$third-party
+||taboola.com^$third-party
+##ins.adsbygoogle
+##div[id^="google_ads_iframe_"]

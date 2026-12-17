@@ -1,0 +1,62 @@
+//! Crust, the browser. Built as a library that the sandboxed launcher loads.
+#![cfg(windows)]
+
+mod app;
+mod defaults;
+mod filter;
+mod profile;
+
+use cef::{args::Args, *};
+use std::ffi::c_void;
+
+/// The icon the packaging step adds to `crust.exe`.
+const ICON_ID: i32 = 1;
+
+/// Called by the launcher in the browser process and in every child process.
+///
+/// # Safety
+/// Only the CEF launcher may call this, with the sandbox it created.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RunWinMain(
+    instance: sys::HINSTANCE,
+    _command_line: *const u16,
+    _show: i32,
+    sandbox: *mut u8,
+    _version: *mut c_void,
+) -> i32 {
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let args = Args::from(MainArgs { instance });
+    let mut app = app::CrustApp::new();
+
+    // Child processes do their work here and return their exit code.
+    let code = execute_process(Some(args.as_main_args()), Some(&mut app), sandbox);
+    if code >= 0 {
+        return code;
+    }
+
+    let Some(profile) = profile::folder() else {
+        return 1;
+    };
+    profile::prepare(&profile);
+    let profile = CefString::from(profile.to_string_lossy().as_ref());
+    let settings = Settings {
+        root_cache_path: profile.clone(),
+        cache_path: profile,
+        chrome_app_icon_id: ICON_ID,
+        ..Default::default()
+    };
+    let started = initialize(
+        Some(args.as_main_args()),
+        Some(&settings),
+        Some(&mut app),
+        sandbox,
+    );
+    if started != 1 {
+        // Usually means Crust is already open, and that window took over.
+        return get_exit_code();
+    }
+    run_message_loop();
+    app::release();
+    shutdown();
+    0
+}

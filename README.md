@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/brand/crust-desktop.png" alt="A slice of toast, the Crust icon" width="128">
+</p>
+
 # Crust
 
 A fast, light web browser for Windows, written in Rust on top of Chromium's engine.
@@ -6,8 +10,9 @@ Crust aims to feel instantly familiar: tabs on top, one toolbar, everything
 where you expect it. Ads and trackers are blocked from the start, idle tabs give
 their memory back, and there are no AI features and no tracking.
 
-> **Status: early development.** The ad blocker works and is tested on its own.
-> There is no browser to download yet. See the [roadmap](docs/DESIGN.md#roadmap).
+> **Status: early development.** Crust opens, with tabs, extensions, settings
+> and ad blocking working. It isn't ready for everyday use and there is nothing
+> to download yet. See the [roadmap](docs/DESIGN.md#roadmap).
 
 ## Goals
 
@@ -38,13 +43,19 @@ You need Windows 10 or 11 (64-bit), [Rust](https://rustup.rs), and the
 ```powershell
 git clone https://github.com/estidley/crust
 cd crust
-cargo test --workspace
+cargo xtask bundle --release
 ```
+
+The first build downloads Chromium's engine (about 170 MB). Set `CEF_PATH` to a
+folder to keep it there and reuse it. Crust ends up in
+`target/bundle/release/crust.exe`.
+
+Run the tests with `cargo test --workspace`.
 
 Try the ad blocker with any filter list:
 
 ```powershell
-cargo run --example check -- easylist.txt https://example.com/ad.js https://example.org
+cargo run --package crust-blocker --example check -- easylist.txt https://example.com/ad.js https://example.org
 ```
 
 ## Credits

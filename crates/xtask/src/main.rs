@@ -1,0 +1,174 @@
+//! Builds Crust and gathers everything it needs into one folder.
+//!
+//! usage: cargo xtask bundle [--release]
+
+mod brand;
+mod pak;
+
+use editpe::constants::RT_GROUP_ICON;
+use editpe::{Image, ResourceEntry, ResourceEntryName, VersionStringTable};
+use pak::Pak;
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::{env, fs};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const ICON: &[u8] = include_bytes!("../../../assets/crust.ico");
+/// `crates/crust` asks Chromium for this icon by number.
+const ICON_ID: u32 = 1;
+const IMAGES: [&str; 3] = [
+    "chrome_100_percent.pak",
+    "chrome_200_percent.pak",
+    "resources.pak",
+];
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let result = match args[..] {
+        ["bundle"] => bundle(false),
+        ["bundle", "--release"] => bundle(true),
+        _ => Err("usage: cargo xtask bundle [--release]".into()),
+    };
+    match result {
+        Ok(folder) => {
+            println!("Crust is ready: {}", folder.join("crust.exe").display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn bundle(release: bool) -> Result<PathBuf> {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or("cargo".into()));
+    cargo.args(["build", "--package", "crust", "--locked"]);
+    if release {
+        cargo.arg("--release");
+    }
+    if !cargo.status()?.success() {
+        return Err("the build failed".into());
+    }
+
+    // This tool runs from <target>/debug, next to the build it packages.
+    let tool = env::current_exe()?;
+    let target = tool
+        .ancestors()
+        .nth(2)
+        .ok_or("can't find the target folder")?;
+    let built = target.join(if release { "release" } else { "debug" });
+    let folder = target
+        .join("bundle")
+        .join(if release { "release" } else { "debug" });
+
+    fs::create_dir_all(folder.join("locales"))?;
+    copy(&built, &folder, &["dll", "dat", "bin"])?;
+    for name in IMAGES {
+        rewrite(&built.join(name), &folder.join(name), |pak| {
+            brand::replace_logos(name, pak)?;
+            if name == "resources.pak" {
+                brand::remove_ai_settings(pak)?;
+            }
+            Ok(())
+        })?;
+    }
+    for entry in fs::read_dir(built.join("locales"))? {
+        let entry = entry?;
+        let text = folder.join("locales").join(entry.file_name());
+        rewrite(&entry.path(), &text, |pak| {
+            brand::rename(pak);
+            Ok(())
+        })?;
+    }
+    fs::copy(
+        built.join("vk_swiftshader_icd.json"),
+        folder.join("vk_swiftshader_icd.json"),
+    )?;
+    write_launcher(&built.join("bootstrap.exe"), &folder.join("crust.exe"))?;
+    Ok(folder)
+}
+
+/// Writes a changed copy of one of Chromium's `.pak` files.
+fn rewrite(
+    from: &Path,
+    to: &Path,
+    change: impl FnOnce(&mut Pak) -> std::result::Result<(), String>,
+) -> Result<()> {
+    let mut pak = Pak::read(&fs::read(from)?)
+        .ok_or_else(|| format!("{} is not a file this tool can read", from.display()))?;
+    change(&mut pak)?;
+    fs::write(to, pak.write().ok_or("too much to fit in the file")?)?;
+    Ok(())
+}
+
+/// Copies files with these extensions, skipping ones that are already current.
+fn copy(from: &Path, to: &Path, extensions: &[&str]) -> Result<()> {
+    for entry in fs::read_dir(from)? {
+        let path = entry?.path();
+        let wanted = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extensions.contains(&extension));
+        let Some(name) = path.file_name().filter(|_| wanted) else {
+            continue;
+        };
+        let (source, copy) = (fs::metadata(&path)?, to.join(name));
+        let current = fs::metadata(&copy).is_ok_and(|copy| {
+            copy.len() == source.len() && copy.modified().ok() >= source.modified().ok()
+        });
+        if !current {
+            fs::copy(&path, &copy)?;
+        }
+    }
+    Ok(())
+}
+
+/// Turns CEF's launcher into `crust.exe` by giving it Crust's icon and name.
+/// It loads `crust.dll` because the two share a name.
+fn write_launcher(launcher: &Path, crust: &Path) -> Result<()> {
+    let mut image = Image::parse_file(launcher)?;
+    let mut resources = image.resource_directory().cloned().unwrap_or_default();
+
+    resources.set_main_icon(ICON.to_vec())?;
+    let Some(ResourceEntry::Table(icons)) = resources
+        .root_mut()
+        .get_mut(ResourceEntryName::ID(RT_GROUP_ICON.into()))
+    else {
+        return Err("the launcher has no icon table".into());
+    };
+    let main = icons
+        .get(ResourceEntryName::from_string("MAINICON"))
+        .cloned()
+        .ok_or("the icon was not added")?;
+    icons.insert(ResourceEntryName::ID(ICON_ID), main);
+
+    let mut version = resources.get_version_info()?.unwrap_or_default();
+    if version.strings.is_empty() {
+        version.strings.push(VersionStringTable {
+            key: "040904b0".into(),
+            ..Default::default()
+        });
+    }
+    for table in &mut version.strings {
+        for (name, value) in [
+            ("CompanyName", "Crust"),
+            ("FileDescription", "Crust"),
+            ("FileVersion", env!("CARGO_PKG_VERSION")),
+            ("InternalName", "crust"),
+            ("OriginalFilename", "crust.exe"),
+            ("ProductName", "Crust"),
+            ("ProductVersion", env!("CARGO_PKG_VERSION")),
+        ] {
+            table.strings.insert(name.into(), value.into());
+        }
+    }
+    resources.set_version_info(&version)?;
+
+    image.set_resource_directory(resources)?;
+    image.write_file(crust)?;
+    Ok(())
+}

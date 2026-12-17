@@ -1,0 +1,16 @@
+[package]
+name = "crust"
+description = "A fast, light web browser"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# The launcher loads this library, which is how Chromium's sandbox works with CEF.
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+cef = { version = "=158.1.1", default-features = false, features = ["sandbox"] }
+crust-blocker = { path = "../blocker" }

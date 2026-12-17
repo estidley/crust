@@ -5,6 +5,7 @@ mod attributes;
 mod custom_widget;
 mod element;
 mod node;
+mod raster;
 pub(crate) mod scrollbar;
 mod serialize;
 mod stylo_data;
@@ -22,11 +23,11 @@ pub use custom_widget::{
 pub(crate) use element::parse_classes;
 pub use element::{
     CanvasData, DocumentData, ElementData, ImageData, ImageResourceData, LayoutData,
-    ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData,
-    SpecialElementType, Status,
+    ListItemLayout, ListItemLayoutPosition, Marker, SpecialElementData, SpecialElementType, Status,
 };
 pub use node::*;
 pub use parley_web::Affinity;
+pub use raster::{RasterImageData, forget_unused_pixels, frame_painted};
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 pub use stylo_data::ComputedStyleRef;
 #[cfg(feature = "svg")]

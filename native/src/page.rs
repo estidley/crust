@@ -481,6 +481,7 @@ impl Document for Page {
             self.mailbox.wake_with(context.waker());
         }
         self.keep_shell();
+        blitz_dom::node::forget_unused_pixels();
         let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
         if ran {
             self.after_scripts();

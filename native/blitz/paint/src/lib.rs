@@ -77,6 +77,7 @@ pub fn paint_scene(
         &custom_widget_scenes,
     );
     generator.paint_scene(scene);
+    blitz_dom::node::frame_painted();
 
     // println!(
     //     "Rendered using {} clips (depth: {}) (wanted: {})",

@@ -571,7 +571,9 @@ impl ElementCx<'_, '_> {
         };
 
         let image_rendering = self.style.clone_image_rendering();
-        let quality = to_image_quality(image_rendering);
+        let Some(brush) = to_peniko_image(image_data, to_image_quality(image_rendering)) else {
+            return;
+        };
 
         let (origin_rect, base_transform, clip_rect) = self.layer_areas(layer);
 
@@ -630,7 +632,7 @@ impl ElementCx<'_, '_> {
                 scene.fill(
                     peniko::Fill::NonZero,
                     transform,
-                    to_peniko_image(image_data, quality).as_ref(),
+                    brush.as_ref(),
                     None,
                     &tile_rect,
                     AntiAliasing::Enabled,

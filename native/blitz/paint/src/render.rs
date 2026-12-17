@@ -908,10 +908,13 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height: 
 }
 
 /// Ensure that the `resized_image` field has a correctly sized image
-fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
-    peniko::ImageBrush {
+fn to_peniko_image(
+    image: &RasterImageData,
+    quality: peniko::ImageQuality,
+) -> Option<peniko::ImageBrush> {
+    Some(peniko::ImageBrush {
         image: ImageData {
-            data: image.data.clone(),
+            data: image.pixels()?,
             format: peniko::ImageFormat::Rgba8,
             width: image.width,
             height: image.height,
@@ -923,7 +926,7 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
             quality,
             alpha: 1.0,
         },
-    }
+    })
 }
 
 /// A context of loaded and hot data to draw the element from
@@ -1511,7 +1514,9 @@ impl ElementCx<'_, '_> {
                 x_offset.px(),
                 y_offset.px(),
                 |scene| {
-                    scene.draw_image(to_peniko_image(image, quality).as_ref(), transform);
+                    if let Some(brush) = to_peniko_image(image, quality) {
+                        scene.draw_image(brush.as_ref(), transform);
+                    }
                 },
             );
         }

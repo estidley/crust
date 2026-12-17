@@ -1,9 +1,11 @@
 //! Canvases. Scripts call the functions here directly, as methods of their drawing contexts.
 //! What is rare, or easier to say in a script, is in `web/canvas.js`.
 
+mod driver;
 pub mod letters;
 pub mod pictures;
 pub mod sheet;
+mod webgl;
 
 use anyrender::{PaintScene, RenderContext, Scene};
 use blitz_dom::CopyStyleGetters;
@@ -1306,6 +1308,12 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
         true,
         context,
     )?;
+    let calls = JsObject::with_null_proto();
+    for (name, work) in webgl::all().chain([("make", webgl::make as Work)]) {
+        let work = function(name, 0, work, context);
+        calls.set(JsString::from(name), work, true, context)?;
+    }
+    canvas.set(js_string!("webgl"), calls, true, context)?;
     let [drawing, path, gradient, pattern] =
         std::array::from_fn(|_| JsObject::with_object_proto(context.intrinsics()));
     let shared = Attribute::WRITABLE | Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
@@ -1421,13 +1429,12 @@ impl Widget for Show {
         let mut scene = Scene::new();
         let mut sheet = self.sheet.borrow_mut();
         if std::mem::take(&mut sheet.fresh) || self.last.is_none() {
-            let (own_width, own_height) = (sheet.width, sheet.height);
             self.last = sheet.shown().map(|pixels| ImageData {
                 data: Blob::new(Arc::clone(pixels) as _),
                 format: ImageFormat::Rgba8,
                 alpha_type: ImageAlphaType::AlphaPremultiplied,
-                width: own_width,
-                height: own_height,
+                width: pixels.0.width(),
+                height: pixels.0.height(),
             });
         }
         let Some(image) = &self.last else {

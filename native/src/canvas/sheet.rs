@@ -270,7 +270,11 @@ pub struct Sheet {
     pub shell: Option<Arc<dyn ShellProvider>>,
     /// It has no transparent parts.
     pub opaque: bool,
+    /// Gives the next picture and its size, if something else draws on it.
+    pub feed: Option<Feed>,
 }
+
+pub type Feed = Box<dyn Fn() -> Option<(Vec<u8>, u32, u32)>>;
 
 impl Sheet {
     pub fn new(width: u32, height: u32, opaque: bool) -> Self {
@@ -285,6 +289,7 @@ impl Sheet {
             fresh: true,
             shell: None,
             opaque,
+            feed: None,
         }
     }
 
@@ -298,7 +303,7 @@ impl Sheet {
     }
 
     /// Asks the window to show what changed.
-    fn touch(&mut self) {
+    pub fn touch(&mut self) {
         if !std::mem::replace(&mut self.fresh, true)
             && let Some(shell) = &self.shell
         {
@@ -335,6 +340,12 @@ impl Sheet {
 
     /// What is on it now. Empty and enormous canvases have no pixels.
     pub fn shown(&mut self) -> Option<&Arc<Pixels>> {
+        if let Some((data, width, height)) = self.feed.as_ref().and_then(|feed| feed()) {
+            let size = tiny_skia::IntSize::from_wh(width, height);
+            let picture = size.and_then(|size| Pixmap::from_vec(data, size));
+            (self.width, self.height) = (width, height);
+            self.pixels = picture.map(|picture| Arc::new(Pixels(picture)));
+        }
         if self.pixels.is_none() {
             self.pixels = self.blank();
         }

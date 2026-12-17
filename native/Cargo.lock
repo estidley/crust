@@ -1391,6 +1391,7 @@ dependencies = [
  "encoding_rs",
  "futures-util",
  "getrandom 0.4.4",
+ "glow",
  "image",
  "kurbo",
  "linebender_resource_handle",

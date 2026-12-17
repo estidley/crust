@@ -107,6 +107,15 @@ and scripts add almost nothing.
 Workers are worth a look too. The `worker` page needs 193 MB, and 144 MB in
 Chromium.
 
+On the branch `memory-heavy-pages`, workers collect their garbage while idle, and
+`JSON.parse` no longer keeps the names it reads. Measured against the version
+before, the `worker` page went from 194 MB to 170 MB, and Chromium needed
+142 MB. The GitHub page hardly changed: 279 MB before, 277 MB after, and 238 MB
+in Chromium. Most of the script engine's memory there is compiled code. Every
+function keeps the text it came from, for `Function.prototype.toString`. Keeping
+that text once for each script, instead of once for each function, looks like the
+next saving.
+
 ### 2. Make more kinds of scripts fast
 
 The speed test is as fast as in Chromium, but it only covers five things. Others

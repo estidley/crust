@@ -36,7 +36,9 @@ impl<R> Cursor<R> {
 
     pub(super) fn take_source(&mut self) -> SourceText {
         let replace_with = SourceText::with_capacity(0);
-        std::mem::replace(&mut self.source_collector, replace_with)
+        // The text grew by doubling, so up to half of it is unused room. A copy is exactly as
+        // large as the text, and scripts keep it for as long as their functions live.
+        std::mem::replace(&mut self.source_collector, replace_with).clone()
     }
 
     /// Advances the position to the next column.

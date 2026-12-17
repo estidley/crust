@@ -158,6 +158,26 @@ Scripts aren't what makes the GitHub page heavy: without them it needs just as
 much. Styles and pictures take about 45 MB each, and most of the rest is in the
 engine's layout and drawing.
 
+Profiling the script engine's memory on the GitHub page found that most of it is
+compiled code: bytecode, the caches for looking up properties, and the text of
+scripts, which every function keeps for `Function.prototype.toString`.
+
+Each worker has a script engine of its own. Garbage was only collected once
+enough had been allocated, so a worker that had finished its work kept what it no
+longer needed. A worker now collects its garbage when it has nothing to do, if
+more than 1 MB was allocated since the last collection. `JSON.parse` also kept the
+names it read in the list of names that scripts share, where they stayed until
+the end. It now uses a list of its own. The text of a script is copied without the
+unused room it grew into.
+
+Measured on the version before these changes and on this one, both built from the
+same commit, each figure the middle of three rounds: the `worker` page went from
+194 MB to 170 MB, and Chromium needed 142 MB. The GitHub page hardly changed,
+from 279 MB to 277 MB, and Chromium needed 238 MB. example.com, Hacker News and
+the Rust book stayed within a few MB of before. The script test took 56 to 65 ms
+both before and after. Other builds were compiling during part of these rounds.
+The table above comes from an earlier measurement.
+
 **The way forward.** The Chromium version stays the everyday browser. This one
 could replace it when it keeps pages in their own processes and passes the same
 tests.

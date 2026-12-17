@@ -262,9 +262,12 @@ impl Json {
         let mut parser = Parser::new(source);
         parser.set_json_parse();
 
+        // The names and strings of JSON text are data, not code. A fresh interner keeps them out of
+        // the context's interner, which would hold on to them for as long as the context lives.
+        let mut interner = boa_interner::Interner::default();
         // Use parse_script_with_source to get SourceText for span-based source extraction
         let (script, source_text) =
-            parser.parse_script_with_source(&Scope::new_global(), context.interner_mut())?;
+            parser.parse_script_with_source(&Scope::new_global(), &mut interner)?;
 
         // Build the source tree from the AST if a reviver is present.
         // This walks the parsed AST and extracts source text from LinearSpan information,
@@ -280,7 +283,7 @@ impl Json {
             });
             expr.and_then(|e| {
                 use boa_ast::visitor::Visitor;
-                let mut visitor = JsonSourceVisitor::new(&source_text, context.interner());
+                let mut visitor = JsonSourceVisitor::new(&source_text, &interner);
                 let _ = visitor.visit_expression(e);
                 visitor.finish()
             })
@@ -301,7 +304,7 @@ impl Json {
                 context.realm().scope().clone(),
                 false,
                 false,
-                context.interner_mut(),
+                &mut interner,
                 in_with,
                 spanned_source_text,
                 SourcePath::Json,

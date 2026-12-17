@@ -77,9 +77,10 @@ boa_gc = { path = "boa/gc" }
 boa_parser = { path = "boa/parser" }
 boa_string = { path = "boa/string" }
 
-# The layout engine, with openings for canvases.
+# The layout engine, with openings for canvases, and what paints it.
 [patch."https://github.com/DioxusLabs/blitz"]
 blitz-dom = { path = "blitz/dom" }
+blitz-paint = { path = "blitz/paint" }
 blitz-vibey-script = { path = "blitz/script" }
 
 [profile.release]

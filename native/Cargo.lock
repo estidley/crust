@@ -427,7 +427,6 @@ dependencies = [
 [[package]]
 name = "blitz-paint"
 version = "0.3.0-beta.7"
-source = "git+https://github.com/DioxusLabs/blitz?rev=ebcb06aa271e848712c136421a0d0390d4034de1#ebcb06aa271e848712c136421a0d0390d4034de1"
 dependencies = [
  "anyrender",
  "anyrender_svg",

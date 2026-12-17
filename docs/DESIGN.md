@@ -59,12 +59,17 @@ than JavaScript, such as `fetch`, cookies or `WebSocket`, it sends a message to
   built-in functions take fewer steps.
 - Garbage is collected less often.
 
+**WebAssembly.** [Wasmtime](https://wasmtime.dev) turns it into machine code, with
+the same Cranelift. `src/wasm.rs` and `src/web/wasm.js` connect it to pages. In a
+test page with 31 checks, only the names of exported functions differ from
+Chromium.
+
 `src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
 each time.
 
 **What it can't do yet.**
 
-- Shadow DOM, canvas, WebGL, WebAssembly, workers, video, sound and IndexedDB.
+- Shadow DOM, canvas, WebGL, workers, video, sound and IndexedDB.
 - Downloads, file uploads, extensions, printing, and questions that pages ask in
   a pop-up window.
 - Remember cookies and `localStorage` after it closes.
@@ -78,14 +83,14 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 
 | | Chromium version | All-Rust version |
 |---|---|---|
-| Page features that work, of 27 | **27** | 20 |
+| Page features that work, of 27 | **27** | 21 |
 | Script speed test | 57 ms | **56 ms** |
 | Window opens | about 390 ms | **about 110 ms** |
 | Memory, example.com | 121 MB | **111 MB** |
 | Memory, Hacker News | 124 MB | **113 MB** |
 | Memory, the Rust book | 139 MB | **135 MB** |
 | Memory, a GitHub page | **226 MB** | 262 MB |
-| Size on disk | 423 MB | **70 MB** |
+| Size on disk | 423 MB | **77 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in about half a second later. `src/app.rs` does this. Both times are the middle of

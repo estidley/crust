@@ -20,8 +20,8 @@ blitz-vibey-script = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb0
 addr = "0.15"
 anyrender = "0.16"
 anyrender_vello = "0.17"
-# Only here to switch on number and date formatting for pages.
 boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled"] }
+boa_gc = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
 cookie_store = { version = "0.22", default-features = false }
 crust-blocker = { path = "../crates/blocker" }
 data-url = "0.3"
@@ -38,6 +38,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# Without its debugging tools it has no C in it. It shares Cranelift with the script engine.
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
 # The script engine with a compiler and faster text, number and list handling.

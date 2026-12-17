@@ -35,6 +35,7 @@ const WEB: &str = concat!(
     include_str!("web/elements.js"),
     include_str!("web/requests.js"),
     include_str!("web/browser.js"),
+    include_str!("web/wasm.js"),
     "})();",
 );
 /// Pages run in Crust's own window, so a script that never ends has to be cut off.

@@ -176,7 +176,18 @@ impl Default for Context {
 }
 
 // ==== Public API ====
+type Extension = fn(&mut Context) -> JsResult<()>;
+
+/// What every new context gets besides the language itself.
+static EXTENSION: std::sync::OnceLock<Extension> = std::sync::OnceLock::new();
+
 impl Context {
+    /// Runs a function for every context that is made from now on, including those that other
+    /// libraries make. Only the first call has an effect.
+    pub fn extend_all(extension: Extension) {
+        let _ = EXTENSION.set(extension);
+    }
+
     /// Create a new [`ContextBuilder`] to specify the [`Interner`] and/or
     /// the icu data provider.
     #[must_use]
@@ -1272,6 +1283,10 @@ impl ContextBuilder {
         };
 
         builtins::set_default_global_bindings(&mut context)?;
+
+        if let Some(extend) = EXTENSION.get() {
+            extend(&mut context)?;
+        }
 
         Ok(context)
     }

@@ -2,9 +2,10 @@
     // page's own scripts. Most features are only added where they're missing, so
     // they step aside as the engine grows.
     const { saved, web, agent, nativeEvent } = globalThis.__crust;
+    const tools = globalThis.__crust_tools;
     const send = globalThis.__blitz_send_message;
     const bridge = globalThis.__blitz_fetch_sync;
-    for (const name of ["__crust", "__blitz_send_message", "__blitz_fetch_sync"]) delete globalThis[name];
+    for (const name of ["__crust", "__crust_tools", "__blitz_send_message", "__blitz_fetch_sync"]) delete globalThis[name];
 
     const add = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
     const missing = (name) => typeof globalThis[name] === "undefined";

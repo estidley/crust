@@ -10,6 +10,8 @@ mod memory;
 mod net;
 mod page;
 mod shelf;
+mod tools;
+mod wasm;
 mod window;
 
 use app::{App, Painter};
@@ -48,6 +50,7 @@ fn main() {
         unsafe { env::set_var(GRAPHICS, "vulkan") };
     }
     let painter = Painter::new();
+    tools::give_to_pages();
     rustls_graviola::default_provider()
         .install_default()
         .expect("nothing else picks the encryption");

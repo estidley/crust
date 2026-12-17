@@ -83,6 +83,10 @@ blitz-dom = { path = "blitz/dom" }
 blitz-paint = { path = "blitz/paint" }
 blitz-vibey-script = { path = "blitz/script" }
 
+# What draws the window, with only the shaders that Crust uses.
+[patch.crates-io]
+anyrender_vello = { path = "vello-window" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

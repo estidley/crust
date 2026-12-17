@@ -2,6 +2,7 @@
 
 use crate::asks::{Asked, Sent, for_scripts, lets_in};
 use crate::canvas::pictures::{self, Album, Loose};
+use crate::media;
 use crate::net::{Net, Reply, origin_of};
 use crate::worker::{Job, Worker};
 use blitz_traits::net::{Request, Url};
@@ -42,6 +43,8 @@ pub enum Wish {
     },
     /// Load a script that another script added.
     Script { id: u64, url: Url },
+    /// Play a file.
+    Media { room: u64, player: u64, url: Url },
     /// Load a picture that isn't on the page yet.
     Picture {
         url: Url,
@@ -93,6 +96,15 @@ pub struct Postman {
 }
 
 impl Postman {
+    /// For things that no page has to hear about.
+    pub fn nobody() -> Self {
+        Self {
+            letters: unbounded_channel().0,
+            waker: Arc::default(),
+            album: Arc::new(Album::new()),
+        }
+    }
+
     pub fn say(&self, message: Value) {
         self.send(Mail::Say(message));
     }
@@ -134,6 +146,12 @@ pub struct Mailbox {
     workers: HashMap<u64, Worker>,
 }
 
+impl Drop for Mailbox {
+    fn drop(&mut self) {
+        media::leave(self.postman.album.0);
+    }
+}
+
 impl Mailbox {
     pub fn new() -> Self {
         let (sender, letters) = unbounded_channel();
@@ -142,6 +160,7 @@ impl Mailbox {
             waker: Arc::default(),
             album: Arc::new(Album::new()),
         };
+        media::enter(postman.album.0, postman.clone());
         Self {
             postman,
             letters,
@@ -163,6 +182,16 @@ impl Mailbox {
         match wish {
             Wish::Fetch { id, asked } => self.fetch(net, page, id, asked),
             Wish::Script { id, url } => self.script(net, page, id, url),
+            Wish::Media { room, player, url } => {
+                let net = Arc::clone(net);
+                net.start(media::load(
+                    Arc::clone(&net),
+                    page.clone(),
+                    room,
+                    player,
+                    url,
+                ));
+            }
             Wish::Picture { url, asks } => self.picture(net, page, url, asks),
             Wish::Socket { id, url, protocols } => self.socket(net, page, id, url, protocols),
             Wish::Send { id, what } => self.send(id, what),

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Waker};
+use std::time::Duration;
 
 use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver};
 use blitz_html::{DocumentHtmlParser, HtmlProvider};
@@ -15,7 +16,7 @@ use web_time::Instant;
 
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
-use crate::runtime::{FRAME_INTERVAL, ScriptRuntime};
+use crate::runtime::{ScriptRuntime, frame_interval};
 
 /// A `<script>` element found in the document
 struct PendingScript {
@@ -322,7 +323,7 @@ impl ScriptDocument {
         if inner.has_pending_events() {
             Some(self.clock_now())
         } else if inner.is_animating() {
-            Some(self.clock_now() + FRAME_INTERVAL)
+            Some(self.clock_now() + frame_interval())
         } else {
             None
         }
@@ -428,6 +429,9 @@ impl ScriptDocument {
     }
 }
 
+/// How long before a deadline the timer thread starts to wait precisely.
+const PRECISE: Duration = Duration::from_millis(32);
+
 /// Background thread which wakes the event loop when JS timers are due
 fn timer_thread_main(rx: Receiver<Instant>, waker: Arc<Mutex<Option<Waker>>>) {
     let mut deadline: Option<Instant> = None;
@@ -447,14 +451,17 @@ fn timer_thread_main(rx: Receiver<Instant>, waker: Arc<Mutex<Option<Waker>>>) {
                     deadline = None;
                     continue;
                 }
-                match rx.recv_timeout(current - now) {
+                // Waiting for messages can take several milliseconds longer than asked, which
+                // is too much for animations. Sleeping doesn't, but is deaf.
+                let left = current - now;
+                if left < PRECISE {
+                    std::thread::sleep(left.min(Duration::from_millis(1)));
+                    deadline = Some(rx.try_iter().fold(current, Instant::min));
+                    continue;
+                }
+                match rx.recv_timeout(left - PRECISE / 2) {
                     Ok(new_deadline) => deadline = Some(new_deadline.min(current)),
-                    Err(RecvTimeoutError::Timeout) => {
-                        if let Some(waker) = waker.lock().unwrap().as_ref() {
-                            waker.wake_by_ref();
-                        }
-                        deadline = None;
-                    }
+                    Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }

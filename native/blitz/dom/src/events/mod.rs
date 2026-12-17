@@ -272,11 +272,12 @@ pub(crate) fn handle_dom_event(
             data_transfer.set_drop_effect(drop_effect);
         }
 
-        if set_focus {
-            doc.set_focus_to_at(target_node_id, event.timestamp);
+        if widget_data.widget.keeps_events() {
+            if set_focus {
+                doc.set_focus_to_at(target_node_id, event.timestamp);
+            }
+            return;
         }
-
-        return;
     }
 
     let timestamp = event.timestamp;

@@ -8,6 +8,7 @@ mod bridge;
 mod canvas;
 mod cookies;
 mod database;
+mod media;
 mod memory;
 mod net;
 mod page;

@@ -1,6 +1,7 @@
 //! Timer bindings and delivery of due callbacks.
 
 use blitz_traits::time::Timestamp;
+use std::sync::atomic::{AtomicU64, Ordering};
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
 use web_time::Duration;
@@ -8,9 +9,20 @@ use web_time::Duration;
 use super::{ScriptRuntime, events::report_js_error};
 use crate::dom::dom_ctx;
 
-/// The interval between frames, as far as scripts can tell: the delay of a
-/// `requestAnimationFrame` callback, and how often an animating document wants a frame.
-pub(crate) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+/// The time between frames in nanoseconds. Displays usually show 60 frames a second.
+static FRAME_INTERVAL: AtomicU64 = AtomicU64::new(1_000_000_000 / 60);
+
+/// The interval between frames, as far as scripts can tell: how often callbacks of
+/// `requestAnimationFrame` run, and how often an animating document wants a frame.
+pub(crate) fn frame_interval() -> Duration {
+    Duration::from_nanos(FRAME_INTERVAL.load(Ordering::Relaxed))
+}
+
+/// Tells all documents how often the display shows a new frame.
+pub fn set_frame_interval(interval: Duration) {
+    let nanos = interval.clamp(Duration::from_millis(1), Duration::from_secs(1));
+    FRAME_INTERVAL.store(nanos.as_nanos() as u64, Ordering::Relaxed);
+}
 
 impl ScriptRuntime {
     /// The deadline of the soonest pending timer (if any)
@@ -113,13 +125,18 @@ pub(super) fn request_animation_frame(
     else {
         return Ok(JsValue::from(0));
     };
-    // Approximate the next frame as ~16ms away
-    let timestamp = JsValue::from(16.0);
     let mut state = ctx.state.borrow_mut();
     let now = state.clock.now();
+    // Frames start at whole multiples of the interval, so that everything that asks for the
+    // next one gets the same one.
+    let interval = frame_interval().as_nanos();
+    let next = (now.since_origin().as_nanos() / interval + 1) * interval;
+    let next = Duration::from_nanos(next as u64);
+    let timestamp = JsValue::from(next.as_secs_f64() * 1000.0);
+    let delay = next - now.since_origin();
     let id = state
         .timers
-        .add(now, FRAME_INTERVAL, None, callback, vec![timestamp]);
+        .add(now, delay, None, callback, vec![timestamp]);
     Ok(JsValue::from(id as f64))
 }
 

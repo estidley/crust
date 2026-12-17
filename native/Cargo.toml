@@ -22,6 +22,7 @@ anyrender = "0.16"
 anyrender_vello = "0.17"
 boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled"] }
 boa_gc = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+bytes = "1"
 color = "0.3"
 cookie_store = { version = "0.22", default-features = false }
 crust-blocker = { path = "../crates/blocker" }
@@ -49,6 +50,17 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 usvg = { version = "0.51", default-features = false }
 # Without its debugging tools it has no C in it. It shares Cranelift with the script engine.
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
+windows = { version = "0.62", default-features = false, features = [
+    "std",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
 # The script engine with a compiler and faster text, number and list handling.

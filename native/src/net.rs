@@ -8,9 +8,9 @@ use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ScriptFetcher};
 use crust_blocker::Blocker;
 use data_url::DataUrl;
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
-use reqwest::header::{CONTENT_TYPE, HeaderMap, LOCATION, ORIGIN};
+use reqwest::header::{ACCEPT_ENCODING, CONTENT_TYPE, HeaderMap, LOCATION, ORIGIN, RANGE};
 use reqwest::redirect::Policy;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Response, StatusCode};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -329,6 +329,33 @@ impl Net {
         let origin = origin.unwrap_or_else(|| origin_of(&reply.url));
         self.send(&self.guest, Request::get(next), Some(origin))
             .await
+    }
+
+    /// Starts loading something large for a page, from a place in it. The page's cookies only go
+    /// to its own site.
+    pub async fn stream(&self, url: &Url, page: &Url, from: u64) -> Result<Response, Failure> {
+        let call = |client: &Client, url: Url| {
+            let call = client.get(url).header(RANGE, format!("bytes={from}-"));
+            // Places in a file only make sense if it isn't squeezed.
+            call.header(ACCEPT_ENCODING, "identity")
+        };
+        let own = same_site(page, url);
+        let client = if own { &self.own } else { &self.guest };
+        let reply = call(client, url.clone()).send().await;
+        let mut reply = reply.map_err(|error| describe(&error))?;
+        if own && reply.status().is_redirection() {
+            let next = reply.headers().get(LOCATION);
+            let next = next.and_then(|next| reply.url().join(next.to_str().ok()?).ok());
+            let next = next.filter(is_web).ok_or(Failure::NotAllowed)?;
+            let again = call(&self.guest, next)
+                .header(ORIGIN, origin_of(page))
+                .send();
+            reply = again.await.map_err(|error| describe(&error))?;
+        }
+        if !reply.status().is_success() {
+            return Err(Failure::Status(reply.status().as_u16()));
+        }
+        Ok(reply)
     }
 
     async fn send(

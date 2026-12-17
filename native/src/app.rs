@@ -6,6 +6,7 @@ use crate::window::TOP;
 use anyrender::{RegisterResourceError, RenderContext, ResourceId, WindowHandle, WindowRenderer};
 use anyrender_vello::{VelloRendererOptions, VelloScenePainter, VelloWindowRenderer};
 use blitz_shell::{BlitzApplication, BlitzShellEvent, BlitzShellProxy, View, WindowConfig};
+use blitz_vibey_script::set_frame_interval;
 use dioxus_native::DioxusDocument;
 use dioxus_native::prelude::{ScopeId, provide_context};
 use dioxus_native::winit::application::ApplicationHandler;
@@ -219,6 +220,7 @@ impl ApplicationHandler for App {
         if let Some(config) = self.config.take() {
             let mut view = View::init(config, event_loop, &self.shell.proxy);
             paint_first(&*view.window);
+            keep_pace(&*view.window);
             let (id, window) = (view.window_id(), Arc::clone(&view.window));
             let events = self.events.clone();
             let document = view.downcast_doc_mut::<DioxusDocument>();
@@ -259,6 +261,11 @@ impl ApplicationHandler for App {
         if let Some(listener) = self.events.0.borrow_mut().as_mut() {
             listener(&event);
         }
+        if let WindowEvent::Moved(_) = event
+            && let Some(view) = self.shell.windows.get(&id)
+        {
+            keep_pace(&*view.window);
+        }
         self.shell.window_event(event_loop, id, event);
     }
 
@@ -267,6 +274,16 @@ impl ApplicationHandler for App {
         page::new_round();
         self.shell.proxy_wake_up(event_loop);
         page::new_round();
+    }
+}
+
+/// Pages draw as often as the display that the window is on shows something new.
+fn keep_pace(window: &dyn Window) {
+    let mode = window
+        .current_monitor()
+        .and_then(|on| on.current_video_mode());
+    if let Some(rate) = mode.and_then(|mode| mode.refresh_rate_millihertz()) {
+        set_frame_interval(Duration::from_secs_f64(1000.0 / f64::from(rate.get())));
     }
 }
 

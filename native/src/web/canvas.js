@@ -39,6 +39,8 @@
 
     /** What can be drawn: its pixels, and their size. Nothing, if it isn't there yet. */
     const pictures = new WeakMap();
+    /** `media.js` knows what a video shows. */
+    let frameOf = () => null;
     const drawable = (thing) => {
         if (isCanvas(thing)) {
             const known = contexts.get(thing);
@@ -50,6 +52,7 @@
             if (!bitmaps.get(thing)) throw broken("The picture is closed");
             return { pixels: bitmaps.get(thing), width: thing.width, height: thing.height };
         }
+        if (thing?.localName === "video") return frameOf(thing);
         if (thing?.localName !== "img") throw new TypeError("This can't be drawn");
         let known = pictures.get(thing);
         if (!known) {

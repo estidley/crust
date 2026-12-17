@@ -1382,6 +1382,7 @@ dependencies = [
  "blitz-vibey-script",
  "boa_engine",
  "boa_gc",
+ "bytes",
  "color",
  "cookie_store",
  "crust-blocker",
@@ -1407,6 +1408,8 @@ dependencies = [
  "tokio-tungstenite",
  "usvg",
  "wasmtime",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

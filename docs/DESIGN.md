@@ -80,12 +80,22 @@ doesn't follow the standard. Many small steps are as fast as in Chromium or
 faster, but large shapes aren't, because Chromium leaves those to the graphics
 card.
 
+**Video and sound.** `src/media/` uses the player that's part of Windows, which
+follows the same rules as a browser's. Anything that Windows can decode plays,
+including H.264, which the Chromium version can't play. The graphics card decodes
+and shrinks each frame to the size it's shown at, so a 4K video with 60 frames a
+second plays without dropping any. Sites that send video in pieces from a script,
+such as YouTube, don't work yet, and neither does protected video.
+
+**Animations** run as often as the display shows something new, such as 165 times
+a second.
+
 `src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
 each time.
 
 **What it can't do yet.**
 
-- Shadow DOM, WebGL, video and sound.
+- Shadow DOM, WebGL, and video that scripts put together (MediaSource).
 - Downloads, file uploads, extensions, printing, and questions that pages ask in
   a pop-up window.
 - Remember cookies, `localStorage` and databases after it closes.
@@ -99,14 +109,14 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 
 | | Chromium version | All-Rust version |
 |---|---|---|
-| Page features that work, of 27 | **27** | 24 |
+| Page features that work, of 27 | **27** | 25 |
 | Script speed test | 57 ms | **56 ms** |
 | Window opens | about 390 ms | **about 110 ms** |
 | Memory, example.com | 121 MB | **111 MB** |
 | Memory, Hacker News | 124 MB | **113 MB** |
 | Memory, the Rust book | 139 MB | **135 MB** |
 | Memory, a GitHub page | **226 MB** | 262 MB |
-| Size on disk | 423 MB | **82 MB** |
+| Size on disk | 423 MB | **83 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in about half a second later. `src/app.rs` does this. Both times are the middle of

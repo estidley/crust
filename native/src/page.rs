@@ -39,6 +39,7 @@ const WEB: &str = concat!(
     include_str!("web/worker.js"),
     include_str!("web/database.js"),
     include_str!("web/canvas.js"),
+    include_str!("web/media.js"),
     "})();",
 );
 /// Pages run in Crust's own window, so a script that never ends has to be cut off.

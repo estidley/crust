@@ -1228,6 +1228,16 @@ impl BaseDocument {
         self.custom_widget_nodes.remove(&node_id);
     }
 
+    /// Lays out a widget again after its intrinsic size has changed.
+    #[cfg(feature = "custom-widget")]
+    pub fn resize_custom_widget(&mut self, node_id: NodeId) {
+        if let Some(node) = self.get_node_mut(node_id) {
+            node.clear_layout_cache();
+            node.insert_damage(ALL_DAMAGE);
+        }
+        self.shell_provider.request_redraw();
+    }
+
     #[cfg(feature = "custom-widget")]
     pub fn remove_custom_widget(&mut self, node_id: NodeId) {
         let resources_to_deallocate = self.nodes[node_id]

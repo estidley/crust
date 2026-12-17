@@ -1,9 +1,9 @@
 //! Canvases. Scripts call the functions here directly, as methods of their drawing contexts.
 //! What is rare, or easier to say in a script, is in `web/canvas.js`.
 
-mod letters;
+pub mod letters;
 pub mod pictures;
-mod sheet;
+pub mod sheet;
 
 use anyrender::{PaintScene, RenderContext, Scene};
 use blitz_dom::CopyStyleGetters;
@@ -51,7 +51,7 @@ struct Repeated(#[unsafe_ignore_trace] Rc<Tiles>);
 #[derive(Trace, Finalize, JsData)]
 struct Way(#[unsafe_ignore_trace] RefCell<Trail>);
 
-type Work = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
+pub type Work = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
 
 const NOTHING: JsResult<JsValue> = Ok(JsValue::undefined());
 
@@ -224,6 +224,13 @@ fn source(value: &JsValue) -> JsResult<Option<(Arc<Pixels>, bool)>> {
         let clean = sheet.clean;
         sheet.shown().map(|pixels| (Arc::clone(pixels), clean))
     })
+}
+
+/// A picture that came from `shown`.
+pub fn picture_in(value: &JsValue) -> Option<Rc<Picture>> {
+    let object = value.as_object()?;
+    let shown = object.downcast_ref::<Shown>()?;
+    Some(Rc::clone(&shown.0))
 }
 
 fn list(numbers: impl IntoIterator<Item = f64>, context: &mut Context) -> JsValue {
@@ -1259,13 +1266,14 @@ const TOOLS: [(&str, Work); 18] = [
     }),
 ];
 
-fn shown(picture: Option<Rc<Picture>>) -> JsValue {
+/// A picture for scripts.
+pub fn shown(picture: Option<Rc<Picture>>) -> JsValue {
     picture.map_or_else(JsValue::null, |picture| {
         JsObject::from_proto_and_data(None, Shown(picture)).into()
     })
 }
 
-fn function(name: &str, length: usize, work: Work, context: &Context) -> JsFunction {
+pub fn function(name: &str, length: usize, work: Work, context: &Context) -> JsFunction {
     FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(work))
         .name(JsString::from(name))
         .length(length)
@@ -1397,6 +1405,11 @@ struct Show {
 }
 
 impl Widget for Show {
+    /// A click on it is like a click on any other element.
+    fn keeps_events(&self) -> bool {
+        false
+    }
+
     fn paint(
         &mut self,
         _: &mut dyn RenderContext,

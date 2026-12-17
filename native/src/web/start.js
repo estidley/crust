@@ -38,8 +38,11 @@
         return id;
     };
     let arrived = () => {};
+    /** `media.js` hears from its players. */
+    let heardFilm = () => {};
     Object.defineProperty(globalThis, "__crust_deliver", { value(message) {
         if (message.arrived !== undefined) return arrived(message);
+        if (message.media !== undefined) return heardFilm(message);
         const more = answers.get(message.id)?.(message);
         if (!more) answers.delete(message.id);
     } });
@@ -79,7 +82,12 @@
     });
     // The engine gives every animation the same time, so they'd never move.
     const nextFrame = requestAnimationFrame;
-    add("requestAnimationFrame", (task) => nextFrame(() => task(performance.now())));
+    /** Everything in one frame gets the same time. */
+    let frameNumber, frameTime;
+    add("requestAnimationFrame", (task) => nextFrame((number) => {
+        if (number !== frameNumber) [frameNumber, frameTime] = [number, performance.now()];
+        task(frameTime);
+    }));
 
     let chance = "";
     const randomByte = () => {

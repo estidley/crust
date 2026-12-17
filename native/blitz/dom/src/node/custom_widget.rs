@@ -116,6 +116,12 @@ pub trait Widget {
         let _ = event;
     }
 
+    /// Whether input events stop at the widget. Otherwise they also do what they do on any other
+    /// element: a click on it is a click for scripts, and follows the link around it.
+    fn keeps_events(&self) -> bool {
+        true
+    }
+
     /// The widget's intrinsic dimensions: an intrinsic width, height and
     /// aspect ratio, each of which may independently be absent.
     ///

@@ -1,0 +1,536 @@
+//! Crust's window: tabs, the toolbar and the page.
+
+use crate::First;
+use crate::address::{self, BOOKMARKS, HISTORY, NEW_TAB};
+use crate::net::Net;
+use crate::page::{self, Order, Orders, Surroundings};
+use crate::shelf::Shelves;
+use blitz_dom::FontContext;
+use blitz_traits::navigation::NavigationTarget;
+use blitz_traits::net::{Request, Url};
+use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
+use dioxus_native::prelude::dioxus_html::input_data::MouseButton;
+use dioxus_native::prelude::*;
+use dioxus_native::winit::event::WindowEvent;
+use dioxus_native::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use dioxus_native::winit::window::ResizeDirection;
+use dioxus_native::{NodeHandle, SubDocumentAttr, use_window, use_window_event};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::unbounded_channel;
+
+const STYLE: &str = include_str!("window.css");
+/// The height of the tabs and the toolbar together, as in `window.css`.
+const TOP: f64 = 82.0;
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// The window has no border of its own, so these strips stand in for it.
+const EDGES: [(&str, ResizeDirection); 8] = [
+    ("edge top", ResizeDirection::North),
+    ("edge bottom", ResizeDirection::South),
+    ("edge left", ResizeDirection::West),
+    ("edge right", ResizeDirection::East),
+    ("edge top left", ResizeDirection::NorthWest),
+    ("edge top right", ResizeDirection::NorthEast),
+    ("edge bottom left", ResizeDirection::SouthWest),
+    ("edge bottom right", ResizeDirection::SouthEast),
+];
+
+macro_rules! icon {
+    ($name:literal) => {
+        include_str!(concat!("../../assets/toolbar/", $name, ".svg"))
+    };
+}
+
+struct Tab {
+    id: u64,
+    visits: Vec<Url>,
+    at: usize,
+    /// Goes up with every load, so a slow page can't replace a newer one.
+    turn: u64,
+    loading: bool,
+    title: String,
+    icon: Option<Url>,
+    document: Option<SubDocumentAttr>,
+}
+
+impl Tab {
+    fn url(&self) -> &Url {
+        &self.visits[self.at]
+    }
+
+    fn name(&self) -> String {
+        match self.title.as_str() {
+            "" if self.loading => "Loading…".to_owned(),
+            "" => self.url().to_string(),
+            title => title.to_owned(),
+        }
+    }
+}
+
+#[component]
+pub fn Window() -> Element {
+    let net = use_context::<Arc<Net>>();
+    let shelves = use_context::<Arc<Shelves>>();
+    let shell = use_context::<Arc<dyn ShellProvider>>();
+    let fonts = use_context::<FontContext>();
+    let frame = use_window();
+
+    let mut tabs = use_signal(Vec::<Tab>::new);
+    let mut active = use_signal(|| 0_u64);
+    let mut closed = use_signal(Vec::<Url>::new);
+    // What's in the address bar while someone is typing in it.
+    let mut typed = use_signal(|| None::<String>);
+    let mut bar = use_signal(|| None::<NodeHandle>);
+    let mut menu = use_signal(|| false);
+    let mut maximized = use_signal(|| false);
+    // Bookmarks live outside the window, so it needs a nudge to draw the star again.
+    let mut starred = use_signal(|| 0_u32);
+
+    let (orders, inbox) = use_hook(|| {
+        let (orders, inbox) = unbounded_channel();
+        (Orders(orders), Rc::new(RefCell::new(Some(inbox))))
+    });
+
+    let load = {
+        let (net, shelves, shell) = (Arc::clone(&net), Arc::clone(&shelves), Arc::clone(&shell));
+        let (frame, orders) = (Arc::clone(&frame), orders.clone());
+        use_callback(move |(id, request, from): (u64, Request, Option<Url>)| {
+            let turn = {
+                let mut tabs = tabs.write();
+                let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) else {
+                    return;
+                };
+                tab.turn += 1;
+                tab.loading = true;
+                tab.turn
+            };
+            let (size, scale) = (frame.surface_size(), frame.scale_factor());
+            let height = f64::from(size.height) - TOP * scale;
+            let view = Viewport::new(size.width, height as u32, scale as f32, ColorScheme::Light);
+            let around = Surroundings {
+                net: Arc::clone(&net),
+                shelves: Arc::clone(&shelves),
+                fonts: fonts.clone(),
+                shell: Arc::clone(&shell),
+                orders: orders.clone(),
+                view,
+                tab: id,
+                turn,
+            };
+            let shelves = Arc::clone(&shelves);
+            spawn(async move {
+                let loaded = page::load(request, from, around).await;
+                let mut tabs = tabs.write();
+                let tab = tabs.iter_mut().find(|tab| tab.id == id);
+                let Some(tab) = tab.filter(|tab| tab.turn == turn) else {
+                    return;
+                };
+                let at = tab.at;
+                tab.visits[at] = loaded.url;
+                tab.loading = false;
+                tab.title = loaded.title;
+                tab.icon = loaded.icon;
+                tab.document = Some(loaded.document);
+                if loaded.worked && tab.url().scheme() != "crust" {
+                    shelves.visit(tab.url().as_str(), &tab.title);
+                }
+            });
+        })
+    };
+
+    let focus_bar = use_callback(move |()| {
+        if let Some(bar) = bar() {
+            drop(bar.set_focus(true));
+        }
+    });
+
+    let new_tab = use_callback(move |(request, from): (Request, Option<Url>)| {
+        let blank = request.url.as_str() == NEW_TAB;
+        let id = tabs.peek().iter().map(|tab| tab.id).max().unwrap_or(0) + 1;
+        let place = tabs.peek().iter().position(|tab| tab.id == active());
+        let tab = Tab {
+            id,
+            visits: vec![request.url.clone()],
+            at: 0,
+            turn: 0,
+            loading: true,
+            title: String::new(),
+            icon: None,
+            document: None,
+        };
+        // Links open beside the page they came from, new tabs at the end.
+        let end = tabs.peek().len();
+        let place = place.filter(|_| from.is_some()).map_or(end, |at| at + 1);
+        tabs.write().insert(place, tab);
+        active.set(id);
+        typed.set(None);
+        load((id, request, from));
+        if blank {
+            focus_bar(());
+        }
+    });
+
+    let go = use_callback(move |(id, request, from): (u64, Request, Option<Url>)| {
+        if let Some(tab) = tabs.write().iter_mut().find(|tab| tab.id == id) {
+            tab.visits.truncate(tab.at + 1);
+            tab.visits.push(request.url.clone());
+            tab.at += 1;
+        }
+        load((id, request, from));
+    });
+
+    // Back, forward and reload never send a form again, they only ask for the page.
+    let step = use_callback(move |by: isize| {
+        let id = active();
+        let url = {
+            let mut tabs = tabs.write();
+            let tab = tabs.iter_mut().find(|tab| tab.id == id);
+            let Some((tab, at)) = tab.and_then(|tab| {
+                let at = tab.at.checked_add_signed(by)?;
+                (at < tab.visits.len()).then_some((tab, at))
+            }) else {
+                return;
+            };
+            tab.at = at;
+            tab.url().clone()
+        };
+        load((id, Request::get(url), None));
+    });
+
+    let stop = use_callback(move |()| {
+        if let Some(tab) = tabs.write().iter_mut().find(|tab| tab.id == active()) {
+            tab.turn += 1;
+            tab.loading = false;
+        }
+    });
+
+    let close = {
+        let shell = Arc::clone(&shell);
+        use_callback(move |id: u64| {
+            let Some(at) = tabs.peek().iter().position(|tab| tab.id == id) else {
+                return;
+            };
+            let tab = tabs.write().remove(at);
+            closed.write().push(tab.url().clone());
+            if tabs.peek().is_empty() {
+                shell.request_window_close();
+            } else if active() == id {
+                let next = at.min(tabs.peek().len() - 1);
+                let next = tabs.peek()[next].id;
+                active.set(next);
+                typed.set(None);
+            }
+        })
+    };
+
+    let switch = use_callback(move |id: u64| {
+        active.set(id);
+        typed.set(None);
+    });
+
+    let reopen = use_callback(move |()| {
+        let url = closed.write().pop();
+        if let Some(url) = url {
+            new_tab((Request::get(url), None));
+        }
+    });
+
+    let open_own = use_callback(move |page: &'static str| {
+        menu.set(false);
+        new_tab((Request::get(address::own(page)), None));
+    });
+
+    let submit = use_callback(move |()| {
+        if let Some(text) = typed.take().filter(|text| !text.trim().is_empty()) {
+            go((active(), Request::get(address::read(&text)), None));
+        }
+        if let Some(bar) = bar() {
+            drop(bar.set_focus(false));
+        }
+    });
+
+    let star = {
+        let shelves = Arc::clone(&shelves);
+        use_callback(move |()| {
+            let tabs = tabs.peek();
+            let tab = tabs.iter().find(|tab| tab.id == *active.peek());
+            if let Some(tab) = tab.filter(|tab| tab.url().scheme() != "crust") {
+                shelves.toggle_bookmark(tab.url().as_str(), &tab.name());
+                starred += 1;
+            }
+        })
+    };
+
+    use_hook(move || {
+        let First(first) = consume_context::<First>();
+        let first = first.unwrap_or_else(|| address::own(NEW_TAB));
+        new_tab((Request::get(first), None));
+        let inbox = inbox.take();
+        spawn(async move {
+            let Some(mut inbox) = inbox else { return };
+            while let Some((id, order)) = inbox.recv().await {
+                match order {
+                    Order::Open { from, options } => {
+                        let beside = options.target == NavigationTarget::Blank;
+                        let request = options.into_request();
+                        if !address::may_open(&from, &request.url) {
+                            continue;
+                        }
+                        if beside {
+                            new_tab((request, Some(from)));
+                        } else {
+                            go((id, request, Some(from)));
+                        }
+                    }
+                    Order::Rename { turn, title } => {
+                        let mut tabs = tabs.write();
+                        let tab = tabs.iter_mut().find(|tab| tab.id == id);
+                        if let Some(tab) = tab.filter(|tab| tab.turn == turn) {
+                            tab.title = title;
+                        }
+                    }
+                }
+            }
+        });
+    });
+
+    {
+        let shell = Arc::clone(&shell);
+        let mut held = ModifiersState::empty();
+        use_window_event(move |event, _| match event {
+            WindowEvent::SurfaceResized(_) => {
+                let now = shell.is_window_maximized();
+                if now != *maximized.peek() {
+                    maximized.set(now);
+                }
+            }
+            WindowEvent::ModifiersChanged(new) => held = new.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                let PhysicalKey::Code(key) = event.physical_key else {
+                    return;
+                };
+                let beside = |by: isize| {
+                    let tabs = tabs.peek();
+                    let at = tabs.iter().position(|tab| tab.id == *active.peek());
+                    let at = at.unwrap_or(0) as isize + by;
+                    tabs[at.rem_euclid(tabs.len() as isize) as usize].id
+                };
+                match (held.control_key(), held.alt_key(), held.shift_key(), key) {
+                    (true, false, false, KeyCode::KeyT) => open_own(NEW_TAB),
+                    (true, false, true, KeyCode::KeyT) => reopen(()),
+                    (true, false, false, KeyCode::KeyW) => close(active()),
+                    (true, false, false, KeyCode::Tab) => switch(beside(1)),
+                    (true, false, true, KeyCode::Tab) => switch(beside(-1)),
+                    (true, false, false, KeyCode::KeyL) => focus_bar(()),
+                    (true, false, false, KeyCode::KeyD) => star(()),
+                    (true, false, false, KeyCode::KeyH) => open_own(HISTORY),
+                    (true, false, false, KeyCode::KeyR) => step(0),
+                    (false, false, false, KeyCode::F5) => step(0),
+                    (false, true, false, KeyCode::ArrowLeft) => step(-1),
+                    (false, true, false, KeyCode::ArrowRight) => step(1),
+                    _ => {}
+                }
+            }
+            _ => {}
+        });
+    }
+
+    let mut pressed = use_signal(|| None::<Instant>);
+    let maximize = {
+        let shell = Arc::clone(&shell);
+        use_callback(move |()| shell.set_window_maximized(!shell.is_window_maximized()))
+    };
+    let press_strip = {
+        let shell = Arc::clone(&shell);
+        use_callback(move |()| {
+            let again = pressed.take();
+            if again.is_some_and(|last| last.elapsed() < DOUBLE_CLICK) {
+                maximize(());
+            } else {
+                pressed.set(Some(Instant::now()));
+                shell.drag_window();
+            }
+        })
+    };
+    let minimize = {
+        let shell = Arc::clone(&shell);
+        use_callback(move |()| shell.set_window_minimized(true))
+    };
+    let quit = {
+        let shell = Arc::clone(&shell);
+        use_callback(move |()| shell.request_window_close())
+    };
+    let forget = {
+        let shelves = Arc::clone(&shelves);
+        use_callback(move |()| {
+            menu.set(false);
+            shelves.forget_visits();
+        })
+    };
+
+    let open_tabs = tabs.read();
+    let Some(now) = open_tabs.iter().find(|tab| tab.id == active()) else {
+        return rsx! {};
+    };
+    starred();
+    let url = now.url();
+    let (security, secure) = match url.scheme() {
+        "https" => ("", icon!("lock")),
+        "http" => ("Not secure", icon!("site-info")),
+        "file" => ("File", icon!("site-info")),
+        _ => ("", icon!("search")),
+    };
+    let address = typed().unwrap_or_else(|| match url.as_str() {
+        NEW_TAB => String::new(),
+        url => url.to_owned(),
+    });
+    let star_class = match shelves.is_bookmarked(url.as_str()) {
+        true => "starred",
+        false => "",
+    };
+    let (can_go_back, can_go_forward) = (now.at > 0, now.at + 1 < now.visits.len());
+    let blocked = net.stopped();
+
+    rsx! {
+        title { "{now.name()} - Crust" }
+        style { {STYLE} }
+        div { class: "strip", onpointerdown: move |_| press_strip(()),
+            for tab in open_tabs.iter() {
+                {
+                    let id = tab.id;
+                    rsx! {
+                        div {
+                            key: "{id}",
+                            class: if id == active() { "tab active" } else { "tab" },
+                            onpointerdown: move |event| {
+                                event.stop_propagation();
+                                if event.trigger_button() == Some(MouseButton::Auxiliary) {
+                                    close(id);
+                                } else {
+                                    switch(id);
+                                }
+                            },
+                            if tab.loading {
+                                span { class: "dot" }
+                            } else if let Some(icon) = &tab.icon {
+                                img { class: "favicon", src: "{icon}" }
+                            }
+                            span { class: "name", "{tab.name()}" }
+                            Tool { icon: icon!("close-tab"), class: "small", onpress: move |()| close(id) }
+                        }
+                    }
+                }
+            }
+            Tool { icon: icon!("new-tab"), onpress: move |()| open_own(NEW_TAB) }
+            div { class: "space" }
+            Tool { icon: icon!("minimize-window"), class: "frame", onpress: minimize }
+            if maximized() {
+                Tool { icon: icon!("restore-window"), class: "frame", onpress: maximize }
+            } else {
+                Tool { icon: icon!("maximize-window"), class: "frame", onpress: maximize }
+            }
+            Tool { icon: icon!("close-window"), class: "frame close", onpress: quit }
+        }
+        div { class: "toolbar",
+            Tool { icon: icon!("back"), off: !can_go_back, onpress: move |()| step(-1) }
+            Tool { icon: icon!("forward"), off: !can_go_forward, onpress: move |()| step(1) }
+            if now.loading {
+                Tool { icon: icon!("stop"), onpress: stop }
+            } else {
+                Tool { icon: icon!("reload"), onpress: move |()| step(0) }
+            }
+            div { class: "address",
+                span { class: "icon security", dangerous_inner_html: secure }
+                if !security.is_empty() {
+                    span { class: "warning", "{security}" }
+                }
+                input {
+                    r#type: "text",
+                    value: address.clone(),
+                    placeholder: "Search or type an address",
+                    onmounted: move |event: Event<MountedData>| {
+                        bar.set(event.downcast::<NodeHandle>().cloned());
+                    },
+                    onfocus: move |_| {
+                        if let Some(bar) = bar() {
+                            bar.doc_mut().with_text_input(bar.node_id(), |mut text| text.select_all());
+                        }
+                    },
+                    onblur: move |_| typed.set(None),
+                    oninput: move |event| typed.set(Some(event.value())),
+                    onkeydown: move |event| match event.key() {
+                        Key::Named(NamedKey::Enter) => {
+                            event.prevent_default();
+                            submit(());
+                        }
+                        Key::Named(NamedKey::Escape) => typed.set(None),
+                        _ => {}
+                    },
+                }
+                Tool { icon: icon!("bookmark"), class: star_class, onpress: star }
+            }
+            Tool { icon: icon!("menu"), onpress: move |()| menu.toggle() }
+        }
+        for tab in open_tabs.iter() {
+            web-view {
+                key: "{tab.id}",
+                class: if tab.id == active() { "page" } else { "page hidden" },
+                "__webview_document": tab.document.clone(),
+            }
+        }
+        if menu() {
+            div { class: "behind-menu", onpointerdown: move |_| menu.set(false) }
+            div { class: "menu",
+                div { class: "item", onclick: move |_| open_own(NEW_TAB), "New tab" span { "Ctrl+T" } }
+                div { class: "item", onclick: move |_| { menu.set(false); reopen(()) }, "Reopen closed tab" span { "Ctrl+Shift+T" } }
+                div { class: "line" }
+                div { class: "item", onclick: move |_| open_own(BOOKMARKS), "Bookmarks" }
+                div { class: "item", onclick: move |_| open_own(HISTORY), "History" span { "Ctrl+H" } }
+                div { class: "item", onclick: move |_| forget(()), "Clear history" }
+                div { class: "line" }
+                div { class: "note", "{blocked} ads and trackers blocked" }
+            }
+        }
+        if !maximized() {
+            for (class, direction) in EDGES {
+                div {
+                    class,
+                    onpointerdown: {
+                        let frame = Arc::clone(&frame);
+                        move |event: Event<PointerData>| {
+                            event.stop_propagation();
+                            let _ = frame.drag_resize_window(direction);
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// A button with a picture on it.
+#[component]
+fn Tool(
+    icon: &'static str,
+    onpress: Callback,
+    #[props(default)] class: &'static str,
+    #[props(default)] off: bool,
+) -> Element {
+    rsx! {
+        div {
+            class: if off { "tool off {class}" } else { "tool {class}" },
+            // The strip behind it moves the window, and a tab behind it would open.
+            onpointerdown: move |event| event.stop_propagation(),
+            onclick: move |event| {
+                event.stop_propagation();
+                if !off {
+                    onpress(());
+                }
+            },
+            span { class: "icon", dangerous_inner_html: icon }
+        }
+    }
+}

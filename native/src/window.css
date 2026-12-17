@@ -1,0 +1,147 @@
+html, body, main, #main {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+}
+
+#main {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    background: #432b24;
+    color: #fff6e9;
+    font: 13px "Segoe UI", sans-serif;
+}
+
+/* Tabs. The two heights add up to TOP in window.rs. */
+.strip {
+    display: flex;
+    flex: 0 0 42px;
+    height: 42px;
+    padding-left: 8px;
+    box-sizing: border-box;
+    align-items: center;
+    background: #261c19;
+    overflow: hidden;
+}
+
+.tab {
+    display: flex;
+    flex: 0 1 236px;
+    min-width: 44px;
+    height: 34px;
+    margin-top: 8px;
+    padding: 0 6px 0 12px;
+    gap: 8px;
+    box-sizing: border-box;
+    align-items: center;
+    border-radius: 10px 10px 0 0;
+    color: #ffe5cb;
+    overflow: hidden;
+}
+
+.tab:hover { background: #302019; }
+.tab.active { background: #432b24; color: #fff6e9; }
+.name { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.favicon { flex: 0 0 16px; width: 16px; height: 16px; }
+.dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 4px; background: #d87839; }
+.space { flex: 1 1 24px; }
+
+/* Buttons */
+.tool {
+    display: flex;
+    flex: 0 0 32px;
+    width: 32px;
+    height: 32px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 16px;
+    color: #ffe5cb;
+}
+
+.tool:hover { background: #5a3b30; color: #fff6e9; }
+.tool.off, .tool.off:hover { background: none; color: #80604f; }
+.tool.small { flex: 0 0 20px; width: 20px; height: 20px; }
+.tool.small .icon, .tool.small svg { width: 14px; height: 14px; }
+.tool.starred { color: #ffd58b; }
+.tool.frame { flex: 0 0 46px; width: 46px; height: 42px; border-radius: 0; }
+.tool.frame .icon, .tool.frame svg { width: 16px; height: 16px; }
+.tool.close:hover { background: #c42b1c; color: #ffffff; }
+.icon, .icon svg { display: block; width: 18px; height: 18px; }
+
+/* Address bar */
+.toolbar {
+    display: flex;
+    flex: 0 0 40px;
+    height: 40px;
+    padding: 0 8px;
+    gap: 4px;
+    box-sizing: border-box;
+    align-items: center;
+    background: #432b24;
+}
+
+.address {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 32px;
+    margin: 0 4px;
+    padding-left: 12px;
+    gap: 8px;
+    align-items: center;
+    border-radius: 16px;
+    background: #302019;
+}
+
+.address .security { flex: 0 0 16px; width: 16px; height: 16px; color: #ffe5cb; }
+.address .security svg { width: 16px; height: 16px; }
+.address .warning { color: #ffd58b; white-space: nowrap; }
+
+.address input {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 24px;
+    padding: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: #fff6e9;
+    font: 14px "Segoe UI", sans-serif;
+}
+
+/* Page */
+.page { flex: 1 1 0; min-height: 0; width: 100%; background: #ffffff; }
+.page.hidden { display: none; }
+
+/* Menu */
+.behind-menu { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 5; }
+
+.menu {
+    position: absolute;
+    top: 80px;
+    right: 8px;
+    width: 270px;
+    padding: 6px 0;
+    z-index: 6;
+    border: 1px solid #5a3b30;
+    border-radius: 10px;
+    background: #302019;
+}
+
+.menu .item, .menu .note { display: flex; justify-content: space-between; padding: 8px 16px; }
+.menu .item:hover { background: #5a3b30; }
+.menu .item span, .menu .note { color: #ffd58b; }
+.menu .line { height: 1px; margin: 6px 0; background: #5a3b30; }
+
+/* Edges for resizing. Corners come last, so they're on top. */
+.edge { position: absolute; z-index: 9; }
+.edge.top, .edge.bottom { left: 0; width: 100%; height: 4px; cursor: ns-resize; }
+.edge.left, .edge.right { top: 0; width: 4px; height: 100%; cursor: ew-resize; }
+.edge.top { top: 0; }
+.edge.bottom { top: auto; bottom: 0; }
+.edge.left { left: 0; }
+.edge.right { left: auto; right: 0; }
+.edge.top.left, .edge.bottom.right { width: 10px; height: 10px; cursor: nwse-resize; }
+.edge.top.right, .edge.bottom.left { width: 10px; height: 10px; cursor: nesw-resize; }
+.edge.bottom.left, .edge.bottom.right { top: auto; }

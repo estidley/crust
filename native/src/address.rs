@@ -1,0 +1,95 @@
+//! Works out what was typed in the address bar.
+
+use blitz_traits::net::Url;
+
+pub const NEW_TAB: &str = "crust:new-tab";
+pub const HISTORY: &str = "crust:history";
+pub const BOOKMARKS: &str = "crust:bookmarks";
+
+/// This search page works without scripts, so it works in every engine.
+const SEARCH: &str = "https://html.duckduckgo.com/html/";
+
+/// One of Crust's own pages.
+pub fn own(page: &str) -> Url {
+    Url::parse(page).expect("Crust's own addresses are valid")
+}
+
+/// Reads an address, or searches for the text if it isn't one.
+pub fn read(text: &str) -> Url {
+    let text = text.trim();
+    let known = ["http://", "https://", "file://", "crust:"];
+    if known.iter().any(|start| starts_with(text, start))
+        && let Ok(url) = Url::parse(text)
+    {
+        return url;
+    }
+    let host = text.split(['/', '?', '#']).next().unwrap_or_default();
+    let name = host.split(':').next().unwrap_or_default();
+    let here = name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1";
+    let is_address = here || name.trim_matches('.').contains('.');
+    if is_address && !text.contains(char::is_whitespace) {
+        let scheme = if here { "http" } else { "https" };
+        if let Ok(url) = Url::parse(&format!("{scheme}://{text}")) {
+            return url;
+        }
+    }
+    let mut url = own(SEARCH);
+    url.query_pairs_mut().append_pair("q", text);
+    url
+}
+
+/// Whether a page may send you to `to`. Websites can't open files on this
+/// computer or Crust's own pages.
+pub fn may_open(from: &Url, to: &Url) -> bool {
+    match to.scheme() {
+        "http" | "https" => true,
+        "file" => matches!(from.scheme(), "file" | "crust"),
+        "crust" => from.scheme() == "crust",
+        _ => false,
+    }
+}
+
+fn starts_with(text: &str, start: &str) -> bool {
+    text.get(..start.len())
+        .is_some_and(|text| text.eq_ignore_ascii_case(start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_addresses() {
+        let reads = |text: &str, url: &str| assert_eq!(read(text).as_str(), url);
+        reads("example.com", "https://example.com/");
+        reads(" HTTP://example.com/a ", "http://example.com/a");
+        reads("example.com:8080/a?b#c", "https://example.com:8080/a?b#c");
+        reads("localhost:3000", "http://localhost:3000/");
+        reads("crust:history", "crust:history");
+    }
+
+    #[test]
+    fn searches_for_everything_else() {
+        for text in [
+            "toast",
+            "what is 1.5 + 2",
+            "C++",
+            "javascript:alert(1)",
+            "é",
+            "",
+        ] {
+            assert!(read(text).as_str().starts_with(SEARCH), "{text}");
+        }
+        assert!(read("a&b=c d").as_str().ends_with("?q=a%26b%3Dc+d"));
+    }
+
+    #[test]
+    fn websites_cannot_open_files_or_crusts_own_pages() {
+        let site = own("https://example.com/");
+        assert!(may_open(&site, &own("http://example.org/")));
+        assert!(!may_open(&site, &own("file:///C:/Windows/win.ini")));
+        assert!(!may_open(&site, &own(HISTORY)));
+        assert!(!may_open(&site, &own("javascript:alert(1)")));
+        assert!(may_open(&own(HISTORY), &site));
+    }
+}

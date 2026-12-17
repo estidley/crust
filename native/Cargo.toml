@@ -1,0 +1,35 @@
+# Its own workspace: it shares the ad blocker with the Chromium version of
+# Crust, and nothing else, so neither can hold the other back.
+[workspace]
+
+[package]
+name = "crust-native"
+description = "Experimental Crust without Chromium: every part is Rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false, features = ["floats", "parallel-construct", "scrollbars", "svg", "system-fonts", "text-transform-icu", "woff"] }
+blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+blitz-shell = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+blitz-vibey-script = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+# Only here to switch on number and date formatting for pages.
+boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled"] }
+crust-blocker = { path = "../crates/blocker" }
+data-url = "0.3"
+dioxus-native = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false, features = ["html", "prelude", "scrollbars", "svg", "system-fonts", "text-transform-icu", "vello", "woff"] }
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+linebender_resource_handle = "0.1"
+# No default TLS: that would bring in a C library. Graviola is Rust.
+reqwest = { version = "0.13", default-features = false, features = ["brotli", "cookies", "deflate", "form", "gzip", "http2", "rustls-no-provider"] }
+rustls-graviola = "0.4"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

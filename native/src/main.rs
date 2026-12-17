@@ -1,0 +1,109 @@
+//! An experimental Crust in which every part is Rust, the page engine included.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod address;
+mod net;
+mod page;
+mod shelf;
+mod window;
+
+use blitz_dom::{BULLET_FONT, DocumentConfig, FontContext, StyleThreading};
+use blitz_html::HtmlProvider;
+use blitz_shell::{BlitzShellProxy, WindowConfig, create_default_event_loop};
+use blitz_traits::net::{NetProvider, Url};
+use dioxus_native::prelude::VirtualDom;
+use dioxus_native::winit::icon::{Icon, RgbaIcon};
+use dioxus_native::{
+    DioxusDocument, DioxusNativeApplication, DioxusNativeWindowRenderer, LogicalSize,
+    RendererOptions, WindowAttributes,
+};
+use linebender_resource_handle::Blob;
+use net::{Net, Parts};
+use shelf::Shelves;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::{env, fs};
+use tokio::runtime::Runtime;
+
+const ICON: &[u8] = include_bytes!("../../assets/brand/crust/256.png");
+
+/// The page to open first, if one was given.
+#[derive(Clone)]
+pub struct First(Option<Url>);
+
+fn main() {
+    rustls_graviola::default_provider()
+        .install_default()
+        .expect("nothing else picks the encryption");
+    let runtime = Runtime::new().expect("Windows can start threads");
+    let _inside = runtime.enter();
+
+    let folder = profile();
+    if let Some(folder) = &folder {
+        // Without it Crust still works, it just forgets.
+        let _ = fs::create_dir_all(folder);
+    }
+    let first = env::args().skip(1).find(|arg| !arg.starts_with("--"));
+    let first = First(first.map(|text| address::read(&text)));
+
+    let events = create_default_event_loop();
+    let (proxy, queue) = BlitzShellProxy::new(events.create_proxy());
+    let lists = folder.as_ref().map(|folder| folder.join("Filter Lists"));
+    let net = Net::new(
+        runtime.handle().clone(),
+        Arc::new(proxy.clone()),
+        lists.as_deref(),
+    );
+    let parts: Arc<dyn NetProvider> = Arc::new(Parts {
+        net: Arc::clone(&net),
+        page: None,
+    });
+    let mut fonts = FontContext::default();
+    let bullets = Blob::new(Arc::new(BULLET_FONT) as _);
+    fonts.collection.register_fonts(bullets, None);
+
+    let window = VirtualDom::new(window::Window);
+    window.provide_root_context(net);
+    window.provide_root_context(Arc::new(Shelves::open(folder.as_deref())));
+    window.provide_root_context(fonts.clone());
+    window.provide_root_context(first);
+
+    let document = DioxusDocument::new(
+        window,
+        DocumentConfig {
+            net_provider: Some(parts),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
+            font_ctx: Some(fonts),
+            style_threading: StyleThreading::Parallel,
+            ..Default::default()
+        },
+    );
+    let looks = WindowAttributes::default()
+        .with_title("Crust")
+        .with_window_icon(icon())
+        .with_surface_size(LogicalSize::new(1280, 860))
+        .with_min_surface_size(LogicalSize::new(480, 320))
+        .with_decorations(false);
+    let renderer = DioxusNativeWindowRenderer::with_options(RendererOptions::default());
+    let config = WindowConfig::with_attributes(Box::new(document), renderer, looks);
+    let app = DioxusNativeApplication::new(proxy, queue, config);
+    events.run_app(Box::new(app)).expect("the window can open");
+}
+
+/// Where Crust saves things: `--user-data-dir` if given, otherwise the usual place.
+fn profile() -> Option<PathBuf> {
+    let chosen = env::args().find_map(|arg| {
+        arg.strip_prefix("--user-data-dir=")
+            .map(|path| PathBuf::from(path.trim_matches('"')))
+    });
+    chosen
+        .filter(|path| path.is_absolute())
+        .or_else(|| Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join(r"Crust\Native")))
+}
+
+fn icon() -> Option<Icon> {
+    let image = image::load_from_memory(ICON).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let icon = RgbaIcon::new(image.into_raw(), width, height).ok()?;
+    Some(icon.into())
+}

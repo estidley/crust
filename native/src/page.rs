@@ -15,7 +15,7 @@ use blitz_traits::net::{Body, Method, Request, Url};
 use blitz_traits::shell::{ShellProvider, Viewport};
 use blitz_vibey_script::ScriptDocument;
 use dioxus_native::SubDocumentAttr;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -190,6 +190,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         page: url.clone(),
         ready,
         current: RefCell::default(),
+        names: module_names(&script, &url),
     };
     let mut script = script.with_fetcher(scripts);
     script
@@ -233,6 +234,18 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
     }
 }
 
+/// The short names a page gives to modules, in `<script type="importmap">`.
+fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
+    let document = script.inner();
+    let map = document.query_selector("script[type=importmap]");
+    let map = map.ok().flatten().and_then(|id| document.get_node(id));
+    let map = map.map(|node| node.text_content()).unwrap_or_default();
+    let map: Value = serde_json::from_str(&map).unwrap_or_default();
+    let names = map["imports"].as_object().into_iter().flatten();
+    let names = names.filter_map(|(name, to)| Some((name.clone(), page.join(to.as_str()?).ok()?)));
+    names.collect()
+}
+
 /// A page with its scripts, and Crust listening to what they do.
 struct Page {
     script: ScriptDocument,
@@ -251,7 +264,10 @@ struct Page {
 impl Page {
     fn current_title(&self) -> String {
         let document = self.inner();
-        let title = document.find_title_node().map(|node| node.text_content());
+        // Drawings have titles too, so any title won't do.
+        let title = document.query_selector("head title").ok().flatten();
+        let title = title.and_then(|id| document.get_node(id));
+        let title = title.map(|node| node.text_content());
         let words = title.unwrap_or_default();
         words.split_whitespace().collect::<Vec<_>>().join(" ")
     }

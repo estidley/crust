@@ -16,6 +16,7 @@ use blitz_shell::{BlitzShellProxy, WindowConfig, create_default_event_loop};
 use blitz_traits::net::{NetProvider, Url};
 use dioxus_native::prelude::VirtualDom;
 use dioxus_native::winit::icon::{Icon, RgbaIcon};
+use dioxus_native::winit::window::Theme;
 use dioxus_native::{
     DioxusDocument, DioxusNativeApplication, DioxusNativeWindowRenderer, LogicalSize,
     RendererOptions, WindowAttributes,
@@ -87,6 +88,8 @@ fn main() {
         .with_window_icon(icon())
         .with_surface_size(LogicalSize::new(1280, 860))
         .with_min_surface_size(LogicalSize::new(480, 320))
+        // In dark mode the engine makes pages dark, but leaves their text black.
+        .with_theme(Some(Theme::Light))
         .with_decorations(false);
     let renderer = DioxusNativeWindowRenderer::with_options(RendererOptions::default());
     let config = WindowConfig::with_attributes(Box::new(document), renderer, looks);

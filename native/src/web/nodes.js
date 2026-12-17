@@ -1,8 +1,11 @@
     // --- document.title ------------------------------------------------------
     const title = Object.getOwnPropertyDescriptor(documentProto, "title");
     if (title && !title.set) {
-        Object.defineProperty(documentProto, "title", { ...title, set(text) {
-            let element = document.querySelector("title");
+        Object.defineProperty(documentProto, "title", { ...title, get() {
+            const element = document.querySelector("head title");
+            return element ? element.textContent.trim().replace(/\s+/g, " ") : "";
+        }, set(text) {
+            let element = document.querySelector("head title");
             if (!element) (document.head ?? document.documentElement).appendChild((element = document.createElement("title")));
             element.textContent = String(text);
         } });

@@ -477,6 +477,8 @@ pub fn Window() -> Element {
                     value: address.clone(),
                     onmounted: move |event: Event<MountedData>| {
                         bar.set(event.downcast::<NodeHandle>().cloned());
+                        // The first tab opened before there was a bar.
+                        spawn(async move { focus_bar(()) });
                     },
                     onfocus: move |_| {
                         if let Some(bar) = bar() {

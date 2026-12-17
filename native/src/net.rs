@@ -463,11 +463,26 @@ pub struct Scripts {
     pub page: Url,
     /// Scripts the page names, loaded ahead of time.
     pub ready: HashMap<Url, String>,
+    /// Short names for modules.
+    pub names: HashMap<String, Url>,
     /// The script that runs now.
     pub current: RefCell<String>,
 }
 
 impl Scripts {
+    /// Where a module really is, if `url` is what the engine made of a short name.
+    fn named(&self, url: &Url) -> Option<&Url> {
+        let address = url.as_str();
+        let matches = |name: &str| {
+            let rest = address.strip_suffix(name);
+            address == name || rest.is_some_and(|rest| rest.ends_with('/'))
+        };
+        let mut names = self.names.iter();
+        names
+            .find(|(name, to)| matches(name) && *to != url)
+            .map(|(_, to)| to)
+    }
+
     /// Answers questions from `web/` that can't wait for a message.
     fn answer(&self, question: &Url) -> String {
         let mut values = question.query_pairs().map(|(_, value)| value.into_owned());
@@ -489,6 +504,16 @@ impl Scripts {
     }
 }
 
+/// A module that only passes on another one, so both names give the same module.
+fn stand_in(to: &Url, code: &str) -> String {
+    let default = code.contains("export default") || code.contains("as default");
+    let mut module = format!("export * from {:?};", to.as_str());
+    if default {
+        module += &format!("export {{ default }} from {:?};", to.as_str());
+    }
+    module
+}
+
 impl ScriptFetcher for Scripts {
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
         if url.scheme() == "crust-bridge" {
@@ -497,6 +522,9 @@ impl ScriptFetcher for Scripts {
         if let Some(code) = self.ready.get(url) {
             self.current.replace(url.to_string());
             return Ok(code.clone());
+        }
+        if let Some(to) = self.named(url) {
+            return Ok(stand_in(to, &self.fetch(to)?));
         }
         if !is_web(url) {
             return DefaultScriptFetcher.fetch(url);

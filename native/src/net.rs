@@ -20,6 +20,7 @@ use std::time::Duration;
 use std::{fmt, fs, io};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
 
 /// A short list that ships with Crust, so the first start is already protected.
 const STARTER_LIST: &str = include_str!("../../crates/crust/lists/starter.txt");
@@ -99,6 +100,9 @@ impl fmt::Display for Failure {
     }
 }
 
+/// A page that is loading, and what it will be opened as.
+type Early = (Url, JoinHandle<Result<Reply, Failure>>);
+
 pub struct Net {
     /// For opening pages. Keeps cookies.
     open: Client,
@@ -115,6 +119,8 @@ pub struct Net {
     blocker: Blocker,
     stopped: AtomicUsize,
     sites: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// The first page, which starts loading before the window is there.
+    early: Mutex<Option<Early>>,
     /// What sites saved with `localStorage`, until Crust closes.
     storage: Mutex<HashMap<String, String>>,
 }
@@ -168,6 +174,7 @@ impl Net {
             blocker: Blocker::new(filters.iter().map(String::as_str)),
             stopped: AtomicUsize::new(0),
             sites: Mutex::default(),
+            early: Mutex::default(),
             storage: Mutex::default(),
         })
     }
@@ -209,12 +216,24 @@ impl Net {
             .collect()
     }
 
+    /// Starts loading a page that will be opened in a moment.
+    pub fn visit_early(self: &Arc<Self>, url: &Url) {
+        let (net, request) = (Arc::clone(self), Request::get(url.clone()));
+        let task = async move { net.send(&net.open, request, None).await?.worth_showing() };
+        let mut early = self.early.lock().expect("no panics while held");
+        *early = is_web(url).then(|| (url.clone(), self.runtime.spawn(task)));
+    }
+
     /// Opens a page. `from` is the page that asked for it, if one did.
     pub async fn visit(
         self: &Arc<Self>,
         request: Request,
         from: Option<Url>,
     ) -> Result<Reply, Failure> {
+        let early = self.early.lock().expect("no panics while held").take();
+        if let Some((_, task)) = early.filter(|(url, _)| *url == request.url) {
+            return task.await.map_err(Failure::other)?;
+        }
         let net = Arc::clone(self);
         let sends = request.method != Method::GET;
         let from = from.filter(|_| sends);

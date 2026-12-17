@@ -19,7 +19,7 @@ keeps its own code in Rust.
 | **Chromium Embedded Framework (CEF)** | **Chosen.** Crust stays a Rust program. CEF's Chrome style brings Chrome's own window, settings and extension support. |
 | Fork Chromium | Full control, but changes to the window are in C++, builds take hours, and every Chromium update has to be merged by hand. |
 | WebView2 | Simple, but it has no extension buttons or pop-ups and blocks the built-in settings pages. |
-| Servo or another Rust engine | All Rust, but no Chrome extensions, and many sites still break. |
+| Servo or another Rust engine | All Rust, but no Chrome extensions, and many sites still break. [Being tried](#the-all-rust-version) on the side. |
 
 Known costs of CEF:
 
@@ -30,6 +30,55 @@ Known costs of CEF:
 
 If CEF's Chrome-style window turns out to be too limited, the fallback is a
 Chromium fork. The Rust parts carry over either way.
+
+## The all-Rust version
+
+`native/` holds an experimental Crust without Chromium. The
+[Blitz](https://github.com/DioxusLabs/blitz) engine lays out and draws pages,
+[Boa](https://github.com/boa-dev/boa) runs their scripts, and reqwest, rustls and
+Graviola load them. It shares the ad blocker with the Chromium version.
+
+**What works.** Tabs, back and forward, the address bar with search, bookmarks,
+history, reopening closed tabs, ad blocking, forms, and links. Hacker News,
+GitHub, Wikipedia, BBC News, DuckDuckGo and the Rust book open and look right,
+though some of GitHub's scripts still fail.
+
+**How it fits together.** Blitz lacks many things that pages expect. `src/web/`
+adds them in JavaScript before a page's own scripts run. Where that takes more
+than JavaScript, such as `fetch`, cookies or `WebSocket`, it sends a message to
+`src/bridge.rs`. `src/asks.rs` decides what scripts may read from other sites.
+
+**What it can't do yet.**
+
+- Shadow DOM, canvas, WebGL, WebAssembly, workers, video, sound and IndexedDB.
+- Downloads, file uploads, extensions, printing, and questions that pages ask in
+  a pop-up window.
+- Remember cookies and `localStorage` after it closes.
+- Keep pages apart. They run in the same process as the window, so a page that
+  crashes or hangs takes all of Crust with it. It also ignores a site's content
+  security policy. **Don't sign in to anything important with it.**
+
+**How it compares.** Measured on 17 December 2026, on one Windows 11 computer.
+One browser at a time, fresh profiles, the same pages, and a window of 1280 by
+900. The script test is the average of three rounds, the rest is one.
+
+| | Chromium version | All-Rust version |
+|---|---|---|
+| Page features that work, of 27 | **27** | 20 |
+| Script speed test | **60 ms** | 1,700 ms |
+| Window opens | about 400 ms | **about 290 ms** |
+| Memory, example.com | 122 MB | **108 MB** |
+| Memory, Hacker News | 126 MB | **111 MB** |
+| Memory, the Rust book | 138 MB | **127 MB** |
+| Memory, a GitHub page | **223 MB** | 263 MB |
+| Size on disk | 423 MB | **61 MB** |
+
+Chromium turns scripts into machine code and Boa doesn't, which explains most of
+the speed difference. Only a faster script engine can close it.
+
+**The way forward.** The Chromium version stays the everyday browser. This one
+could replace it when it has a script engine that makes machine code, keeps
+pages in their own processes, and passes the same tests.
 
 ## Look and feel
 

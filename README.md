@@ -52,6 +52,18 @@ folder to keep it there and reuse it. Crust ends up in
 
 Run the tests with `cargo test --workspace`.
 
+### The all-Rust experiment
+
+`native/` is a separate, experimental Crust without Chromium: the page engine is
+Rust too. It opens many sites, but scripts run much slower and some features are
+missing. [The design notes](docs/DESIGN.md#the-all-rust-version) have the details
+and measurements.
+
+```powershell
+cd native
+cargo run --release
+```
+
 Try the ad blocker with any filter list:
 
 ```powershell

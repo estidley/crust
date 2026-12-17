@@ -31,11 +31,19 @@ use tokio::runtime::Runtime;
 
 const ICON: &[u8] = include_bytes!("../../assets/brand/crust/256.png");
 
+/// Trying every kind of graphics makes Crust start later and use more memory.
+/// This picks one, such as `vulkan`, `dx12` or `gl`.
+const GRAPHICS: &str = "WGPU_BACKEND";
+
 /// The page to open first, if one was given.
 #[derive(Clone)]
 pub struct First(Option<Url>);
 
 fn main() {
+    if env::var_os(GRAPHICS).is_none() && has_vulkan() {
+        // SAFETY: nothing else runs yet that could read it at the same time.
+        unsafe { env::set_var(GRAPHICS, "vulkan") };
+    }
     rustls_graviola::default_provider()
         .install_default()
         .expect("nothing else picks the encryption");
@@ -58,6 +66,10 @@ fn main() {
         Arc::new(proxy.clone()),
         lists.as_deref(),
     );
+    if let First(Some(url)) = &first {
+        // The window takes longer to open than most pages take to arrive.
+        net.visit_early(url);
+    }
     let parts: Arc<dyn NetProvider> = Arc::new(Parts {
         net: Arc::clone(&net),
         page: None,
@@ -95,6 +107,12 @@ fn main() {
     let config = WindowConfig::with_attributes(Box::new(document), renderer, looks);
     let app = DioxusNativeApplication::new(proxy, queue, config);
     events.run_app(Box::new(app)).expect("the window can open");
+}
+
+/// Graphics drivers bring Vulkan along, so almost every computer has it.
+fn has_vulkan() -> bool {
+    let windows = env::var_os("SystemRoot").map(PathBuf::from);
+    windows.is_some_and(|windows| windows.join(r"System32\vulkan-1.dll").exists())
 }
 
 /// Where Crust saves things: `--user-data-dir` if given, otherwise the usual place.

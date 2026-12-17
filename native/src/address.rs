@@ -1,22 +1,36 @@
 //! Works out what was typed in the address bar.
 
+use crate::settings::SearchSettings;
 use blitz_traits::net::Url;
 
 pub const NEW_TAB: &str = "crust:new-tab";
 pub const HISTORY: &str = "crust:history";
 pub const BOOKMARKS: &str = "crust:bookmarks";
-
-/// This search page works without scripts, so it works in every engine.
-const SEARCH: &str = "https://html.duckduckgo.com/html/";
+pub const SETTINGS: &str = "crust:settings";
+pub const EXTENSIONS: &str = "crust:extensions";
+pub const DOWNLOADS: &str = "crust:downloads";
+pub const TASK_MANAGER: &str = "crust:task-manager";
+pub const ACTION: &str = "crust:action";
 
 /// One of Crust's own pages.
 pub fn own(page: &str) -> Url {
     Url::parse(page).expect("Crust's own addresses are valid")
 }
 
-/// Reads an address, or searches for the text if it isn't one.
+/// Reads an address, or searches for the text using default search settings.
 pub fn read(text: &str) -> Url {
+    read_with_search(text, &SearchSettings::default())
+}
+
+/// Reads an address, or searches using the user's configured search engines and shortcuts.
+pub fn read_with_search(text: &str, search: &SearchSettings) -> Url {
     let text = text.trim();
+    if starts_with(text, "crust://") {
+        let normalized = format!("crust:{}", &text["crust://".len()..]);
+        if let Ok(url) = Url::parse(&normalized) {
+            return url;
+        }
+    }
     let known = ["http://", "https://", "file://", "crust:"];
     if known.iter().any(|start| starts_with(text, start))
         && let Ok(url) = Url::parse(text)
@@ -33,9 +47,8 @@ pub fn read(text: &str) -> Url {
             return url;
         }
     }
-    let mut url = own(SEARCH);
-    url.query_pairs_mut().append_pair("q", text);
-    url
+    let query_url = search.search_url_for(text);
+    Url::parse(&query_url).unwrap_or_else(|_| own(NEW_TAB))
 }
 
 /// Whether a page may send you to `to`. Websites can't open files on this
@@ -66,10 +79,13 @@ mod tests {
         reads("example.com:8080/a?b#c", "https://example.com:8080/a?b#c");
         reads("localhost:3000", "http://localhost:3000/");
         reads("crust:history", "crust:history");
+        reads("crust://settings", "crust:settings");
+        reads("crust://extensions", "crust:extensions");
     }
 
     #[test]
     fn searches_for_everything_else() {
+        let default_prefix = "https://html.duckduckgo.com/html/";
         for text in [
             "toast",
             "what is 1.5 + 2",
@@ -78,7 +94,7 @@ mod tests {
             "é",
             "",
         ] {
-            assert!(read(text).as_str().starts_with(SEARCH), "{text}");
+            assert!(read(text).as_str().starts_with(default_prefix), "{text}");
         }
         assert!(read("a&b=c d").as_str().ends_with("?q=a%26b%3Dc+d"));
     }
@@ -89,6 +105,7 @@ mod tests {
         assert!(may_open(&site, &own("http://example.org/")));
         assert!(!may_open(&site, &own("file:///C:/Windows/win.ini")));
         assert!(!may_open(&site, &own(HISTORY)));
+        assert!(!may_open(&site, &own(SETTINGS)));
         assert!(!may_open(&site, &own("javascript:alert(1)")));
         assert!(may_open(&own(HISTORY), &site));
     }

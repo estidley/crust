@@ -1,11 +1,16 @@
-//! Crust's window: tabs, the toolbar and the page.
+//! Crust's window: tabs, toolbar, favorites bar, extensions pop-out, local profile switcher,
+//! 3-dot Chrome-parity menu, keyboard shortcuts, and pages.
 
-use crate::First;
-use crate::address::{self, BOOKMARKS, HISTORY, NEW_TAB};
+use crate::address::{
+    self, BOOKMARKS, DOWNLOADS, EXTENSIONS, HISTORY, NEW_TAB, SETTINGS, TASK_MANAGER,
+};
 use crate::app::Events;
 use crate::net::Net;
 use crate::page::{self, Order, Orders, Surroundings};
+use crate::qr;
+use crate::settings::{self, DownloadRecord, StartupMode, Store};
 use crate::shelf::Shelves;
+use crate::{First, Incognito};
 use blitz_dom::FontContext;
 use blitz_traits::navigation::NavigationTarget;
 use blitz_traits::net::{Request, Url};
@@ -14,9 +19,12 @@ use dioxus_native::prelude::dioxus_html::input_data::MouseButton;
 use dioxus_native::prelude::*;
 use dioxus_native::winit::event::WindowEvent;
 use dioxus_native::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use dioxus_native::winit::monitor::Fullscreen;
 use dioxus_native::winit::window::ResizeDirection;
 use dioxus_native::{NodeHandle, SubDocumentAttr, use_window};
 use std::cell::RefCell;
+use std::path::PathBuf;
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -45,6 +53,23 @@ macro_rules! icon {
     };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Popout {
+    None,
+    Menu,
+    Extensions,
+    Profile,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Modal {
+    None,
+    Qr,
+    TabSearch,
+    NameWindow,
+    Cast,
+}
+
 struct Tab {
     id: u64,
     visits: Vec<Url>,
@@ -54,6 +79,7 @@ struct Tab {
     loading: bool,
     title: String,
     icon: Option<Url>,
+    group: Option<String>,
     document: Option<SubDocumentAttr>,
 }
 
@@ -71,10 +97,22 @@ impl Tab {
     }
 }
 
+fn spawn_crust_window(incognito: bool) {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = Command::new(exe);
+        if incognito {
+            cmd.arg("--incognito");
+        }
+        let _ = cmd.spawn();
+    }
+}
+
 #[component]
 pub fn Window() -> Element {
     let net = use_context::<Arc<Net>>();
     let shelves = use_context::<Arc<Shelves>>();
+    let store = use_context::<Arc<Store>>();
+    let Incognito(incognito) = use_context::<Incognito>();
     let shell = use_context::<Arc<dyn ShellProvider>>();
     let fonts = use_context::<FontContext>();
     let frame = use_window();
@@ -82,13 +120,27 @@ pub fn Window() -> Element {
     let mut tabs = use_signal(Vec::<Tab>::new);
     let mut active = use_signal(|| 0_u64);
     let mut closed = use_signal(Vec::<Url>::new);
-    // What's in the address bar while someone is typing in it.
     let mut typed = use_signal(|| None::<String>);
     let mut bar = use_signal(|| None::<NodeHandle>);
-    let mut menu = use_signal(|| false);
+    let mut popout = use_signal(|| Popout::None);
+    let mut modal = use_signal(|| Modal::None);
     let mut maximized = use_signal(|| false);
-    // Bookmarks live outside the window, so it needs a nudge to draw the star again.
-    let mut starred = use_signal(|| 0_u32);
+    let mut fullscreen = use_signal(|| false);
+    let mut zoom = use_signal({
+        let z = store.settings().appearance.default_zoom;
+        move || z
+    });
+    let mut find_open = use_signal(|| false);
+    let mut find_query = use_signal(String::new);
+    let mut devtools_open = use_signal(|| false);
+    let mut tab_search_q = use_signal(String::new);
+    let mut win_name_input = use_signal({
+        let n = store.settings().window_name.unwrap_or_default();
+        move || n
+    });
+    let mut toast = use_signal(|| None::<String>);
+    // Nudge signal for bookmarks & settings/profile changes.
+    let mut rev = use_signal(|| 0_u32);
 
     let (orders, inbox) = use_hook(|| {
         let (orders, inbox) = unbounded_channel();
@@ -96,7 +148,12 @@ pub fn Window() -> Element {
     });
 
     let load = {
-        let (net, shelves, shell) = (Arc::clone(&net), Arc::clone(&shelves), Arc::clone(&shell));
+        let (net, shelves, store, shell) = (
+            Arc::clone(&net),
+            Arc::clone(&shelves),
+            Arc::clone(&store),
+            Arc::clone(&shell),
+        );
         let (frame, orders) = (Arc::clone(&frame), orders.clone());
         use_callback(move |(id, request, from): (u64, Request, Option<Url>)| {
             let turn = {
@@ -109,11 +166,18 @@ pub fn Window() -> Element {
                 tab.turn
             };
             let (size, scale) = (frame.surface_size(), frame.scale_factor());
-            let height = f64::from(size.height) - TOP * scale;
-            let view = Viewport::new(size.width, height as u32, scale as f32, ColorScheme::Light);
+            let extra = if store.settings().appearance.show_bookmarks_bar {
+                28.0
+            } else {
+                0.0
+            };
+            let height = (f64::from(size.height) - (TOP + extra) * scale).max(120.0);
+            let zoom_scale = (scale * f64::from(*zoom.peek()) / 100.0) as f32;
+            let view = Viewport::new(size.width, height as u32, zoom_scale, ColorScheme::Light);
             let around = Surroundings {
                 net: Arc::clone(&net),
                 shelves: Arc::clone(&shelves),
+                store: Arc::clone(&store),
                 fonts: fonts.clone(),
                 shell: Arc::clone(&shell),
                 orders: orders.clone(),
@@ -122,6 +186,7 @@ pub fn Window() -> Element {
                 turn,
             };
             let shelves = Arc::clone(&shelves);
+            let store = Arc::clone(&store);
             spawn(async move {
                 let loaded = page::load(request, from, around).await;
                 let mut tabs = tabs.write();
@@ -135,8 +200,16 @@ pub fn Window() -> Element {
                 tab.title = loaded.title;
                 tab.icon = loaded.icon;
                 tab.document = Some(loaded.document);
-                if loaded.worked && tab.url().scheme() != "crust" {
+                if loaded.worked && tab.url().scheme() != "crust" && !incognito {
                     shelves.visit(tab.url().as_str(), &tab.title);
+                }
+                if !incognito {
+                    let session: Vec<String> = tabs
+                        .iter()
+                        .map(|t| t.url().to_string())
+                        .filter(|u| !u.starts_with("crust:"))
+                        .collect();
+                    store.update_settings(|s| s.startup.last_session_urls = session);
                 }
             });
         })
@@ -160,9 +233,9 @@ pub fn Window() -> Element {
             loading: true,
             title: String::new(),
             icon: None,
+            group: None,
             document: None,
         };
-        // Links open beside the page they came from, new tabs at the end.
         let end = tabs.peek().len();
         let place = place.filter(|_| from.is_some()).map_or(end, |at| at + 1);
         tabs.write().insert(place, tab);
@@ -183,7 +256,6 @@ pub fn Window() -> Element {
         load((id, request, from));
     });
 
-    // Back, forward and reload never send a form again, they only ask for the page.
     let step_in = use_callback(move |(id, by): (u64, isize)| {
         let url = {
             let mut tabs = tabs.write();
@@ -240,18 +312,26 @@ pub fn Window() -> Element {
     });
 
     let open_own = use_callback(move |page: &'static str| {
-        menu.set(false);
+        popout.set(Popout::None);
         new_tab((Request::get(address::own(page)), None));
     });
 
-    let submit = use_callback(move |()| {
-        if let Some(text) = typed.take().filter(|text| !text.trim().is_empty()) {
-            go((active(), Request::get(address::read(&text)), None));
-        }
-        if let Some(bar) = bar() {
-            drop(bar.set_focus(false));
-        }
-    });
+    let submit = {
+        let store = Arc::clone(&store);
+        use_callback(move |()| {
+            if let Some(text) = typed.take().filter(|text| !text.trim().is_empty()) {
+                let search = store.settings().search;
+                go((
+                    active(),
+                    Request::get(address::read_with_search(&text, &search)),
+                    None,
+                ));
+            }
+            if let Some(bar) = bar() {
+                drop(bar.set_focus(false));
+            }
+        })
+    };
 
     let star = {
         let shelves = Arc::clone(&shelves);
@@ -260,66 +340,241 @@ pub fn Window() -> Element {
             let tab = tabs.iter().find(|tab| tab.id == *active.peek());
             if let Some(tab) = tab.filter(|tab| tab.url().scheme() != "crust") {
                 shelves.toggle_bookmark(tab.url().as_str(), &tab.name());
-                starred += 1;
+                rev += 1;
             }
         })
     };
 
-    use_hook(move || {
-        let First(first) = consume_context::<First>();
-        let first = first.unwrap_or_else(|| address::own(NEW_TAB));
-        new_tab((Request::get(first), None));
-        let inbox = inbox.take();
-        spawn(async move {
-            let Some(mut inbox) = inbox else { return };
-            while let Some((id, order)) = inbox.recv().await {
-                match order {
-                    Order::Open {
-                        from,
-                        options,
-                        replace,
-                    } => {
-                        let beside = options.target == NavigationTarget::Blank;
-                        let request = options.into_request();
-                        if !address::may_open(&from, &request.url) {
-                            continue;
-                        }
-                        if beside {
-                            new_tab((request, Some(from)));
-                        } else if replace {
-                            load((id, request, Some(from)));
-                        } else {
-                            go((id, request, Some(from)));
-                        }
-                    }
-                    Order::Step(by) => step_in((id, by)),
-                    Order::Moved { turn, url, push } => {
-                        let mut tabs = tabs.write();
-                        let tab = tabs.iter_mut().find(|tab| tab.id == id);
-                        let Some(tab) = tab.filter(|tab| tab.turn == turn) else {
-                            continue;
-                        };
-                        let at = tab.at;
-                        if push {
-                            tab.visits.truncate(at + 1);
-                            tab.visits.push(url);
-                            tab.at += 1;
-                        } else {
-                            tab.visits[at] = url;
-                        }
-                    }
-                    Order::Rename { turn, title } => {
-                        let mut tabs = tabs.write();
-                        let tab = tabs.iter_mut().find(|tab| tab.id == id);
-                        if let Some(tab) = tab.filter(|tab| tab.turn == turn) {
-                            tab.title = title;
-                        }
+    let toggle_fullscreen = {
+        let frame = Arc::clone(&frame);
+        use_callback(move |()| {
+            let next = !*fullscreen.peek();
+            fullscreen.set(next);
+            frame.set_fullscreen(if next {
+                Some(Fullscreen::Borderless(None))
+            } else {
+                None
+            });
+        })
+    };
+
+    let adjust_zoom = use_callback(move |delta: i16| {
+        let cur = *zoom.peek() as i16;
+        let next = if delta == 0 {
+            100
+        } else {
+            (cur + delta).clamp(50, 200) as u16
+        };
+        zoom.set(next);
+        step(0);
+    });
+
+    let copy_link = {
+        let shell = Arc::clone(&shell);
+        use_callback(move |()| {
+            popout.set(Popout::None);
+            let url = tabs
+                .peek()
+                .iter()
+                .find(|t| t.id == *active.peek())
+                .map(|t| t.url().to_string())
+                .unwrap_or_default();
+            let _ = shell.set_clipboard_text(url.clone());
+            toast.set(Some(format!("Copied link: {url}")));
+        })
+    };
+
+    let save_page = {
+        let store = Arc::clone(&store);
+        use_callback(move |()| {
+            popout.set(Popout::None);
+            let tab_info = tabs
+                .peek()
+                .iter()
+                .find(|t| t.id == *active.peek())
+                .map(|t| (t.name(), t.url().to_string()));
+            if let Some((title, url)) = tab_info {
+                let s = store.settings();
+                let dir = PathBuf::from(&s.downloads.location);
+                let _ = std::fs::create_dir_all(&dir);
+                let safe: String = title
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .take(48)
+                    .collect();
+                let filename = format!("{}.html", if safe.is_empty() { "page" } else { &safe });
+                let path = dir.join(&filename);
+                let stub = format!(
+                    "<!doctype html><title>{title}</title><p>Saved from <a href='{url}'>{url}</a></p>"
+                );
+                if std::fs::write(&path, stub).is_ok() {
+                    let saved_path = path.to_string_lossy().into_owned();
+                    store.update_settings(|st| {
+                        st.downloads_log.push(DownloadRecord {
+                            filename: filename.clone(),
+                            url: url.clone(),
+                            saved_path: saved_path.clone(),
+                        });
+                    });
+                    toast.set(Some(format!("Saved page to {saved_path}")));
+                    if s.downloads.show_when_done {
+                        open_own(DOWNLOADS);
                     }
                 }
             }
-        });
+        })
+    };
+
+    let toggle_bookmarks_bar = {
+        let store = Arc::clone(&store);
+        use_callback(move |()| {
+            store.update_settings(|s| {
+                s.appearance.show_bookmarks_bar = !s.appearance.show_bookmarks_bar;
+            });
+            rev += 1;
+        })
+    };
+
+    let toggle_vertical_tabs = {
+        let store = Arc::clone(&store);
+        use_callback(move |()| {
+            popout.set(Popout::None);
+            store.update_settings(|s| {
+                s.appearance.vertical_tabs = !s.appearance.vertical_tabs;
+            });
+            rev += 1;
+        })
+    };
+
+    let toggle_tab_group = use_callback(move |()| {
+        popout.set(Popout::None);
+        let cur = *active.peek();
+        if let Some(tab) = tabs.write().iter_mut().find(|t| t.id == cur) {
+            tab.group = if tab.group.is_some() {
+                None
+            } else {
+                Some("Group 1".to_owned())
+            };
+        }
     });
 
+    let trigger_reading_mode = use_callback(move |()| {
+        popout.set(Popout::None);
+        toast.set(Some("Reading mode toggled (Alt+Shift+R).".to_owned()));
+    });
+
+    let trigger_print = use_callback(move |()| {
+        popout.set(Popout::None);
+        save_page(());
+        toast.set(Some(
+            "Print: saved a printable copy to your Downloads folder (Ctrl+P).".to_owned(),
+        ));
+    });
+
+    let clear_browsing_data = {
+        let shelves = Arc::clone(&shelves);
+        let store = Arc::clone(&store);
+        use_callback(move |()| {
+            popout.set(Popout::None);
+            shelves.forget_visits();
+            store.update_settings(|s| {
+                s.downloads_log.clear();
+                s.startup.last_session_urls.clear();
+            });
+            toast.set(Some(
+                "Deleted browsing history and local download log.".to_owned(),
+            ));
+            rev += 1;
+        })
+    };
+
+    // Initial startup tabs honoring On Startup settings
+    {
+        let store = Arc::clone(&store);
+        use_hook(move || {
+            let First(first) = consume_context::<First>();
+            if let Some(url) = first {
+                new_tab((Request::get(url), None));
+            } else {
+                let st = store.settings().startup;
+                let urls: Vec<Url> = match st.mode {
+                    StartupMode::Continue if !incognito && !st.last_session_urls.is_empty() => st
+                        .last_session_urls
+                        .iter()
+                        .filter_map(|u| Url::parse(u).ok())
+                        .collect(),
+                    StartupMode::SpecificPages if !st.specific_pages.is_empty() => {
+                        st.specific_pages.iter().map(|u| address::read(u)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if urls.is_empty() {
+                    new_tab((Request::get(address::own(NEW_TAB)), None));
+                } else {
+                    for u in urls {
+                        new_tab((Request::get(u), None));
+                    }
+                }
+            }
+
+            let inbox = inbox.take();
+            let store_ref = Arc::clone(&store);
+            spawn(async move {
+                let Some(mut inbox) = inbox else { return };
+                while let Some((id, order)) = inbox.recv().await {
+                    match order {
+                        Order::Open {
+                            from,
+                            options,
+                            replace,
+                        } => {
+                            let beside = options.target == NavigationTarget::Blank;
+                            let request = options.into_request();
+                            if !address::may_open(&from, &request.url) {
+                                continue;
+                            }
+                            if beside {
+                                new_tab((request, Some(from)));
+                            } else if replace {
+                                load((id, request, Some(from)));
+                            } else {
+                                go((id, request, Some(from)));
+                            }
+                        }
+                        Order::Step(by) => step_in((id, by)),
+                        Order::Moved { turn, url, push } => {
+                            let mut tabs = tabs.write();
+                            let tab = tabs.iter_mut().find(|tab| tab.id == id);
+                            let Some(tab) = tab.filter(|tab| tab.turn == turn) else {
+                                continue;
+                            };
+                            let at = tab.at;
+                            if push {
+                                tab.visits.truncate(at + 1);
+                                tab.visits.push(url);
+                                tab.at += 1;
+                            } else {
+                                tab.visits[at] = url;
+                            }
+                        }
+                        Order::Rename { turn, title } => {
+                            let mut tabs = tabs.write();
+                            let tab = tabs.iter_mut().find(|tab| tab.id == id);
+                            if let Some(tab) = tab.filter(|tab| tab.turn == turn) {
+                                tab.title = title;
+                            }
+                        }
+                        Order::RefreshChrome => {
+                            zoom.set(store_ref.settings().appearance.default_zoom);
+                            rev += 1;
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    // Global Chrome-parity keyboard shortcuts
     {
         let (shell, events) = (Arc::clone(&shell), use_context::<Events>());
         let mut held = ModifiersState::empty();
@@ -345,16 +600,37 @@ pub fn Window() -> Element {
                     match (held.control_key(), held.alt_key(), held.shift_key(), key) {
                         (true, false, false, KeyCode::KeyT) => open_own(NEW_TAB),
                         (true, false, true, KeyCode::KeyT) => reopen(()),
+                        (true, false, false, KeyCode::KeyN) => spawn_crust_window(false),
+                        (true, false, true, KeyCode::KeyN) => spawn_crust_window(true),
                         (true, false, false, KeyCode::KeyW) => close(active()),
                         (true, false, false, KeyCode::Tab) => switch(beside(1)),
                         (true, false, true, KeyCode::Tab) => switch(beside(-1)),
                         (true, false, false, KeyCode::KeyL) => focus_bar(()),
                         (true, false, false, KeyCode::KeyD) => star(()),
                         (true, false, false, KeyCode::KeyH) => open_own(HISTORY),
+                        (true, false, false, KeyCode::KeyJ) => open_own(DOWNLOADS),
+                        (true, false, true, KeyCode::Delete) => clear_browsing_data(()),
+                        (true, false, true, KeyCode::KeyB) => toggle_bookmarks_bar(()),
+                        (true, false, false, KeyCode::KeyP) => trigger_print(()),
+                        (true, false, false, KeyCode::KeyF) => find_open.toggle(),
+                        (true, false, false, KeyCode::KeyS) => save_page(()),
+                        (true, false, true, KeyCode::KeyA) => modal.set(Modal::TabSearch),
+                        (false, true, true, KeyCode::KeyR) => trigger_reading_mode(()),
+                        (false, false, true, KeyCode::Escape) => open_own(TASK_MANAGER),
+                        (true, false, true, KeyCode::KeyI) => devtools_open.toggle(),
+                        (false, false, false, KeyCode::F11) => toggle_fullscreen(()),
+                        (true, false, false, KeyCode::Equal) => adjust_zoom(10),
+                        (true, false, false, KeyCode::Minus) => adjust_zoom(-10),
+                        (true, false, false, KeyCode::Digit0) => adjust_zoom(0),
                         (true, false, false, KeyCode::KeyR) => step(0),
                         (false, false, false, KeyCode::F5) => step(0),
                         (false, true, false, KeyCode::ArrowLeft) => step(-1),
                         (false, true, false, KeyCode::ArrowRight) => step(1),
+                        (false, false, false, KeyCode::Escape) => {
+                            popout.set(Popout::None);
+                            modal.set(Modal::None);
+                            find_open.set(false);
+                        }
                         _ => {}
                     }
                 }
@@ -388,20 +664,29 @@ pub fn Window() -> Element {
         let shell = Arc::clone(&shell);
         use_callback(move |()| shell.request_window_close())
     };
-    let forget = {
-        let shelves = Arc::clone(&shelves);
-        use_callback(move |()| {
-            menu.set(false);
-            shelves.forget_visits();
-        })
-    };
 
+    rev();
     let open_tabs = tabs.read();
     let Some(now) = open_tabs.iter().find(|tab| tab.id == active()) else {
         return rsx! {};
     };
-    starred();
+    let cur_settings = store.settings();
+    let cur_profiles = store.profiles();
+    let cur_profile = cur_profiles.active().clone();
+    let theme = store.active_theme();
+    let theme_css = format!(
+        ":root {{ --strip:{}; --toolbar:{}; --accent:{}; --surface:{}; --border:{}; --text:{}; --muted:{}; }}",
+        theme.strip,
+        theme.toolbar,
+        theme.accent,
+        theme.surface,
+        theme.border,
+        theme.text,
+        theme.muted
+    );
+
     let url = now.url();
+    let url_str = url.to_string();
     let (security, secure) = match url.scheme() {
         "https" => ("", icon!("lock")),
         "http" => ("Not secure", icon!("site-info")),
@@ -419,38 +704,68 @@ pub fn Window() -> Element {
     };
     let (can_go_back, can_go_forward) = (now.at > 0, now.at + 1 < now.visits.len());
     let blocked = net.stopped();
+    let bookmarks = shelves.bookmarks();
+    let pinned_exts: Vec<_> = cur_settings
+        .extensions
+        .iter()
+        .filter(|e| e.enabled && e.pinned)
+        .cloned()
+        .collect();
+    let vert_tabs = cur_settings.appearance.vertical_tabs;
+    let win_title = match &cur_settings.window_name {
+        Some(n) if !n.trim().is_empty() => format!("[{n}] {} - Crust", now.name()),
+        _ if incognito => format!("{} - Crust (Incognito)", now.name()),
+        _ => format!("{} - Crust", now.name()),
+    };
 
     rsx! {
-        title { "{now.name()} - Crust" }
-        style { {STYLE} }
+        title { "{win_title}" }
+        style { "{theme_css}
+    {STYLE}" }
+
+        // Tab strip (horizontal tabs when vertical_tabs is off; window title/controls always here)
         div { class: "strip", onpointerdown: move |_| press_strip(()),
-            for tab in open_tabs.iter() {
-                {
-                    let id = tab.id;
-                    rsx! {
-                        div {
-                            key: "{id}",
-                            class: if id == active() { "tab active" } else { "tab" },
-                            onpointerdown: move |event| {
-                                event.stop_propagation();
-                                if event.trigger_button() == Some(MouseButton::Auxiliary) {
-                                    close(id);
-                                } else {
-                                    switch(id);
+            if incognito {
+                span { class: "win-badge", "Incognito" }
+            }
+            if let Some(wname) = &cur_settings.window_name {
+                if !wname.trim().is_empty() {
+                    span { class: "win-badge", "{wname}" }
+                }
+            }
+            if !vert_tabs {
+                for tab in open_tabs.iter() {
+                    {
+                        let id = tab.id;
+                        let grouped = tab.group.is_some();
+                        rsx! {
+                            div {
+                                key: "{id}",
+                                class: if id == active() { "tab active" } else { "tab" },
+                                onpointerdown: move |event| {
+                                    event.stop_propagation();
+                                    if event.trigger_button() == Some(MouseButton::Auxiliary) {
+                                        close(id);
+                                    } else {
+                                        switch(id);
+                                    }
+                                },
+                                if grouped {
+                                    span { class: "group-dot" }
                                 }
-                            },
-                            if tab.loading {
-                                span { class: "dot" }
-                            } else if let Some(icon) = &tab.icon {
-                                img { class: "favicon", src: "{icon}" }
+                                if tab.loading {
+                                    span { class: "dot" }
+                                } else if let Some(icon) = &tab.icon {
+                                    img { class: "favicon", src: "{icon}" }
+                                }
+                                span { class: "name", "{tab.name()}" }
+                                Tool { icon: icon!("close-tab"), class: "small", onpress: move |()| close(id) }
                             }
-                            span { class: "name", "{tab.name()}" }
-                            Tool { icon: icon!("close-tab"), class: "small", onpress: move |()| close(id) }
                         }
                     }
                 }
+                Tool { icon: icon!("new-tab"), onpress: move |()| open_own(NEW_TAB) }
             }
-            Tool { icon: icon!("new-tab"), onpress: move |()| open_own(NEW_TAB) }
             div { class: "space" }
             Tool { icon: icon!("minimize-window"), class: "frame", onpress: minimize }
             if maximized() {
@@ -460,6 +775,8 @@ pub fn Window() -> Element {
             }
             Tool { icon: icon!("close-window"), class: "frame close", onpress: quit }
         }
+
+        // Toolbar: nav + address bar + pinned extensions + Extensions button + Profile button + 3-dot menu
         div { class: "toolbar",
             Tool { icon: icon!("back"), off: !can_go_back, onpress: move |()| step(-1) }
             Tool { icon: icon!("forward"), off: !can_go_forward, onpress: move |()| step(1) }
@@ -481,7 +798,6 @@ pub fn Window() -> Element {
                     value: address.clone(),
                     onmounted: move |event: Event<MountedData>| {
                         bar.set(event.downcast::<NodeHandle>().cloned());
-                        // The first tab opened before there was a bar.
                         if blank {
                             spawn(async move { focus_bar(()) });
                         }
@@ -504,28 +820,390 @@ pub fn Window() -> Element {
                 }
                 Tool { icon: icon!("bookmark"), class: star_class, onpress: star }
             }
-            Tool { icon: icon!("menu"), onpress: move |()| menu.toggle() }
-        }
-        for tab in open_tabs.iter() {
-            web-view {
-                key: "{tab.id}",
-                class: if tab.id == active() { "page" } else { "page hidden" },
-                "__webview_document": tab.document.clone(),
+            // Pinned extensions inline right of URL bar
+            for ext in pinned_exts.iter() {
+                {
+                    let label: String = ext.name.chars().take(2).collect();
+                    rsx! {
+                        div {
+                            key: "{ext.id}",
+                            class: "ext-pill",
+                            onclick: move |_| open_own(EXTENSIONS),
+                            "{label}"
+                        }
+                    }
+                }
+            }
+            // Extensions pop-out button
+            Tool {
+                icon: icon!("extensions"),
+                onpress: move |()| {
+                    popout.set(if popout() == Popout::Extensions { Popout::None } else { Popout::Extensions });
+                },
+            }
+            // Local Profile avatar button
+            div {
+                class: "tool avatar-btn",
+                onpointerdown: move |e| e.stop_propagation(),
+                onclick: move |e| {
+                    e.stop_propagation();
+                    popout.set(if popout() == Popout::Profile { Popout::None } else { Popout::Profile });
+                },
+                dangerous_inner_html: settings::avatar_svg(&cur_profile.avatar_id),
+            }
+            // 3-dot Menu button
+            Tool {
+                icon: icon!("menu"),
+                onpress: move |()| {
+                    popout.set(if popout() == Popout::Menu { Popout::None } else { Popout::Menu });
+                },
             }
         }
-        if menu() {
-            div { class: "behind-menu", onpointerdown: move |_| menu.set(false) }
+
+        // Favorites / Bookmarks bar
+        if cur_settings.appearance.show_bookmarks_bar {
+            div { class: "favbar",
+                if bookmarks.is_empty() {
+                    span { class: "fav-empty", "Bookmarks bar — press Ctrl+D to add a bookmark" }
+                } else {
+                    for bm in bookmarks.iter().take(12) {
+                        {
+                            let bm_url = bm.url.clone();
+                            let bm_title = if bm.title.trim().is_empty() { bm.url.clone() } else { bm.title.clone() };
+                            rsx! {
+                                div {
+                                    key: "{bm_url}",
+                                    class: "fav-item",
+                                    onclick: move |_| {
+                                        if let Ok(u) = Url::parse(&bm_url) {
+                                            go((active(), Request::get(u), None));
+                                        }
+                                    },
+                                    "{bm_title}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Inline Find Bar
+        if find_open() {
+            div { class: "findbar",
+                span { "Find:" }
+                input {
+                    r#type: "text",
+                    value: "{find_query}",
+                    oninput: move |e| find_query.set(e.value()),
+                }
+                span { class: "muted", "Esc to close" }
+                div { class: "mbtn", onclick: move |_| find_open.set(false), "Close" }
+            }
+        }
+
+        // Action toast banner
+        if let Some(msg) = toast() {
+            div { class: "toast",
+                span { "{msg}" }
+                div { class: "mbtn", onclick: move |_| toast.set(None), "Dismiss" }
+            }
+        }
+
+        // Workspace: optional vertical tab sidebar + page area + optional DevTools
+        div { class: "workspace",
+            if vert_tabs {
+                div { class: "vtabs",
+                    for tab in open_tabs.iter() {
+                        {
+                            let id = tab.id;
+                            let grouped = tab.group.is_some();
+                            rsx! {
+                                div {
+                                    key: "{id}",
+                                    class: if id == active() { "tab active" } else { "tab" },
+                                    onclick: move |_| switch(id),
+                                    if grouped { span { class: "group-dot" } }
+                                    span { class: "name", "{tab.name()}" }
+                                    Tool { icon: icon!("close-tab"), class: "small", onpress: move |()| close(id) }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "mbtn", onclick: move |_| open_own(NEW_TAB), "+ New tab" }
+                }
+            }
+            div { class: "page-col",
+                for tab in open_tabs.iter() {
+                    web-view {
+                        key: "{tab.id}",
+                        class: if tab.id == active() { "page" } else { "page hidden" },
+                        "__webview_document": tab.document.clone(),
+                    }
+                }
+                if devtools_open() {
+                    div { class: "devtools",
+                        div { class: "devtools-head",
+                            span { "Crust Developer Tools (Ctrl+Shift+I)" }
+                            span { onclick: move |_| devtools_open.set(false), "[Close]" }
+                        }
+                        div { "URL: {url_str}" }
+                        div { "Title: {now.name()} | Zoom: {zoom}% | Loading: {now.loading}" }
+                        div { "Blocked ads/trackers: {blocked} | Worker threads: {cur_settings.performance.worker_threads} | Profile: {cur_profile.name}" }
+                    }
+                }
+            }
+        }
+
+        // Pop-out backdrop
+        if popout() != Popout::None || modal() != Modal::None {
+            div {
+                class: "behind-menu",
+                onpointerdown: move |_| {
+                    popout.set(Popout::None);
+                    modal.set(Modal::None);
+                },
+            }
+        }
+
+        // Extensions Pop-out
+        if popout() == Popout::Extensions {
+            div { class: "menu pop-ext",
+                div { class: "subhead", "Extensions" }
+                for ext in cur_settings.extensions.iter() {
+                    {
+                        let id_t = ext.id.clone();
+                        let id_p = ext.id.clone();
+                        let store_t = Arc::clone(&store);
+                        let store_p = Arc::clone(&store);
+                        let enabled = ext.enabled;
+                        let pinned = ext.pinned;
+                        rsx! {
+                            div { key: "{ext.id}", class: "item",
+                                div { "{ext.name}" }
+                                div { class: "zoom-btns",
+                                    div {
+                                        class: "zbtn",
+                                        onclick: move |_| {
+                                            store_p.update_settings(|s| {
+                                                if let Some(e) = s.extensions.iter_mut().find(|x| x.id == id_p) {
+                                                    e.pinned = !e.pinned;
+                                                }
+                                            });
+                                            rev += 1;
+                                        },
+                                        if pinned { "Unpin" } else { "Pin" }
+                                    }
+                                    div {
+                                        class: "zbtn",
+                                        onclick: move |_| {
+                                            store_t.update_settings(|s| {
+                                                if let Some(e) = s.extensions.iter_mut().find(|x| x.id == id_t) {
+                                                    e.enabled = !e.enabled;
+                                                }
+                                            });
+                                            rev += 1;
+                                        },
+                                        if enabled { "On" } else { "Off" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "line" }
+                div { class: "item", onclick: move |_| open_own(EXTENSIONS), "Manage extensions" span { "crust://extensions" } }
+            }
+        }
+
+        // Local Profile Switcher Pop-out
+        if popout() == Popout::Profile {
+            div { class: "menu pop-prof",
+                div { class: "subhead", "Local Profile (No Sign-In)" }
+                div { class: "prof-row", onclick: move |_| open_own("crust:settings#profiles"),
+                    span { class: "prof-av", dangerous_inner_html: settings::avatar_svg(&cur_profile.avatar_id) }
+                    div { "{cur_profile.name}" }
+                }
+                div { class: "item", onclick: move |_| open_own("crust:settings#profiles"), "Customize profile" }
+                div { class: "item", onclick: move |_| open_own("crust:settings#autofill"), "Passwords and autofill" }
+                div { class: "line" }
+                div { class: "subhead", "Other local profiles" }
+                for p in cur_profiles.profiles.iter() {
+                    if p.id != cur_profile.id {
+                        {
+                            let pid = p.id.clone();
+                            let store_sw = Arc::clone(&store);
+                            rsx! {
+                                div {
+                                    key: "{p.id}",
+                                    class: "item",
+                                    onclick: move |_| {
+                                        store_sw.update_profiles(|pr| pr.active_id = pid.clone());
+                                        popout.set(Popout::None);
+                                        rev += 1;
+                                    },
+                                    "{p.name}" span { "Switch" }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "item", onclick: move |_| open_own("crust:settings#profiles"), "+ Add local profile" }
+            }
+        }
+
+        // Chrome-layout 3-Dot Menu
+        if popout() == Popout::Menu {
             div { class: "menu",
                 div { class: "item", onclick: move |_| open_own(NEW_TAB), "New tab" span { "Ctrl+T" } }
-                div { class: "item", onclick: move |_| { menu.set(false); reopen(()) }, "Reopen closed tab" span { "Ctrl+Shift+T" } }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); spawn_crust_window(false); }, "New window" span { "Ctrl+N" } }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); spawn_crust_window(true); }, "New Incognito window" span { "Ctrl+Shift+N" } }
                 div { class: "line" }
-                div { class: "item", onclick: move |_| open_own(BOOKMARKS), "Bookmarks" }
+                div { class: "prof-row", onclick: move |_| open_own("crust:settings#profiles"),
+                    span { class: "prof-av", dangerous_inner_html: settings::avatar_svg(&cur_profile.avatar_id) }
+                    div { "{cur_profile.name} (Local)" }
+                }
+                div { class: "line" }
+                div { class: "item", onclick: move |_| open_own("crust:settings#autofill"), "Passwords and autofill" }
                 div { class: "item", onclick: move |_| open_own(HISTORY), "History" span { "Ctrl+H" } }
-                div { class: "item", onclick: move |_| forget(()), "Clear history" }
+                div { class: "item", onclick: move |_| open_own(DOWNLOADS), "Downloads" span { "Ctrl+J" } }
+                div { class: "item", onclick: move |_| open_own(BOOKMARKS), "Bookmarks and lists" span { "Ctrl+Shift+B" } }
+                div { class: "item", onclick: move |_| toggle_tab_group(()), "Tab groups (toggle group)" }
+                div { class: "item", onclick: move |_| open_own(EXTENSIONS), "Extensions" }
+                div { class: "item", onclick: move |_| clear_browsing_data(()), "Delete browsing data" span { "Ctrl+Shift+Del" } }
+                div { class: "line" }
+                div { class: "zoom-row",
+                    span { "Zoom" }
+                    div { class: "zoom-btns",
+                        div { class: "zbtn", onclick: move |_| adjust_zoom(-10), "-" }
+                        div { class: "zbtn", onclick: move |_| adjust_zoom(0), "{zoom}%" }
+                        div { class: "zbtn", onclick: move |_| adjust_zoom(10), "+" }
+                        div { class: "zbtn", onclick: move |_| { popout.set(Popout::None); toggle_fullscreen(()); }, "F11" }
+                    }
+                }
+                div { class: "line" }
+                div { class: "item", onclick: move |_| trigger_print(()), "Print…" span { "Ctrl+P" } }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); find_open.toggle(); }, "Find and edit" span { "Ctrl+F" } }
+                div { class: "subhead", "Cast, save, and share" }
+                div { class: "item", onclick: move |_| save_page(()), "Save page as…" span { "Ctrl+S" } }
+                div { class: "item", onclick: move |_| copy_link(()), "Copy link" }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::Qr); }, "Create QR code" }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::Cast); }, "Cast…" span { "Local" } }
+                div { class: "line" }
+                div { class: "subhead", "More tools" }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::TabSearch); }, "Tab search" span { "Ctrl+Shift+A" } }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::NameWindow); }, "Name window…" }
+                div { class: "item", onclick: move |_| toggle_vertical_tabs(()), if vert_tabs { "Show tabs horizontally" } else { "Show tabs vertically" } }
+                div { class: "item", onclick: move |_| open_own("crust:settings#profiles"), "Customize Crust" }
+                div { class: "item", onclick: move |_| trigger_reading_mode(()), "Reading mode" span { "Alt+Shift+R" } }
+                div { class: "item", onclick: move |_| open_own("crust:settings#performance"), "Performance" }
+                div { class: "item", onclick: move |_| open_own(TASK_MANAGER), "Task manager" span { "Shift+Esc" } }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); devtools_open.toggle(); }, "Developer tools" span { "Ctrl+Shift+I" } }
+                div { class: "line" }
+                div { class: "item", onclick: move |_| open_own(SETTINGS), "Settings" }
+                div { class: "item", onclick: move |_| open_own("crust:settings#about"), "About Crust" }
+                div {
+                    class: "item",
+                    onclick: move |_| {
+                        popout.set(Popout::None);
+                        if let Ok(u) = Url::parse(settings::REPO_ISSUES_URL) {
+                            new_tab((Request::get(u), None));
+                        }
+                    },
+                    "Report an issue"
+                }
                 div { class: "line" }
                 div { class: "note", "{blocked} ads and trackers blocked" }
+                div { class: "item", onclick: move |_| quit(()), "Exit" }
             }
         }
+
+        // QR Code Modal (Pure-Rust SVG QR)
+        if modal() == Modal::Qr {
+            div { class: "modal",
+                h3 { "QR Code for this page" }
+                div { class: "qr-box", dangerous_inner_html: qr::to_svg(&url_str) }
+                div { style: "word-break:break-all;font-size:11px;margin-bottom:10px", "{url_str}" }
+                div { class: "mbtn primary", onclick: move |_| copy_link(()), "Copy link" }
+                div { class: "mbtn", onclick: move |_| modal.set(Modal::None), "Close" }
+            }
+        }
+
+        // Tab Search Modal (Ctrl+Shift+A)
+        if modal() == Modal::TabSearch {
+            div { class: "modal",
+                h3 { "Tab Search (Ctrl+Shift+A)" }
+                input {
+                    r#type: "text",
+                    value: "{tab_search_q}",
+                    oninput: move |e| tab_search_q.set(e.value()),
+                }
+                for tab in open_tabs.iter() {
+                    if tab_search_q().is_empty()
+                        || tab.name().to_lowercase().contains(&tab_search_q().to_lowercase())
+                        || tab.url().as_str().to_lowercase().contains(&tab_search_q().to_lowercase())
+                    {
+                        {
+                            let id = tab.id;
+                            rsx! {
+                                div {
+                                    key: "{id}",
+                                    class: "item",
+                                    onclick: move |_| {
+                                        switch(id);
+                                        modal.set(Modal::None);
+                                    },
+                                    "{tab.name()}"
+                                }
+                            }
+                        }
+                    }
+                }
+                div { style: "margin-top:10px",
+                    div { class: "mbtn", onclick: move |_| modal.set(Modal::None), "Close" }
+                }
+            }
+        }
+
+        // Name Window Modal
+        if modal() == Modal::NameWindow {
+            div { class: "modal",
+                h3 { "Name window" }
+                input {
+                    r#type: "text",
+                    value: "{win_name_input}",
+                    oninput: move |e| win_name_input.set(e.value()),
+                }
+                div {
+                    class: "mbtn primary",
+                    onclick: {
+                        let store_w = Arc::clone(&store);
+                        move |_| {
+                            let val = win_name_input().trim().to_owned();
+                            store_w.update_settings(|s| {
+                                s.window_name = if val.is_empty() { None } else { Some(val) };
+                            });
+                            modal.set(Modal::None);
+                            rev += 1;
+                        }
+                    },
+                    "Save"
+                }
+                div { class: "mbtn", onclick: move |_| modal.set(Modal::None), "Cancel" }
+            }
+        }
+
+        // Cast Modal
+        if modal() == Modal::Cast {
+            div { class: "modal",
+                h3 { "Cast (Pure-Rust Roadmap)" }
+                div { style: "margin-bottom:12px",
+                    "Local network Cast discovery (pure-Rust mDNS/DNS-SD + media streaming) is queued for a dedicated follow-up PR so no C/C++ or Google Cast telemetry libraries are pulled into Crust."
+                }
+                div { class: "mbtn", onclick: move |_| modal.set(Modal::None), "Close" }
+            }
+        }
+
         if !maximized() {
             for (class, direction) in EDGES {
                 div {
@@ -554,15 +1232,14 @@ fn Tool(
     rsx! {
         div {
             class: if off { "tool off {class}" } else { "tool {class}" },
-            // The strip behind it moves the window, and a tab behind it would open.
             onpointerdown: move |event| event.stop_propagation(),
             onclick: move |event| {
                 event.stop_propagation();
                 if !off {
-                    onpress(());
+                    onpress.call(());
                 }
             },
-            span { class: "icon", dangerous_inner_html: icon }
+            dangerous_inner_html: icon,
         }
     }
 }

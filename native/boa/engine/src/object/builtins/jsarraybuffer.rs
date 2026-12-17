@@ -185,6 +185,14 @@ impl JsArrayBuffer {
         self.inner.borrow().data().len()
     }
 
+    /// Sets the [`[[ArrayBufferDetachKey]]`][spec], so that scripts can't detach or transfer
+    /// this buffer.
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-properties-of-the-arraybuffer-prototype-object
+    pub fn lock(&self, key: JsValue) {
+        self.inner.borrow_mut().data_mut().lock(key);
+    }
+
     /// Take the inner `ArrayBuffer`'s `array_buffer_data` field and replace it with `None`
     ///
     /// # Note

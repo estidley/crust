@@ -46,6 +46,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 [patch."https://github.com/DioxusLabs/boa"]
 boa_engine = { path = "boa/engine" }
 boa_gc = { path = "boa/gc" }
+boa_parser = { path = "boa/parser" }
 boa_string = { path = "boa/string" }
 
 [profile.release]

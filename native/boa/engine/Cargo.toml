@@ -36,7 +36,7 @@ boa_interner = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e34
 boa_gc = { path = "../gc", features = ["thin-vec", "boa_string", "arrayvec"] }
 boa_macros = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
 boa_ast = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
-boa_parser = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+boa_parser = { path = "../parser" }
 boa_string = { path = "../string" }
 cow-utils = "0.1.3"
 futures-lite = "2.6.1"

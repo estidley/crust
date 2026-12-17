@@ -73,30 +73,9 @@
         };
         return visit(root);
     };
-    /** Adds `onmessage` and the like. */
-    const handlers = (target, ...kinds) => {
-        for (const kind of kinds) {
-            const set = new WeakMap();
-            Object.defineProperty(target, `on${kind}`, {
-                configurable: true,
-                get() { return set.get(this ?? globalThis)?.handler ?? null; },
-                set(handler) {
-                    const self = this ?? globalThis;
-                    if (!set.has(self)) {
-                        const entry = { handler: null };
-                        set.set(self, entry);
-                        self.addEventListener(kind, (event) => entry.handler?.call(self, event));
-                    }
-                    set.get(self).handler = typeof handler === "function" ? handler : null;
-                },
-            });
-        }
-    };
     const hand = (target, message) => {
         if (message.error === undefined) return target.dispatchEvent(new MessageEvent("message", { data: unpack(message.post) }));
-        const event = new Event("error", { cancelable: true });
-        Object.defineProperty(event, "message", { value: message.error });
-        target.dispatchEvent(event);
+        target.dispatchEvent(new ErrorEvent("error", { message: message.error, cancelable: true }));
     };
     if (missing("Worker")) {
         add("Worker", class Worker extends EventTarget {
@@ -121,7 +100,7 @@
                 tell("end", { id: this.#id });
             }
         });
-        handlers(Worker.prototype, "message", "messageerror", "error");
+        Object.assign(Worker.prototype, { onmessage: null, onmessageerror: null, onerror: null });
     }
     if (worker) {
         const hide = ["window", "document", "localStorage", "sessionStorage", "parent", "top", "frames", "opener", "alert", "confirm", "prompt", "history", "open", "requestIdleCallback", "getComputedStyle", "matchMedia", "customElements", "scrollTo", "Image", "innerWidth", "innerHeight"];
@@ -132,6 +111,8 @@
         });
         Object.defineProperty(WorkerGlobalScope, Symbol.hasInstance, { value: (value) => value === globalThis });
         add("name", worker.name);
+        // A module may need a while to load. Messages wait for it.
+        let waiting = worker.module ? [] : null;
         add("postMessage", (value, options) => tell("post", { id: 0, data: pack(value, options) }));
         add("close", () => tell("end", { id: 0 }));
         add("importScripts", (...addresses) => {
@@ -142,9 +123,14 @@
                 (0, eval)(text);
             }
         });
-        handlers(globalThis, "message", "messageerror");
+        Object.assign(globalThis, { onmessage: null, onmessageerror: null });
         answers.set(0, (message) => {
-            hand(globalThis, message);
+            if (message.ready) {
+                const held = waiting ?? [];
+                waiting = null;
+                for (const one of held) hand(globalThis, one);
+            } else if (waiting) waiting.push(message);
+            else hand(globalThis, message);
             return true;
         });
     }

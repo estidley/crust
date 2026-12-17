@@ -64,12 +64,16 @@ the same Cranelift. `src/wasm.rs` and `src/web/wasm.js` connect it to pages. In 
 test page with 31 checks, only the names of exported functions differ from
 Chromium.
 
+**Workers.** Each one is a thread with a script engine of its own, in
+`src/worker.rs`. `src/web/worker.js` copies the messages between a worker and its
+page. Shared memory, message channels and shared workers are missing.
+
 `src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
 each time.
 
 **What it can't do yet.**
 
-- Shadow DOM, canvas, WebGL, workers, video, sound and IndexedDB.
+- Shadow DOM, canvas, WebGL, video, sound and IndexedDB.
 - Downloads, file uploads, extensions, printing, and questions that pages ask in
   a pop-up window.
 - Remember cookies and `localStorage` after it closes.
@@ -83,7 +87,7 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 
 | | Chromium version | All-Rust version |
 |---|---|---|
-| Page features that work, of 27 | **27** | 21 |
+| Page features that work, of 27 | **27** | 22 |
 | Script speed test | 57 ms | **56 ms** |
 | Window opens | about 390 ms | **about 110 ms** |
 | Memory, example.com | 121 MB | **111 MB** |

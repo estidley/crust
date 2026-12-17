@@ -117,12 +117,20 @@
         if (entry) types.set(type, types.get(type).filter((other) => other !== entry));
         return entry;
     };
+    // A worker's page hears about errors in the order in which things happened.
+    const complain = (error) => {
+        if (!worker) return later(() => { throw error; });
+        const message = `Uncaught ${error}`;
+        const event = new ErrorEvent("error", { message, error, cancelable: true });
+        if (dispatch(globalThis, event)) tell("failed", { message });
+    };
     const run = (callback, target, event) => {
         try {
             if (typeof callback === "function") callback.call(target, event);
             else callback.handleEvent(event);
         } catch (error) {
-            later(() => { throw error; });
+            if (event.type === "error") later(() => { throw error; });
+            else complain(error);
         }
     };
     const call = (target, event, phase) => {
@@ -136,7 +144,13 @@
             run(entry.callback, target, event);
         }
         const handler = phase === Event.CAPTURING_PHASE ? null : target[`on${event.type}`];
-        if (typeof handler === "function" && !own.stoppedNow) run(handler, target, event);
+        if (typeof handler !== "function" || own.stoppedNow) return;
+        // The window's own handler for errors is the only one that gets their parts.
+        const parts = target === globalThis && event instanceof ErrorEvent;
+        run(parts ? () => {
+            const { message, filename, lineno, colno, error } = event;
+            if (handler.call(target, message, filename, lineno, colno, error) === true) event.preventDefault();
+        } : handler, target, event);
     };
     const dispatch = (target, event) => {
         const own = state.get(event);

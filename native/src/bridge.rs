@@ -64,6 +64,8 @@ pub enum Wish {
     },
     /// A message for a worker, or from one.
     Post { id: u64, data: String },
+    /// A script in a worker threw an error.
+    Failed { message: String },
     /// A worker is done.
     End { id: u64 },
 }

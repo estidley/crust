@@ -89,12 +89,19 @@ fn run(
 ) -> Result<(), String> {
     let Job {
         id,
-        url,
+        mut url,
         name,
         module,
         code,
     } = job;
+    let mut ready = HashMap::new();
     let code = match code {
+        Some(code) if module => {
+            // Its own name, so that the page's address doesn't stand for two things.
+            url.set_fragment(Some("worker"));
+            ready.insert(url.clone(), code);
+            String::new()
+        }
         Some(code) => code,
         None if module => String::new(),
         None => Handle::current()
@@ -114,25 +121,26 @@ fn run(
     let scripts = Scripts {
         net: Arc::clone(net),
         page: url.clone(),
-        ready: RefCell::default(),
+        ready: RefCell::new(ready),
         current: RefCell::default(),
         names: HashMap::new(),
     };
     let mut script = ScriptDocument::from_markup("", config).with_fetcher(scripts);
     prepare(
         &mut script,
-        &json!({ "saved": {}, "web": true, "worker": { "name": name } }),
+        &json!({ "saved": {}, "web": true, "worker": { "name": name, "module": module } }),
         MOST_LOOPS,
     );
     let complain = |script: &mut ScriptDocument| {
         for error in script.take_js_errors() {
-            page.say(json!({ "id": id, "error": error }));
+            page.say(json!({ "id": id, "error": plain(&error) }));
         }
     };
-    if module && code.is_empty() {
+    if module {
         let address = json!(url.as_str());
         script.eval(&format!(
-            "import({address}).catch((error) => setTimeout(() => {{ throw error }}))"
+            "import({address}).then(() => __crust_deliver({{ id: 0, ready: true }}),\
+             (error) => setTimeout(() => {{ throw error }}))"
         ));
     } else {
         script.eval(&code);
@@ -147,6 +155,7 @@ fn run(
             };
             match mailbox.handle(net, &url, wish) {
                 Some(Wish::Post { data, .. }) => page.say(json!({ "id": id, "post": data })),
+                Some(Wish::Failed { message }) => page.say(json!({ "id": id, "error": message })),
                 Some(Wish::End { .. }) => return Ok(()),
                 // The rest is for pages only.
                 _ => {}
@@ -162,4 +171,14 @@ fn run(
             thread::park();
         }
     }
+}
+
+/// What went wrong, without where the engine noticed it.
+fn plain(error: &str) -> String {
+    let error = error.split_once("JS error in ").map_or(error, |(_, rest)| {
+        rest.split_once(": ").map_or(rest, |(_, error)| error)
+    });
+    let error = error.split(" (unknown at").next().unwrap_or_default();
+    let error = error.lines().next().unwrap_or_default().trim();
+    format!("Uncaught {error}")
 }

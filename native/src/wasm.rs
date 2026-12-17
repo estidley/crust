@@ -138,7 +138,7 @@ impl Machine {
                 let (buffer, _) = shown.take().expect("just seen");
                 drop(memories);
                 // This vector doesn't own the memory, so dropping it does nothing.
-                drop(buffer.detach(&JsValue::undefined())?);
+                drop(buffer.detach(&lock())?);
             }
         }
         Ok(())
@@ -738,6 +738,11 @@ impl Machine {
     }
 }
 
+/// The key that detaches the buffers of memories.
+fn lock() -> JsValue {
+    js_string!("WebAssembly.Memory").into()
+}
+
 fn buffer(
     machine: &Rc<Machine>,
     arguments: &[JsValue],
@@ -755,6 +760,8 @@ fn buffer(
     // vector with a capacity of 0 never frees or resizes it.
     let block = unsafe { AlignedVec::from_raw_parts(data, 64, size, 0) };
     let buffer = JsArrayBuffer::from_byte_block(block, context)?;
+    // A script that moves the buffer would keep it after the memory has gone.
+    buffer.lock(lock());
     machine.memories.borrow_mut()[number].buffer = Some((buffer.clone(), size));
     Ok(buffer.into())
 }

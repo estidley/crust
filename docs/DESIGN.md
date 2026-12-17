@@ -66,12 +66,21 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 |---|---|---|
 | Page features that work, of 27 | **27** | 20 |
 | Script speed test | **60 ms** | 1,700 ms |
-| Window opens | about 400 ms | **about 290 ms** |
-| Memory, example.com | 122 MB | **108 MB** |
+| Window opens | about 400 ms | **about 110 ms** |
+| Memory, example.com | 122 MB | **109 MB** |
 | Memory, Hacker News | 126 MB | **111 MB** |
 | Memory, the Rust book | 138 MB | **127 MB** |
 | Memory, a GitHub page | **223 MB** | 263 MB |
 | Size on disk | 423 MB | **61 MB** |
+
+The window opens before the graphics are ready, in plain Crust colors, and fills
+in about half a second later. `src/app.rs` does this. The 110 ms is the middle of
+seven starts. Two were much slower, at 0.4 and 1.4 seconds. The 400 ms for
+Chromium came from an earlier, coarser test.
+
+Scripts aren't what makes the GitHub page heavy: without them it needs just as
+much. Styles and pictures take about 45 MB each, and most of the rest is in the
+engine's layout and drawing.
 
 Chromium turns scripts into machine code and Boa doesn't, which explains most of
 the speed difference. Only a faster script engine can close it.

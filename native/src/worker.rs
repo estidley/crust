@@ -1,0 +1,165 @@
+//! Runs the scripts that pages start in the background, each on a thread of its own.
+
+use crate::bridge::{Mailbox, Postman, Wish};
+use crate::net::{Net, Parts, Scripts};
+use crate::page::{deliver, prepare};
+use blitz_dom::{Document, DocumentConfig};
+use blitz_traits::net::Url;
+use blitz_vibey_script::ScriptDocument;
+use serde_json::json;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Wake, Waker};
+use std::thread::{self, Thread};
+use tokio::runtime::Handle;
+
+/// Scripts may call each other deeply.
+const STACK: usize = 32 << 20;
+/// Workers are there for long work, so they get far more than a page.
+const MOST_LOOPS: u64 = 1 << 40;
+
+/// What a page asks for.
+pub struct Job {
+    pub id: u64,
+    pub url: Url,
+    pub name: String,
+    pub module: bool,
+    /// The script itself, if the page made it.
+    pub code: Option<String>,
+}
+
+/// The page's side of a worker. Letting go of it ends the worker.
+pub struct Worker {
+    postman: Postman,
+    ended: Arc<AtomicBool>,
+}
+
+struct Wakes(Thread);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+impl Worker {
+    /// `page` gets what the worker says.
+    pub fn start(job: Job, net: Arc<Net>, page: Postman) -> Self {
+        let mailbox = Mailbox::new();
+        let postman = mailbox.postman.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        let over = Arc::clone(&ended);
+        let runtime = Handle::current();
+        let (id, complain) = (job.id, page.clone());
+        let started = thread::Builder::new()
+            .name("worker".into())
+            .stack_size(STACK)
+            .spawn(move || {
+                let _inside = runtime.enter();
+                if let Err(error) = run(job, &net, mailbox, &page, &over) {
+                    page.say(json!({ "id": id, "error": error }));
+                }
+            });
+        if started.is_err() {
+            complain.say(json!({ "id": id, "error": "Windows can't start another thread" }));
+        }
+        Self { postman, ended }
+    }
+
+    pub fn post(&self, data: &str) {
+        self.postman.say(json!({ "id": 0, "post": data }));
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.ended.store(true, Ordering::Relaxed);
+        self.postman.wake();
+    }
+}
+
+fn run(
+    job: Job,
+    net: &Arc<Net>,
+    mut mailbox: Mailbox,
+    page: &Postman,
+    ended: &AtomicBool,
+) -> Result<(), String> {
+    let Job {
+        id,
+        url,
+        name,
+        module,
+        code,
+    } = job;
+    let code = match code {
+        Some(code) => code,
+        None if module => String::new(),
+        None => Handle::current()
+            .block_on(net.script(url.clone(), &url))
+            .map_err(|error| error.to_string())?,
+    };
+    let parts = Parts {
+        net: Arc::clone(net),
+        page: Some(url.clone()),
+        postman: Some(mailbox.postman.clone()),
+    };
+    let config = DocumentConfig {
+        base_url: Some(url.to_string()),
+        net_provider: Some(Arc::new(parts)),
+        ..Default::default()
+    };
+    let scripts = Scripts {
+        net: Arc::clone(net),
+        page: url.clone(),
+        ready: RefCell::default(),
+        current: RefCell::default(),
+        names: HashMap::new(),
+    };
+    let mut script = ScriptDocument::from_markup("", config).with_fetcher(scripts);
+    prepare(
+        &mut script,
+        &json!({ "saved": {}, "web": true, "worker": { "name": name } }),
+        MOST_LOOPS,
+    );
+    let complain = |script: &mut ScriptDocument| {
+        for error in script.take_js_errors() {
+            page.say(json!({ "id": id, "error": error }));
+        }
+    };
+    if module && code.is_empty() {
+        let address = json!(url.as_str());
+        script.eval(&format!(
+            "import({address}).catch((error) => setTimeout(() => {{ throw error }}))"
+        ));
+    } else {
+        script.eval(&code);
+    }
+
+    let waker = Waker::from(Arc::new(Wakes(thread::current())));
+    mailbox.wake_with(&waker);
+    loop {
+        for message in script.take_messages() {
+            let Ok(wish) = serde_json::from_str(&message) else {
+                continue;
+            };
+            match mailbox.handle(net, &url, wish) {
+                Some(Wish::Post { data, .. }) => page.say(json!({ "id": id, "post": data })),
+                Some(Wish::End { .. }) => return Ok(()),
+                // The rest is for pages only.
+                _ => {}
+            }
+        }
+        complain(&mut script);
+        if ended.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let ran =
+            deliver(&mut mailbox, &mut script) | script.poll(Some(Context::from_waker(&waker)));
+        if !ran {
+            thread::park();
+        }
+    }
+}

@@ -1,7 +1,9 @@
     // Browser features the script engine doesn't have yet. These files run before a
     // page's own scripts. Most features are only added where they're missing, so
     // they step aside as the engine grows.
-    const { saved, web, agent, nativeEvent } = globalThis.__crust;
+    const { saved, web, agent, nativeEvent, worker } = globalThis.__crust;
+    // Workers take this away from their scripts, but the code here still needs it.
+    const { document } = globalThis;
     const tools = globalThis.__crust_tools;
     const send = globalThis.__blitz_send_message;
     const bridge = globalThis.__blitz_fetch_sync;

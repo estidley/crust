@@ -36,6 +36,7 @@ const WEB: &str = concat!(
     include_str!("web/requests.js"),
     include_str!("web/browser.js"),
     include_str!("web/wasm.js"),
+    include_str!("web/worker.js"),
     "})();",
 );
 /// Pages run in Crust's own window, so a script that never ends has to be cut off.
@@ -244,20 +245,8 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         names: module_names(&script, &url),
     };
     let mut script = script.with_fetcher(scripts);
-    script
-        .runtime_limits_mut()
-        .set_loop_iteration_limit(MOST_LOOPS);
-    script.eval(&format!(
-        "globalThis.__crust = {{ saved: {saved}, web: {}, agent: '{USER_AGENT}' }};\
-         addEventListener('error', (event) => {{\
-            if (globalThis.__crust) __crust.nativeEvent ??= Object.getPrototypeOf(event);\
-         }});",
-        is_web(&url)
-    ));
-    // The engine only shows what its events are made of when something happens.
-    script.eval("throw 'hello'");
-    let _ = script.take_js_errors();
-    script.eval(WEB);
+    let about = json!({ "saved": serde_json::from_str::<Value>(&saved).unwrap_or_default(), "web": is_web(&url) });
+    prepare(&mut script, &about, MOST_LOOPS);
     script.execute_scripts();
 
     let mut page = Page {
@@ -283,6 +272,41 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         worked,
         document: SubDocumentAttr::new(page),
     }
+}
+
+/// Adds what the script engine lacks. `about` tells `web/` where it runs.
+pub fn prepare(script: &mut ScriptDocument, about: &Value, most_loops: u64) {
+    script
+        .runtime_limits_mut()
+        .set_loop_iteration_limit(most_loops);
+    script.eval(&format!(
+        "globalThis.__crust = {{ ...{about}, agent: '{USER_AGENT}' }};\
+         addEventListener('error', (event) => {{\
+            if (globalThis.__crust) __crust.nativeEvent ??= Object.getPrototypeOf(event);\
+         }});"
+    ));
+    // The engine only shows what its events are made of when something happens.
+    script.eval("throw 'hello'");
+    let _ = script.take_js_errors();
+    script.eval(WEB);
+}
+
+/// Gives scripts what they were waiting for.
+pub fn deliver(mailbox: &mut Mailbox, script: &mut ScriptDocument) -> bool {
+    let mut any = false;
+    while let Some(mail) = mailbox.next() {
+        any = true;
+        let message = match mail {
+            Mail::Say(message) => message,
+            Mail::Run { id, code } => {
+                script.eval(&format!("__crust_deliver({{id:{id},starts:true}})"));
+                script.eval(&code);
+                json!({ "id": id, "ran": true })
+            }
+        };
+        script.eval(&format!("__crust_deliver({message})"));
+    }
+    any
 }
 
 /// The short names a page gives to modules, in `<script type="importmap">`.
@@ -334,6 +358,9 @@ impl Page {
     }
 
     fn grant(&mut self, wish: Wish) {
+        let Some(wish) = self.mailbox.handle(&self.net, &self.url, wish) else {
+            return;
+        };
         let order = match wish {
             Wish::Store { items } => {
                 // Written again, because it ends up inside a script of ours.
@@ -343,17 +370,6 @@ impl Page {
                 }
                 return;
             }
-            Wish::Fetch { id, asked } => {
-                return self.mailbox.fetch(&self.net, &self.url, id, asked);
-            }
-            Wish::Script { id, url } => return self.mailbox.script(&self.net, &self.url, id, url),
-            Wish::Picture { url } => return self.mailbox.picture(&self.net, &self.url, url),
-            Wish::Socket { id, url, protocols } => {
-                return self
-                    .mailbox
-                    .socket(&self.net, &self.url, id, url, protocols);
-            }
-            Wish::Send { id, what } => return self.mailbox.send(id, what),
             Wish::Open {
                 url,
                 beside,
@@ -393,28 +409,10 @@ impl Page {
                 let turn = self.turn;
                 Order::Moved { turn, url, push }
             }
+            _ => return,
         };
         // This only fails while Crust is closing.
         let _ = self.orders.0.send((self.tab, order));
-    }
-
-    /// Gives the page's scripts what they were waiting for.
-    fn deliver(&mut self) -> bool {
-        let mut any = false;
-        while let Some(mail) = self.mailbox.next() {
-            any = true;
-            let message = match mail {
-                Mail::Say(message) => message,
-                Mail::Run { id, code } => {
-                    self.script
-                        .eval(&format!("__crust_deliver({{id:{id},starts:true}})"));
-                    self.script.eval(&code);
-                    json!({ "id": id, "ran": true })
-                }
-            };
-            self.script.eval(&format!("__crust_deliver({message})"));
-        }
-        any
     }
 
     /// Script errors are normal on the web. They are shown only when asked for.
@@ -466,7 +464,7 @@ impl Document for Page {
         if let Some(context) = &context {
             self.mailbox.wake_with(context.waker());
         }
-        let ran = self.deliver() | self.script.poll(context);
+        let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
         if ran {
             self.after_scripts();
         }

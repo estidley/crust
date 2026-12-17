@@ -13,6 +13,7 @@ mod shelf;
 mod tools;
 mod wasm;
 mod window;
+mod worker;
 
 use app::{App, Painter};
 use blitz_dom::{BULLET_FONT, DocumentConfig, FontContext, StyleThreading};

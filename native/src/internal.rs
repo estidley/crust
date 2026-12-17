@@ -9,6 +9,7 @@ use crate::settings::{
     ReleaseStatus, SearchEngine, ShortcutTrigger, StartupMode, Store, ThemePalette, VERSION,
 };
 use crate::shelf::{Entry, Shelves};
+use crate::shields::{AdBlockLevel, CookieBlockLevel, Shields};
 use blitz_traits::net::Url;
 use std::collections::HashMap;
 
@@ -24,13 +25,19 @@ pub struct InternalReply {
 }
 
 /// Renders an internal `crust:` page or applies a `crust:action` mutation and renders the target page.
-pub async fn handle(url: &Url, store: &Store, shelves: &Shelves, blocked: usize) -> InternalReply {
+pub async fn handle(
+    url: &Url,
+    store: &Store,
+    shelves: &Shelves,
+    shields: &Shields,
+    blocked: usize,
+) -> InternalReply {
     let base = format!("crust:{}", url.path().trim_start_matches('/'));
     if base == ACTION {
         let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
-        let (target, changed) = apply_action(&params, store, shelves).await;
+        let (target, changed) = apply_action(&params, store, shelves, shields).await;
         let target_url = Url::parse(&target).unwrap_or_else(|_| crate::address::own(SETTINGS));
-        let html = render_page(&target_url, store, shelves, blocked);
+        let html = render_page(&target_url, store, shelves, shields, blocked);
         return InternalReply {
             html,
             canonical_url: Some(target),
@@ -38,7 +45,7 @@ pub async fn handle(url: &Url, store: &Store, shelves: &Shelves, blocked: usize)
         };
     }
 
-    let html = render_page(url, store, shelves, blocked);
+    let html = render_page(url, store, shelves, shields, blocked);
     InternalReply {
         html,
         canonical_url: None,
@@ -50,6 +57,7 @@ async fn apply_action(
     params: &HashMap<String, String>,
     store: &Store,
     shelves: &Shelves,
+    shields: &Shields,
 ) -> (String, bool) {
     let op = params.get("op").map(String::as_str).unwrap_or("");
     let ret = params
@@ -243,6 +251,58 @@ async fn apply_action(
                 s.privacy.block_trackers = is_on("block_trackers");
             });
             store.set_notice("Privacy and security preferences saved.");
+        }
+        // ---- Crust Shields (Ad & Tracker Blocker) ----
+        "shields_defaults_save" => {
+            let ad_block = AdBlockLevel::parse(get("ad_block"));
+            let cookie_block = CookieBlockLevel::parse(get("cookie_block"));
+            shields.update(|sh| {
+                sh.defaults.enabled = is_on("enabled");
+                sh.defaults.ad_block = ad_block;
+                sh.defaults.upgrade_https = is_on("upgrade_https");
+                sh.defaults.block_scripts = is_on("block_scripts");
+                sh.defaults.cookie_block = cookie_block;
+                sh.defaults.block_fingerprinting = is_on("block_fingerprinting");
+            });
+            store.set_notice("Global Shields defaults saved.");
+        }
+        "shields_lists_save" => {
+            shields.update(|sh| {
+                sh.lists.starter = is_on("starter");
+                sh.lists.trackers = is_on("trackers");
+                sh.lists.annoyances = is_on("annoyances");
+            });
+            store.set_notice("Filter lists updated and recompiled.");
+        }
+        "shields_custom_save" => {
+            let raw = params.get("rules").map(String::as_str).unwrap_or("");
+            let rules: Vec<String> = raw
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            let count = rules.len();
+            shields.update(|sh| {
+                sh.custom_filters = rules;
+            });
+            store.set_notice(format!("Saved {count} custom filter rule(s)."));
+        }
+        "shields_site_remove" => {
+            let host = get("host").to_owned();
+            if !host.is_empty() {
+                shields.update(|sh| sh.remove_site_override(&host));
+                store.set_notice(format!("Removed Shields override for {host}."));
+            }
+        }
+        "shields_cosmetic_clear" => {
+            let host = get("host").to_owned();
+            if !host.is_empty() {
+                shields.update(|sh| {
+                    sh.clear_site_cosmetic_filters(&host);
+                });
+                store.set_notice(format!("Cleared blocked elements for {host}."));
+            }
         }
         "clear_browsing_data" => {
             shelves.forget_visits();
@@ -524,7 +584,13 @@ async fn apply_action(
     (ret, changed)
 }
 
-fn render_page(url: &Url, store: &Store, shelves: &Shelves, blocked: usize) -> String {
+fn render_page(
+    url: &Url,
+    store: &Store,
+    shelves: &Shelves,
+    shields: &Shields,
+    blocked: usize,
+) -> String {
     let base = format!("crust:{}", url.path().trim_start_matches('/'));
     let theme = store.active_theme();
     match base.as_str() {
@@ -541,7 +607,7 @@ fn render_page(url: &Url, store: &Store, shelves: &Shelves, blocked: usize) -> S
                 .replace("{bookmarks}", &links.collect::<String>())
                 .replace("https://html.duckduckgo.com/html/", action)
         }
-        SETTINGS => render_settings(store, shelves, &theme),
+        SETTINGS => render_settings(store, shelves, shields, &theme),
         EXTENSIONS => render_extensions(store, &theme),
         DOWNLOADS => render_downloads(store, &theme),
         HISTORY => render_history(shelves, &theme),
@@ -619,8 +685,80 @@ fn selected(v: bool) -> &'static str {
     if v { "selected" } else { "" }
 }
 
-fn render_settings(store: &Store, _shelves: &Shelves, theme: &ThemePalette) -> String {
+fn render_settings(
+    store: &Store,
+    _shelves: &Shelves,
+    shields: &Shields,
+    theme: &ThemePalette,
+) -> String {
     let s = store.settings();
+    let sh = shields.settings();
+    let mut shields_exceptions = String::new();
+    for (host, ov) in &sh.site_overrides {
+        let mut parts = Vec::new();
+        if let Some(en) = ov.enabled {
+            parts.push(if en {
+                "Shields UP".to_owned()
+            } else {
+                "Shields DOWN".to_owned()
+            });
+        }
+        if let Some(ab) = ov.ad_block {
+            parts.push(format!("Ads: {}", ab.label()));
+        }
+        if let Some(https) = ov.upgrade_https {
+            parts.push(format!("HTTPS: {}", if https { "On" } else { "Off" }));
+        }
+        if let Some(js) = ov.block_scripts {
+            parts.push(format!(
+                "Scripts: {}",
+                if js { "Blocked" } else { "Allowed" }
+            ));
+        }
+        if let Some(ck) = ov.cookie_block {
+            parts.push(format!("Cookies: {}", ck.label()));
+        }
+        if let Some(fp) = ov.block_fingerprinting {
+            parts.push(format!(
+                "Fingerprinting: {}",
+                if fp { "Blocked" } else { "Allowed" }
+            ));
+        }
+        let summary = if parts.is_empty() {
+            "Custom".to_owned()
+        } else {
+            parts.join(" · ")
+        };
+        shields_exceptions.push_str(&format!(
+            "<div class='row'><div><strong>{}</strong><div class='muted'>{}</div></div>             <a class='btn danger' href='crust:action?op=shields_site_remove&host={}&ret=crust:settings%23shields'>Remove</a></div>",
+            escape(host),
+            escape(&summary),
+            escape(host)
+        ));
+    }
+    if shields_exceptions.is_empty() {
+        shields_exceptions.push_str("<div class='muted'>No per-site Shields exceptions yet. Use the toast icon in the toolbar to customize any site.</div>");
+    }
+
+    let mut shields_cosmetic_rows = String::new();
+    for (host, rules) in &sh.site_cosmetic_filters {
+        if rules.is_empty() {
+            continue;
+        }
+        let preview = rules.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        shields_cosmetic_rows.push_str(&format!(
+            "<div class='row'><div><strong>{}</strong> ({} rule{})<div class='muted'>{}</div></div>             <a class='btn danger' href='crust:action?op=shields_cosmetic_clear&host={}&ret=crust:settings%23shields'>Clear</a></div>",
+            escape(host),
+            rules.len(),
+            if rules.len() == 1 { "" } else { "s" },
+            escape(&preview),
+            escape(host)
+        ));
+    }
+    if shields_cosmetic_rows.is_empty() {
+        shields_cosmetic_rows.push_str("<div class='muted'>No blocked page elements yet. Click the toast icon and choose Block element on any page.</div>");
+    }
+    let shields_custom_text = escape(&sh.custom_filters.join("\n"));
     let profiles = store.profiles();
     let active = profiles.active();
     let cores = settings::available_cores();
@@ -781,6 +919,7 @@ fn render_settings(store: &Store, _shelves: &Shelves, theme: &ThemePalette) -> S
       <a href="#profiles">You and Crust</a>
       <a href="#autofill">Autofill and passwords</a>
       <a href="#privacy">Privacy and security</a>
+      <a href="#shields">Shields (Ad blocker)</a>
       <a href="#performance">Performance</a>
       <a href="#appearance">Appearance</a>
       <a href="#search">Search engine</a>
@@ -935,6 +1074,94 @@ fn render_settings(store: &Store, _shelves: &Shelves, theme: &ThemePalette) -> S
           </div>
           <div style="margin-top:10px"><button class="btn primary" type="submit">Save privacy settings</button></div>
         </form>
+      </div>
+    </section>
+
+    <!-- 3b. Shields (Ad & Tracker Blocker) -->
+    <section id="shields" class="section" data-search="shields adblock ad blocker brave trackers filters cosmetic element picker https scripts cookies fingerprinting">
+      <h2>Shields (Ad &amp; tracker blocker)</h2>
+      <div class="card">
+        <h3>Global defaults</h3>
+        <form method="GET" action="crust:action">
+          <input type="hidden" name="op" value="shields_defaults_save">
+          <input type="hidden" name="ret" value="crust:settings#shields">
+          <div class="row">
+            <div><strong>Enable Shields by default</strong><div class="muted">Powered locally by Brave's adblock-rust engine — zero phone-home</div></div>
+            <input type="checkbox" name="enabled" value="1" {sh_enabled}>
+          </div>
+          <div class="row">
+            <div><strong>Trackers &amp; ads blocking</strong><div class="muted">Aggressive blocks first-party ad/tracker patterns too</div></div>
+            <select name="ad_block">
+              <option value="aggressive" {sh_ad_agg}>Aggressive</option>
+              <option value="standard" {sh_ad_std}>Standard</option>
+              <option value="disabled" {sh_ad_off}>Disabled</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><strong>Upgrade connections to HTTPS</strong><div class="muted">Attempts HTTPS first on web navigations and subresources</div></div>
+            <input type="checkbox" name="upgrade_https" value="1" {sh_https}>
+          </div>
+          <div class="row">
+            <div><strong>Block scripts by default</strong><div class="muted">Stops page JavaScript from loading or running</div></div>
+            <input type="checkbox" name="block_scripts" value="1" {sh_scripts}>
+          </div>
+          <div class="row">
+            <div><strong>Block cookies</strong><div class="muted">Privacy-first default blocks cross-site cookies</div></div>
+            <select name="cookie_block">
+              <option value="cross_site" {sh_ck_cross}>Block cross-site</option>
+              <option value="all" {sh_ck_all}>Block all cookies</option>
+              <option value="allow_all" {sh_ck_allow}>Allow all cookies</option>
+            </select>
+          </div>
+          <div class="row">
+            <div><strong>Block fingerprinting</strong><div class="muted">Enforces Canvas 2D readback farbling, 2ms timer coarsening, and standardized navigator/screen. AudioContext and font farbling are not yet enforced.</div></div>
+            <input type="checkbox" name="block_fingerprinting" value="1" {sh_fp}>
+          </div>
+          <div style="margin-top:10px"><button class="btn primary" type="submit">Save Shields defaults</button></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3>Filter lists</h3>
+        <form method="GET" action="crust:action">
+          <input type="hidden" name="op" value="shields_lists_save">
+          <input type="hidden" name="ret" value="crust:settings#shields">
+          <div class="row">
+            <div><strong>Crust Starter Ads &amp; Trackers</strong><div class="muted">Bundled core ad network &amp; cosmetic rules</div></div>
+            <input type="checkbox" name="starter" value="1" {sh_list_starter}>
+          </div>
+          <div class="row">
+            <div><strong>Tracking &amp; Analytics Protection</strong><div class="muted">Bundled third-party analytics, telemetry, and pixel rules</div></div>
+            <input type="checkbox" name="trackers" value="1" {sh_list_trackers}>
+          </div>
+          <div class="row">
+            <div><strong>Cookie Notices &amp; Annoyances</strong><div class="muted">Hides common consent banners and overlay widgets locally</div></div>
+            <input type="checkbox" name="annoyances" value="1" {sh_list_annoyances}>
+          </div>
+          <div class="muted" style="margin-top:6px">Drop additional Adblock Plus / uBlock Origin <code>.txt</code> lists into your profile's <code>Filter Lists</code> folder to load them automatically.</div>
+          <div style="margin-top:10px"><button class="btn primary" type="submit">Save filter lists</button></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3>Custom filters</h3>
+        <div class="muted" style="margin-bottom:8px">One Adblock Plus / uBlock Origin rule per line (e.g. <code>||tracker.example^</code> or <code>example.com##.promo-banner</code>).</div>
+        <form method="GET" action="crust:action">
+          <input type="hidden" name="op" value="shields_custom_save">
+          <input type="hidden" name="ret" value="crust:settings#shields">
+          <textarea name="rules" rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:var(--strip);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px">{shields_custom_text}</textarea>
+          <div style="margin-top:10px"><button class="btn primary" type="submit">Save custom filters</button></div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3>Per-site exceptions</h3>
+        {shields_exceptions}
+      </div>
+
+      <div class="card">
+        <h3>Blocked elements by site</h3>
+        {shields_cosmetic_rows}
       </div>
     </section>
 
@@ -1231,6 +1458,22 @@ box.addEventListener("input", () => {{
         profile_rows = profile_rows,
         pw_rows = pw_rows,
         af_rows = af_rows,
+        sh_enabled = checked(sh.defaults.enabled),
+        sh_ad_agg = selected(sh.defaults.ad_block == AdBlockLevel::Aggressive),
+        sh_ad_std = selected(sh.defaults.ad_block == AdBlockLevel::Standard),
+        sh_ad_off = selected(sh.defaults.ad_block == AdBlockLevel::Disabled),
+        sh_https = checked(sh.defaults.upgrade_https),
+        sh_scripts = checked(sh.defaults.block_scripts),
+        sh_ck_cross = selected(sh.defaults.cookie_block == CookieBlockLevel::CrossSite),
+        sh_ck_all = selected(sh.defaults.cookie_block == CookieBlockLevel::All),
+        sh_ck_allow = selected(sh.defaults.cookie_block == CookieBlockLevel::AllowAll),
+        sh_fp = checked(sh.defaults.block_fingerprinting),
+        sh_list_starter = checked(sh.lists.starter),
+        sh_list_trackers = checked(sh.lists.trackers),
+        sh_list_annoyances = checked(sh.lists.annoyances),
+        shields_custom_text = shields_custom_text,
+        shields_exceptions = shields_exceptions,
+        shields_cosmetic_rows = shields_cosmetic_rows,
         c_all = selected(s.privacy.third_party_cookies == CookiePolicy::BlockAll),
         c_inc = selected(s.privacy.third_party_cookies == CookiePolicy::BlockIncognito),
         c_allow = selected(s.privacy.third_party_cookies == CookiePolicy::Allow),

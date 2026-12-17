@@ -35,7 +35,8 @@ before signing in to anything with this version.
 ## Branches
 
 - `main` builds, and its tests pass. Everything finished is here.
-- Unfinished work gets a branch of its own. There is none right now.
+- `settings-and-menu` (PR #3): Chrome-parity settings, 3-dot menu, local profiles, and shortcuts in `native/`.
+- `adblock-shields` (stacked on `settings-and-menu`): Brave Shields-style toast toolbar icon, pop-down panel, interactive element picker, and global Shields settings in `native/`. Follow-up needed: bring the same Shields panel to the CEF (`crates/crust`) build.
 
 ## Find your way around
 
@@ -44,7 +45,7 @@ before signing in to anything with this version.
 | `crates/crust` | The Chromium version's app |
 | `crates/blocker` | The ad blocker, which both versions use |
 | `crates/xtask` | Builds and bundles the Chromium version |
-| `native/src` | The all-Rust version's app (including Chrome-parity settings, menu, local profiles, and pure-Rust QR) |
+| `native/src` | The all-Rust version's app (including Chrome-parity settings, menu, local profiles, pure-Rust QR, and Brave-style Crust Shields in `shields.rs`) |
 | docs/SETTINGS_SPEC.md | Full Chrome-parity settings, 3-dot menu, and local profile specification |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
 | `native/src/canvas` | Canvas drawing and WebGL |

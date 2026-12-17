@@ -2,12 +2,13 @@
 
 use crate::bridge::{Mail, Mailbox, Wish};
 use crate::internal;
-use crate::net::{Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web};
+use crate::net::{Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web, same_site};
 use crate::settings::Store;
 use crate::shelf::Shelves;
+use crate::shields;
 use blitz_dom::{
-    DocGuard, DocGuardMut, Document, DocumentConfig, FontContext, StyleThreading,
-    UserAgentStylesheet,
+    BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, FontContext, LocalName,
+    Namespace, NodeId, QualName, StyleThreading, UserAgentStylesheet,
 };
 use blitz_html::HtmlProvider;
 use blitz_traits::events::{UiEvent, UiEventData};
@@ -20,8 +21,8 @@ use dioxus_native::winit::cursor::CursorIcon;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Context;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
@@ -71,7 +72,48 @@ pub enum Order {
         turn: u64,
         title: String,
     },
+    PickerHover {
+        selector: String,
+        label: String,
+    },
+    PickerPicked {
+        host: String,
+        selector: String,
+        label: String,
+    },
     RefreshChrome,
+}
+
+/// Shared state for the Shields "Block element" interactive picker.
+#[derive(Default)]
+pub struct Picker {
+    active_tab: AtomicU64,
+    pending_hide: Mutex<HashMap<u64, Vec<String>>>,
+}
+
+impl Picker {
+    pub fn start(&self, tab: u64) {
+        self.active_tab.store(tab, Ordering::SeqCst);
+    }
+
+    pub fn stop(&self) {
+        self.active_tab.store(0, Ordering::SeqCst);
+    }
+
+    pub fn is_active(&self, tab: u64) -> bool {
+        let active = self.active_tab.load(Ordering::SeqCst);
+        active != 0 && active == tab
+    }
+
+    pub fn push_hide(&self, tab: u64, selector: String) {
+        let mut map = self.pending_hide.lock().expect("no panics while held");
+        map.entry(tab).or_default().push(selector);
+    }
+
+    pub fn take_hides(&self, tab: u64) -> Vec<String> {
+        let mut map = self.pending_hide.lock().expect("no panics while held");
+        map.remove(&tab).unwrap_or_default()
+    }
 }
 
 /// Takes orders from the page in a tab to the window.
@@ -83,6 +125,7 @@ pub struct Surroundings {
     pub net: Arc<Net>,
     pub shelves: Arc<Shelves>,
     pub store: Arc<Store>,
+    pub picker: Arc<Picker>,
     pub fonts: FontContext,
     pub view: Viewport,
     pub shell: Arc<dyn ShellProvider>,
@@ -170,8 +213,14 @@ pub struct Loaded {
 pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> Loaded {
     let asked = request.url.clone();
     if asked.scheme() == "crust" {
-        let reply =
-            internal::handle(&asked, &around.store, &around.shelves, around.net.stopped()).await;
+        let reply = internal::handle(
+            &asked,
+            &around.store,
+            &around.shelves,
+            &around.net.shields,
+            around.net.stopped(),
+        )
+        .await;
         if reply.chrome_changed {
             let _ = around.orders.0.send((around.tab, Order::RefreshChrome));
         }
@@ -190,6 +239,7 @@ pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> 
 async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Loaded {
     let Surroundings {
         net,
+        picker,
         fonts,
         view,
         shell,
@@ -230,19 +280,33 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
     };
     let script = ScriptDocument::from_markup(html, config);
 
-    // All at once: the page's scripts have to run in order, but not load in order.
-    let mut loading = Vec::new();
-    for address in script.external_script_urls() {
-        let (net, page) = (Arc::clone(&net), url.clone());
-        loading.push(tokio::spawn(async move {
-            let request = Request::get(address.clone());
-            let reply = net.part(request, Some(page), "script").await;
-            reply.ok().map(|reply| (address, reply.text()))
-        }));
-    }
+    let policy = net.shields.effective_for_url(&url);
+    let block_scripts = is_web(&url) && policy.should_block_scripts();
     let mut ready = HashMap::new();
-    for script in loading {
-        ready.extend(script.await.ok().flatten());
+    if block_scripts {
+        for address in script.external_script_urls() {
+            if net
+                .shields
+                .check_request(&address, &url, "script", same_site(&url, &address))
+                .is_some()
+            {
+                net.notify_blocked();
+            }
+        }
+    } else {
+        // All at once: the page's scripts have to run in order, but not load in order.
+        let mut loading = Vec::new();
+        for address in script.external_script_urls() {
+            let (net, page) = (Arc::clone(&net), url.clone());
+            loading.push(tokio::spawn(async move {
+                let request = Request::get(address.clone());
+                let reply = net.part(request, Some(page), "script").await;
+                reply.ok().map(|reply| (address, reply.text()))
+            }));
+        }
+        for script in loading {
+            ready.extend(script.await.ok().flatten());
+        }
     }
 
     let site = url.origin().ascii_serialization();
@@ -255,14 +319,26 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         names: module_names(&script, &url),
     };
     let mut script = script.with_fetcher(scripts);
-    let about = json!({ "saved": serde_json::from_str::<Value>(&saved).unwrap_or_default(), "web": is_web(&url),
-        "site": is_web(&url).then_some(&site), "album": mailbox.postman.album.0 });
+    let fp_seed = farble_seed_for(&site);
+    let about = json!({
+        "saved": serde_json::from_str::<Value>(&saved).unwrap_or_default(),
+        "web": is_web(&url),
+        "site": is_web(&url).then_some(&site),
+        "album": mailbox.postman.album.0,
+        "fpBlock": policy.should_block_fingerprinting(),
+        "fpSeed": fp_seed,
+        "allowCookies": policy.should_allow_script_cookies(),
+    });
     prepare(&mut script, &about, MOST_LOOPS);
-    script.execute_scripts();
+    if !block_scripts {
+        script.execute_scripts();
+    }
 
     let mut page = Page {
         script,
         net,
+        picker,
+        highlighted: None,
         site,
         url: url.clone(),
         mailbox,
@@ -336,6 +412,8 @@ fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
 struct Page {
     script: ScriptDocument,
     net: Arc<Net>,
+    picker: Arc<Picker>,
+    highlighted: Option<NodeId>,
     site: String,
     url: Url,
     mailbox: Mailbox,
@@ -461,6 +539,77 @@ impl Document for Page {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
+        if self.picker.is_active(self.tab) {
+            match &event.data {
+                UiEventData::PointerMove(ptr) => {
+                    let hit = self
+                        .script
+                        .inner()
+                        .hit(ptr.coords.page_x, ptr.coords.page_y)
+                        .and_then(|h| nearest_element(&self.script.inner(), h.node_id));
+                    if hit != self.highlighted {
+                        if let Some(old) = self.highlighted.take() {
+                            self.script
+                                .inner_mut()
+                                .mutate()
+                                .clear_attribute(old, pick_attr());
+                        }
+                        if let Some(node_id) = hit {
+                            self.script.inner_mut().mutate().set_attribute(
+                                node_id,
+                                pick_attr(),
+                                "1",
+                            );
+                            self.highlighted = Some(node_id);
+                            let (selector, label) =
+                                selector_and_label(&self.script.inner(), node_id);
+                            let _ = self
+                                .orders
+                                .0
+                                .send((self.tab, Order::PickerHover { selector, label }));
+                        }
+                    }
+                    return;
+                }
+                UiEventData::PointerDown(ptr) => {
+                    let hit = self
+                        .script
+                        .inner()
+                        .hit(ptr.coords.page_x, ptr.coords.page_y)
+                        .and_then(|h| nearest_element(&self.script.inner(), h.node_id))
+                        .or(self.highlighted);
+                    if let Some(old) = self.highlighted.take() {
+                        self.script
+                            .inner_mut()
+                            .mutate()
+                            .clear_attribute(old, pick_attr());
+                    }
+                    self.picker.stop();
+                    if let Some(node_id) = hit
+                        && let Some(host) = shields::host_key(&self.url)
+                    {
+                        let (selector, label) = selector_and_label(&self.script.inner(), node_id);
+                        let _ = self.orders.0.send((
+                            self.tab,
+                            Order::PickerPicked {
+                                host,
+                                selector,
+                                label,
+                            },
+                        ));
+                    }
+                    return;
+                }
+                UiEventData::PointerUp(_) => return,
+                _ => {}
+            }
+        } else if let Some(old) = self.highlighted.take() {
+            self.script
+                .inner_mut()
+                .mutate()
+                .clear_attribute(old, pick_attr());
+        }
+
         if matches!(
             event.data,
             UiEventData::PointerDown(_) | UiEventData::KeyDown(_)
@@ -475,11 +624,28 @@ impl Document for Page {
         if let Some(context) = &context {
             self.mailbox.wake_with(context.waker());
         }
+        let mut changed = false;
+        if !self.picker.is_active(self.tab)
+            && let Some(old) = self.highlighted.take()
+        {
+            self.script
+                .inner_mut()
+                .mutate()
+                .clear_attribute(old, pick_attr());
+            changed = true;
+        }
+        for selector in self.picker.take_hides(self.tab) {
+            let css = format!("{selector}{{display:none!important}}");
+            self.script
+                .inner_mut()
+                .add_user_agent_stylesheet(UserAgentStylesheet::parse(&css));
+            changed = true;
+        }
         let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
         if ran {
             self.after_scripts();
         }
-        ran
+        ran || changed
     }
 }
 
@@ -523,6 +689,116 @@ fn escape(text: &str) -> String {
         .replace('<', "&lt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+fn farble_seed_for(site: &str) -> u32 {
+    static SESSION: OnceLock<u32> = OnceLock::new();
+    let session = *SESSION.get_or_init(|| {
+        let mut bytes = [0u8; 4];
+        let _ = getrandom::fill(&mut bytes);
+        u32::from_le_bytes(bytes)
+    });
+    let mut hash = session ^ 0x811c_9dc5;
+    for b in site.bytes() {
+        hash ^= u32::from(b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+fn pick_attr() -> QualName {
+    QualName::new(
+        None,
+        Namespace::from(""),
+        LocalName::from("data-crust-pick"),
+    )
+}
+
+fn nearest_element(doc: &BaseDocument, start: NodeId) -> Option<NodeId> {
+    let mut cur = Some(start);
+    while let Some(id) = cur {
+        let node = doc.get_node(id)?;
+        if node.element_data().is_some() {
+            return Some(id);
+        }
+        cur = node.parent;
+    }
+    None
+}
+
+struct ElementParts {
+    tag: String,
+    id: Option<String>,
+    classes: Vec<String>,
+    nth: Option<usize>,
+}
+
+fn element_parts(doc: &BaseDocument, id: NodeId) -> Option<ElementParts> {
+    let node = doc.get_node(id)?;
+    let el = node.element_data()?;
+    let tag = el.name.local.to_ascii_lowercase().to_string();
+    let id_attr = el.id.as_ref().map(|a| a.to_string());
+    let classes: Vec<String> = el.classes.iter().map(|c| c.to_string()).collect();
+    let nth = node.parent.and_then(|pid| {
+        let parent = doc.get_node(pid)?;
+        let mut count = 0usize;
+        for &child_id in &parent.children {
+            if let Some(c_el) = doc.get_node(child_id).and_then(|n| n.element_data())
+                && c_el.name.local.eq_ignore_ascii_case(&el.name.local)
+            {
+                count += 1;
+                if child_id == id {
+                    return Some(count);
+                }
+            }
+        }
+        None
+    });
+    Some(ElementParts {
+        tag,
+        id: id_attr,
+        classes,
+        nth,
+    })
+}
+
+fn selector_and_label(doc: &BaseDocument, id: NodeId) -> (String, String) {
+    let Some(ElementParts {
+        tag,
+        id: id_attr,
+        classes,
+        nth,
+    }) = element_parts(doc, id)
+    else {
+        return ("div".to_owned(), "<div>".to_owned());
+    };
+    let parent_sel = doc
+        .get_node(id)
+        .and_then(|n| n.parent)
+        .and_then(|pid| element_parts(doc, pid))
+        .map(|p| shields::build_selector(&p.tag, p.id.as_deref(), &p.classes, None, None));
+    let selector = shields::build_selector(
+        &tag,
+        id_attr.as_deref(),
+        &classes,
+        nth,
+        parent_sel.as_deref(),
+    );
+    let mut label = format!("<{tag}");
+    if let Some(i) = &id_attr {
+        label.push_str(&format!(" id=\"{i}\""));
+    }
+    if !classes.is_empty() {
+        let joined = classes
+            .iter()
+            .take(2)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        label.push_str(&format!(" class=\"{joined}\""));
+    }
+    label.push('>');
+    (selector, label)
 }
 
 #[cfg(test)]

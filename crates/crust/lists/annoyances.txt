@@ -1,0 +1,17 @@
+! Title: Crust Cookie Notices & Annoyances
+! Hides common cookie banners and consent overlays locally.
+||cdn.cookielaw.org^$third-party
+||consent.cookiebot.com^$third-party
+||consent.trustarc.com^$third-party
+||sdk.privacy-center.org^$third-party
+||cdn.privacy-mgmt.com^$third-party
+###onetrust-banner-sdk
+###onetrust-consent-sdk
+###CybotCookiebotDialog
+###qc-cmp2-container
+###truste-consent-track
+###didomi-host
+##.cookie-banner
+##.cookie-consent
+##.cookie-notice
+##.gdpr-banner

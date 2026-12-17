@@ -16,6 +16,7 @@ mod page;
 mod qr;
 mod settings;
 mod shelf;
+mod shields;
 mod tools;
 mod wasm;
 mod window;
@@ -34,6 +35,7 @@ use linebender_resource_handle::Blob;
 use net::{Net, Parts};
 use settings::Store;
 use shelf::Shelves;
+use shields::Shields;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
@@ -83,10 +85,11 @@ fn main() {
     let events = create_default_event_loop();
     let (proxy, queue) = BlitzShellProxy::new(events.create_proxy());
     let lists = folder.as_ref().map(|folder| folder.join("Filter Lists"));
+    let shields = Arc::new(Shields::open(folder.as_deref(), lists.as_deref()));
     let net = Net::new(
         runtime.handle().clone(),
         Arc::new(proxy.clone()),
-        lists.as_deref(),
+        Arc::clone(&shields),
     );
     if let First(Some(url)) = &first {
         // The window takes longer to open than most pages take to arrive.
@@ -104,6 +107,7 @@ fn main() {
     let shelf_dir = if incognito { None } else { folder.as_deref() };
     let window = VirtualDom::new(window::Window);
     window.provide_root_context(net);
+    window.provide_root_context(shields);
     window.provide_root_context(Arc::new(Shelves::open(shelf_dir)));
     window.provide_root_context(store);
     window.provide_root_context(Incognito(incognito));

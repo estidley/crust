@@ -6,10 +6,11 @@ use crate::address::{
 };
 use crate::app::Events;
 use crate::net::Net;
-use crate::page::{self, Order, Orders, Surroundings};
+use crate::page::{self, Order, Orders, Picker, Surroundings};
 use crate::qr;
 use crate::settings::{self, DownloadRecord, StartupMode, Store};
 use crate::shelf::Shelves;
+use crate::shields::{self, AdBlockLevel, CookieBlockLevel, Shields};
 use crate::{First, Incognito};
 use blitz_dom::FontContext;
 use blitz_traits::navigation::NavigationTarget;
@@ -59,6 +60,7 @@ enum Popout {
     Menu,
     Extensions,
     Profile,
+    Shields,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,7 @@ fn spawn_crust_window(incognito: bool) {
 #[component]
 pub fn Window() -> Element {
     let net = use_context::<Arc<Net>>();
+    let shields = use_context::<Arc<Shields>>();
     let shelves = use_context::<Arc<Shelves>>();
     let store = use_context::<Arc<Store>>();
     let Incognito(incognito) = use_context::<Incognito>();
@@ -139,20 +142,28 @@ pub fn Window() -> Element {
         move || n
     });
     let mut toast = use_signal(|| None::<String>);
-    // Nudge signal for bookmarks & settings/profile changes.
+    let mut shields_show_list = use_signal(|| false);
+    let mut picker_mode = use_signal(|| false);
+    let mut picker_hover = use_signal(|| None::<(String, String)>);
+    let mut picker_confirm = use_signal(|| None::<(String, String, String)>);
+    let picker = use_hook(|| Arc::new(Picker::default()));
+    // Nudge signal for bookmarks, shields, & settings/profile changes.
     let mut rev = use_signal(|| 0_u32);
 
     let (orders, inbox) = use_hook(|| {
         let (orders, inbox) = unbounded_channel();
-        (Orders(orders), Rc::new(RefCell::new(Some(inbox))))
+        let orders = Orders(orders);
+        net.set_orders(orders.clone());
+        (orders, Rc::new(RefCell::new(Some(inbox))))
     });
 
     let load = {
-        let (net, shelves, store, shell) = (
+        let (net, shelves, store, shell, picker) = (
             Arc::clone(&net),
             Arc::clone(&shelves),
             Arc::clone(&store),
             Arc::clone(&shell),
+            Arc::clone(&picker),
         );
         let (frame, orders) = (Arc::clone(&frame), orders.clone());
         use_callback(move |(id, request, from): (u64, Request, Option<Url>)| {
@@ -178,6 +189,7 @@ pub fn Window() -> Element {
                 net: Arc::clone(&net),
                 shelves: Arc::clone(&shelves),
                 store: Arc::clone(&store),
+                picker: Arc::clone(&picker),
                 fonts: fonts.clone(),
                 shell: Arc::clone(&shell),
                 orders: orders.clone(),
@@ -564,6 +576,18 @@ pub fn Window() -> Element {
                                 tab.title = title;
                             }
                         }
+                        Order::PickerHover { selector, label } => {
+                            picker_hover.set(Some((selector, label)));
+                        }
+                        Order::PickerPicked {
+                            host,
+                            selector,
+                            label,
+                        } => {
+                            picker_mode.set(false);
+                            picker_hover.set(None);
+                            picker_confirm.set(Some((host, selector, label)));
+                        }
                         Order::RefreshChrome => {
                             zoom.set(store_ref.settings().appearance.default_zoom);
                             rev += 1;
@@ -576,7 +600,11 @@ pub fn Window() -> Element {
 
     // Global Chrome-parity keyboard shortcuts
     {
-        let (shell, events) = (Arc::clone(&shell), use_context::<Events>());
+        let (shell, events, picker_esc) = (
+            Arc::clone(&shell),
+            use_context::<Events>(),
+            Arc::clone(&picker),
+        );
         let mut held = ModifiersState::empty();
         use_hook(move || {
             events.listen(move |event| match event {
@@ -616,6 +644,14 @@ pub fn Window() -> Element {
                         (true, false, false, KeyCode::KeyS) => save_page(()),
                         (true, false, true, KeyCode::KeyA) => modal.set(Modal::TabSearch),
                         (false, true, true, KeyCode::KeyR) => trigger_reading_mode(()),
+                        (false, true, true, KeyCode::KeyS) => {
+                            let next = if *popout.peek() == Popout::Shields {
+                                Popout::None
+                            } else {
+                                Popout::Shields
+                            };
+                            popout.set(next);
+                        }
                         (false, false, true, KeyCode::Escape) => open_own(TASK_MANAGER),
                         (true, false, true, KeyCode::KeyI) => devtools_open.toggle(),
                         (false, false, false, KeyCode::F11) => toggle_fullscreen(()),
@@ -630,6 +666,10 @@ pub fn Window() -> Element {
                             popout.set(Popout::None);
                             modal.set(Modal::None);
                             find_open.set(false);
+                            picker_esc.stop();
+                            picker_mode.set(false);
+                            picker_hover.set(None);
+                            picker_confirm.set(None);
                         }
                         _ => {}
                     }
@@ -704,6 +744,24 @@ pub fn Window() -> Element {
     };
     let (can_go_back, can_go_forward) = (now.at > 0, now.at + 1 < now.visits.len());
     let blocked = net.stopped();
+    let current_host = shields::host_key(url);
+    let site_shields = shields.effective_for_url(url);
+    let tab_log = shields.log_for(url);
+    let tab_blocked = tab_log.total;
+    let site_cosmetic_count = current_host
+        .as_deref()
+        .map(|h| shields.settings().site_cosmetic_filters_for(h).len())
+        .unwrap_or(0);
+    let badge_text = if tab_blocked > 99 {
+        "99+".to_owned()
+    } else {
+        tab_blocked.to_string()
+    };
+    let shields_btn_class = if current_host.is_some() && !site_shields.enabled {
+        "tool shields-btn shields-down"
+    } else {
+        "tool shields-btn"
+    };
     let bookmarks = shelves.bookmarks();
     let pinned_exts: Vec<_> = cur_settings
         .extensions
@@ -819,6 +877,19 @@ pub fn Window() -> Element {
                     },
                 }
                 Tool { icon: icon!("bookmark"), class: star_class, onpress: star }
+            }
+            // Crust Shields (toast icon) with live blocked-count badge
+            div {
+                class: "{shields_btn_class}",
+                onpointerdown: move |e| e.stop_propagation(),
+                onclick: move |e| {
+                    e.stop_propagation();
+                    popout.set(if popout() == Popout::Shields { Popout::None } else { Popout::Shields });
+                },
+                span { class: "shields-icon", dangerous_inner_html: icon!("toast") }
+                if tab_blocked > 0 {
+                    span { class: "shields-badge", "{badge_text}" }
+                }
             }
             // Pinned extensions inline right of URL bar
             for ext in pinned_exts.iter() {
@@ -963,6 +1034,384 @@ pub fn Window() -> Element {
                     popout.set(Popout::None);
                     modal.set(Modal::None);
                 },
+            }
+        }
+
+        // Crust Shields Pop-down Panel
+        if popout() == Popout::Shields {
+            {
+                let host_opt = current_host.clone();
+                let is_web_site = host_opt.is_some();
+                let host_label = host_opt
+                    .clone()
+                    .unwrap_or_else(|| "Crust internal page".to_owned());
+                let shields_up = is_web_site && site_shields.enabled;
+                let ctl_class = if shields_up { "" } else { "sh-disabled" };
+
+                let sh_toggle = Arc::clone(&shields);
+                let host_toggle = host_opt.clone();
+
+                let sh_ad_agg = Arc::clone(&shields);
+                let host_ad_agg = host_opt.clone();
+                let sh_ad_std = Arc::clone(&shields);
+                let host_ad_std = host_opt.clone();
+                let sh_ad_off = Arc::clone(&shields);
+                let host_ad_off = host_opt.clone();
+
+                let sh_https = Arc::clone(&shields);
+                let host_https = host_opt.clone();
+                let sh_scripts = Arc::clone(&shields);
+                let host_scripts = host_opt.clone();
+
+                let sh_ck_cross = Arc::clone(&shields);
+                let host_ck_cross = host_opt.clone();
+                let sh_ck_all = Arc::clone(&shields);
+                let host_ck_all = host_opt.clone();
+                let sh_ck_allow = Arc::clone(&shields);
+                let host_ck_allow = host_opt.clone();
+
+                let sh_fp = Arc::clone(&shields);
+                let host_fp = host_opt.clone();
+
+                let sh_clear = Arc::clone(&shields);
+                let host_clear = host_opt.clone();
+                let picker_start = Arc::clone(&picker);
+                let active_tab_id = active();
+
+                rsx! {
+                    div { class: "menu pop-shields",
+                        div { class: "sh-head",
+                            div { class: "sh-site",
+                                span { dangerous_inner_html: icon!("toast") }
+                                div {
+                                    div { class: "sh-host", "{host_label}" }
+                                    div { class: "sh-sub",
+                                        if !is_web_site {
+                                            "Shields apply to web pages"
+                                        } else if shields_up {
+                                            "Shields are UP for this site"
+                                        } else {
+                                            "Shields are DOWN for this site"
+                                        }
+                                    }
+                                }
+                            }
+                            if is_web_site {
+                                div {
+                                    class: if shields_up { "sh-toggle up" } else { "sh-toggle" },
+                                    onclick: move |_| {
+                                        if let Some(h) = &host_toggle {
+                                            let next = !shields_up;
+                                            sh_toggle.update(|s| s.update_site(h, |o| o.enabled = Some(next)));
+                                            rev += 1;
+                                            step(0);
+                                        }
+                                    },
+                                    if shields_up { "UP" } else { "DOWN" }
+                                }
+                            }
+                        }
+
+                        div { class: "sh-count-row",
+                            div { class: "sh-count-meta",
+                                div { class: "sh-num", "{tab_blocked}" }
+                                div { class: "sh-sub", "Trackers, ads & scripts blocked on this page" }
+                            }
+                            if tab_blocked > 0 {
+                                div {
+                                    class: "zbtn",
+                                    onclick: move |_| shields_show_list.toggle(),
+                                    if shields_show_list() { "Hide list" } else { "Details" }
+                                }
+                            }
+                        }
+
+                        if shields_show_list() && !tab_log.items.is_empty() {
+                            div { class: "sh-list",
+                                for item in tab_log.items.iter() {
+                                    div { class: "sh-list-item",
+                                        span { class: "sh-list-url", "{item.url}" }
+                                        span { class: "sh-list-kind", "{item.kind} · {item.reason.label()}" }
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "{ctl_class}",
+                            // Trackers & ads blocking
+                            div { class: "sh-ctl",
+                                div { class: "sh-label", "Trackers & ads blocking" }
+                                div { class: "sh-seg",
+                                    div {
+                                        class: if site_shields.ad_block == AdBlockLevel::Aggressive { "sh-seg-btn on" } else { "sh-seg-btn" },
+                                        onclick: move |_| {
+                                            if let Some(h) = &host_ad_agg {
+                                                sh_ad_agg.update(|s| s.update_site(h, |o| o.ad_block = Some(AdBlockLevel::Aggressive)));
+                                                rev += 1;
+                                                step(0);
+                                            }
+                                        },
+                                        "Aggressive"
+                                    }
+                                    div {
+                                        class: if site_shields.ad_block == AdBlockLevel::Standard { "sh-seg-btn on" } else { "sh-seg-btn" },
+                                        onclick: move |_| {
+                                            if let Some(h) = &host_ad_std {
+                                                sh_ad_std.update(|s| s.update_site(h, |o| o.ad_block = Some(AdBlockLevel::Standard)));
+                                                rev += 1;
+                                                step(0);
+                                            }
+                                        },
+                                        "Standard"
+                                    }
+                                    div {
+                                        class: if site_shields.ad_block == AdBlockLevel::Disabled { "sh-seg-btn on" } else { "sh-seg-btn" },
+                                        onclick: move |_| {
+                                            if let Some(h) = &host_ad_off {
+                                                sh_ad_off.update(|s| s.update_site(h, |o| o.ad_block = Some(AdBlockLevel::Disabled)));
+                                                rev += 1;
+                                                step(0);
+                                            }
+                                        },
+                                        "Disabled"
+                                    }
+                                }
+                            }
+
+                            // Upgrade connections to HTTPS
+                            div { class: "sh-ctl-row",
+                                div {
+                                    div { class: "sh-label", "Upgrade connections to HTTPS" }
+                                    div { class: "sh-hint", "Attempts HTTPS first, falls back on TLS failure" }
+                                }
+                                div {
+                                    class: if site_shields.upgrade_https { "sh-sw on" } else { "sh-sw" },
+                                    onclick: move |_| {
+                                        if let Some(h) = &host_https {
+                                            let next = !site_shields.upgrade_https;
+                                            sh_https.update(|s| s.update_site(h, |o| o.upgrade_https = Some(next)));
+                                            rev += 1;
+                                            step(0);
+                                        }
+                                    },
+                                    if site_shields.upgrade_https { "On" } else { "Off" }
+                                }
+                            }
+
+                            // Block scripts
+                            div { class: "sh-ctl-row",
+                                div {
+                                    div { class: "sh-label", "Block scripts" }
+                                    div { class: "sh-hint", "Stops page JavaScript from loading or running" }
+                                }
+                                div {
+                                    class: if site_shields.block_scripts { "sh-sw on" } else { "sh-sw" },
+                                    onclick: move |_| {
+                                        if let Some(h) = &host_scripts {
+                                            let next = !site_shields.block_scripts;
+                                            sh_scripts.update(|s| s.update_site(h, |o| o.block_scripts = Some(next)));
+                                            rev += 1;
+                                            step(0);
+                                        }
+                                    },
+                                    if site_shields.block_scripts { "On" } else { "Off" }
+                                }
+                            }
+
+                            // Block cookies
+                            div { class: "sh-ctl",
+                                div { class: "sh-label", "Block cookies" }
+                                div { class: "sh-seg",
+                                    div {
+                                        class: if site_shields.cookie_block == CookieBlockLevel::CrossSite { "sh-seg-btn on" } else { "sh-seg-btn" },
+                                        onclick: move |_| {
+                                            if let Some(h) = &host_ck_cross {
+                                                sh_ck_cross.update(|s| s.update_site(h, |o| o.cookie_block = Some(CookieBlockLevel::CrossSite)));
+                                                rev += 1;
+                                                step(0);
+                                            }
+                                        },
+                                        "Cross-site"
+                                    }
+                                    div {
+                                        class: if site_shields.cookie_block == CookieBlockLevel::All { "sh-seg-btn on" } else { "sh-seg-btn" },
+                                        onclick: move |_| {
+                                            if let Some(h) = &host_ck_all {
+                                                sh_ck_all.update(|s| s.update_site(h, |o| o.cookie_block = Some(CookieBlockLevel::All)));
+                                                rev += 1;
+                                                step(0);
+                                            }
+                                        },
+                                        "Block all"
+                                    }
+                                    div {
+                                        class: if site_shields.cookie_block == CookieBlockLevel::AllowAll { "sh-seg-btn on" } else { "sh-seg-btn" },
+                                        onclick: move |_| {
+                                            if let Some(h) = &host_ck_allow {
+                                                sh_ck_allow.update(|s| s.update_site(h, |o| o.cookie_block = Some(CookieBlockLevel::AllowAll)));
+                                                rev += 1;
+                                                step(0);
+                                            }
+                                        },
+                                        "Allow all"
+                                    }
+                                }
+                            }
+
+                            // Block fingerprinting
+                            div { class: "sh-ctl-row",
+                                div {
+                                    div { class: "sh-label", "Block fingerprinting" }
+                                    div { class: "sh-hint", "Canvas readback noise, 2ms timer, standard navigator. Audio/font farbling not yet enforced." }
+                                }
+                                div {
+                                    class: if site_shields.block_fingerprinting { "sh-sw on" } else { "sh-sw" },
+                                    onclick: move |_| {
+                                        if let Some(h) = &host_fp {
+                                            let next = !site_shields.block_fingerprinting;
+                                            sh_fp.update(|s| s.update_site(h, |o| o.block_fingerprinting = Some(next)));
+                                            rev += 1;
+                                            step(0);
+                                        }
+                                    },
+                                    if site_shields.block_fingerprinting { "On" } else { "Off" }
+                                }
+                            }
+
+                            div { class: "line" }
+
+                            // Block element picker & per-site custom cosmetic filters
+                            div { class: "sh-actions",
+                                div {
+                                    class: "sh-btn primary",
+                                    onclick: move |_| {
+                                        if is_web_site {
+                                            popout.set(Popout::None);
+                                            picker_confirm.set(None);
+                                            picker_hover.set(None);
+                                            picker_mode.set(true);
+                                            picker_start.start(active_tab_id);
+                                        }
+                                    },
+                                    "Block element"
+                                }
+                                if site_cosmetic_count > 0 {
+                                    div {
+                                        class: "sh-btn",
+                                        onclick: move |_| {
+                                            if let Some(h) = &host_clear {
+                                                let n = sh_clear.settings().site_cosmetic_filters_for(h).len();
+                                                sh_clear.update(|s| {
+                                                    s.clear_site_cosmetic_filters(h);
+                                                });
+                                                toast.set(Some(format!("Cleared {n} blocked element(s) for {h}")));
+                                                rev += 1;
+                                                step(0);
+                                            }
+                                        },
+                                        "Clear ({site_cosmetic_count})"
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "line" }
+                        div {
+                            class: "item",
+                            onclick: move |_| {
+                                popout.set(Popout::None);
+                                open_own("crust:settings#shields");
+                            },
+                            "Global Shields settings"
+                            span { "crust://settings#shields" }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Element Picker live hover bar
+        if picker_mode() {
+            {
+                let picker_cancel = Arc::clone(&picker);
+                let hover_text = picker_hover()
+                    .map(|(sel, lbl)| format!("{lbl}  ->  {sel}"))
+                    .unwrap_or_else(|| "Hover any element on the page and click to block it (Esc to cancel)".to_owned());
+                rsx! {
+                    div { class: "picker-bar",
+                        span { class: "sh-label", "Block element:" }
+                        span { class: "picker-sel", "{hover_text}" }
+                        div {
+                            class: "mbtn",
+                            onclick: move |_| {
+                                picker_cancel.stop();
+                                picker_mode.set(false);
+                                picker_hover.set(None);
+                            },
+                            "Cancel"
+                        }
+                    }
+                }
+            }
+        }
+
+        // Element Picker preview & confirm bar
+        if let Some((host, selector, label)) = picker_confirm() {
+            {
+                let sh_apply = Arc::clone(&shields);
+                let picker_apply = Arc::clone(&picker);
+                let picker_again = Arc::clone(&picker);
+                let active_tab_id = active();
+                let host_edit = host.clone();
+                let label_edit = label.clone();
+                let host_save = host.clone();
+                let sel_save = selector.clone();
+                rsx! {
+                    div { class: "picker-bar",
+                        span { class: "sh-label", "{host}##" }
+                        input {
+                            r#type: "text",
+                            value: "{selector}",
+                            oninput: move |e| {
+                                picker_confirm.set(Some((host_edit.clone(), e.value(), label_edit.clone())));
+                            },
+                        }
+                        div {
+                            class: "mbtn primary",
+                            onclick: move |_| {
+                                let clean = sel_save.trim().to_owned();
+                                if !clean.is_empty() {
+                                    let mut added = None;
+                                    sh_apply.update(|s| {
+                                        added = s.add_site_cosmetic_filter(&host_save, &clean);
+                                    });
+                                    if let Some(rule) = added {
+                                        picker_apply.push_hide(active_tab_id, clean);
+                                        toast.set(Some(format!("Blocked element: {rule}")));
+                                        rev += 1;
+                                    }
+                                }
+                                picker_confirm.set(None);
+                            },
+                            "Block"
+                        }
+                        div {
+                            class: "mbtn",
+                            onclick: move |_| {
+                                picker_confirm.set(None);
+                                picker_hover.set(None);
+                                picker_mode.set(true);
+                                picker_again.start(active_tab_id);
+                            },
+                            "Pick another"
+                        }
+                        div {
+                            class: "mbtn",
+                            onclick: move |_| picker_confirm.set(None),
+                            "Cancel"
+                        }
+                    }
+                }
             }
         }
 

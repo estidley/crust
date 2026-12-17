@@ -126,8 +126,8 @@
     // --- The document --------------------------------------------------------
     let written = null;
     extend(documentProto, {
-        get cookie() { return web ? ask("cookie") : ""; },
-        set cookie(text) { if (web) ask("cookie", String(text)); },
+        get cookie() { return web && allowCookies ? ask("cookie") : ""; },
+        set cookie(text) { if (web && allowCookies) ask("cookie", String(text)); },
         get location() { return place; },
         set location(url) { go(url, false); },
         get URL() { return here.href; },
@@ -177,7 +177,7 @@
     add("navigator", {
         userAgent: agent, appVersion: agent.replace("Mozilla/", ""), appName: "Netscape", appCodeName: "Mozilla", product: "Gecko",
         productSub: "20030107", vendor: "", platform: "Win32", language: "en-US", languages: ["en-US", "en"], onLine: true,
-        cookieEnabled: web, hardwareConcurrency: 4, maxTouchPoints: 0, webdriver: false, doNotTrack: "1", plugins: [], mimeTypes: [],
+        cookieEnabled: web && allowCookies, hardwareConcurrency: 4, deviceMemory: 4, maxTouchPoints: 0, webdriver: false, doNotTrack: "1", plugins: [], mimeTypes: [],
         pdfViewerEnabled: false, globalPrivacyControl: true, javaEnabled: () => false,
         sendBeacon(url, body) {
             fetch(url, { method: "POST", body, mode: "no-cors" });

@@ -1,7 +1,7 @@
     // Browser features the script engine doesn't have yet. These files run before a
     // page's own scripts. Most features are only added where they're missing, so
     // they step aside as the engine grows.
-    const { saved, web, agent, nativeEvent, worker, site, album } = globalThis.__crust;
+    const { saved, web, agent, nativeEvent, worker, site, album, fpBlock = true, fpSeed = 0, allowCookies = true } = globalThis.__crust;
     // Workers take this away from their scripts, but the code here still needs it.
     const { document } = globalThis;
     const tools = globalThis.__crust_tools;
@@ -60,7 +60,7 @@
         timeOrigin: began,
         timing: { navigationStart: began, fetchStart: began, responseStart: began, domLoading: began },
         navigation: { type: 0, redirectCount: 0 },
-        now: () => Date.now() - began,
+        now: () => { const t = Date.now() - began; return fpBlock ? Math.floor(t / 2) * 2 : t; },
         mark: (name, options) => mark("mark", String(name), options?.startTime ?? performance.now(), 0, options?.detail),
         measure(name, from, to) {
             const options = typeof from === "object" && from ? from : { start: from, end: to };

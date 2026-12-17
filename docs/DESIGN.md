@@ -170,7 +170,7 @@ Someone coming from Chrome should find every control without searching.
 - Follows the Windows light or dark setting.
 - Crust has its own name, icon and colors, and doesn't use Google's branding.
 
-The all-Rust version implements this Chrome-familiar toolbar, favorites bar, extensions pop-out, local profiles (with 14 curated 3-tone color themes, custom hex themes, and 12 original generated SVG avatars), 3-dot menu, keyboard shortcuts, and crust://settings / crust://extensions pages. See [the settings and menu spec](SETTINGS_SPEC.md) for the full layout, privacy-first exclusions, and follow-up roadmap.
+The all-Rust version implements this Chrome-familiar toolbar, favorites bar, Crust Shields toast button and Brave-style pop-down panel (with per-site toggles, expandable blocked list, interactive element picker, and global `crust://settings#shields` powered locally by `crates/blocker` / `adblock-rust`), extensions pop-out, local profiles (with 14 curated 3-tone color themes, custom hex themes, and 12 original generated SVG avatars), 3-dot menu, keyboard shortcuts, and `crust://settings` / `crust://extensions` pages. See [the settings and menu spec](SETTINGS_SPEC.md) for the full layout, privacy-first exclusions, fingerprinting enforcement boundaries, and follow-up roadmap (including bringing the same Shields panel to the CEF build).
 
 CEF's Chrome style provides this window, so the work is trimming it, not
 redrawing it.

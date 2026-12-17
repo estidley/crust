@@ -35,7 +35,9 @@ before signing in to anything with this version.
 ## Branches
 
 - `main` builds, and its tests pass. Everything finished is here.
-- Unfinished work gets a branch of its own. There is none right now.
+- Unfinished work gets a branch of its own. `privacy-defaults` turns off
+  Chromium's background services and reporting in the Chromium version by
+  default. [The design notes](DESIGN.md#privacy) list what it changes.
 
 ## Find your way around
 

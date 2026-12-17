@@ -55,8 +55,8 @@ Run the tests with `cargo test --workspace`.
 ### The all-Rust experiment
 
 `native/` is a separate, experimental Crust without Chromium: the page engine is
-Rust too. It opens many sites, but scripts run much slower and some features are
-missing. [The design notes](docs/DESIGN.md#the-all-rust-version) have the details
+Rust too. It opens faster and runs the script speed test as quickly, but some
+features that pages use are missing. [The design notes](docs/DESIGN.md#the-all-rust-version) have the details
 and measurements.
 
 ```powershell

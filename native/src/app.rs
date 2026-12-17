@@ -1,6 +1,7 @@
 //! Opens the window at once and gets the graphics ready behind it. Starting
 //! those takes most of the time that Crust needs to start.
 
+use crate::page;
 use crate::window::TOP;
 use anyrender::{RegisterResourceError, RenderContext, ResourceId, WindowHandle, WindowRenderer};
 use anyrender_vello::{VelloRendererOptions, VelloScenePainter, VelloWindowRenderer};
@@ -262,7 +263,10 @@ impl ApplicationHandler for App {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        // What asks for a new picture from here on may be too late for this round.
+        page::new_round();
         self.shell.proxy_wake_up(event_loop);
+        page::new_round();
     }
 }
 

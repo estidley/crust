@@ -251,14 +251,22 @@
         for (const node of nodes) {
             if (node?.nodeType !== 1 || !node.isConnected) continue;
             if (node.localName === "script") runScript(node);
-            else if (node.firstChild) for (const script of node.querySelectorAll("script")) runScript(script);
+            else if (node.firstElementChild) for (const script of node.querySelectorAll("script")) runScript(script);
         }
     };
     for (const name of ["appendChild", "insertBefore", "replaceChild", "append", "prepend", "replaceChildren", "before", "after", "replaceWith"]) {
         for (const proto of new Set([nodeProto, elementProto, documentProto])) {
             const own = Object.getOwnPropertyDescriptor(proto, name);
             if (typeof own?.value !== "function") continue;
-            Object.defineProperty(proto, name, { ...own, value(...nodes) {
+            // The most used ones take one new node, which is rarely a script or has one inside.
+            const one = ["appendChild", "insertBefore"].includes(name);
+            Object.defineProperty(proto, name, { ...own, value: one ? function (node, next) {
+                const added = node?.nodeType === 11 ? [...node.childNodes] : null;
+                const result = name === "appendChild" ? own.value.call(this, node) : own.value.call(this, node, next);
+                if (added) runScriptsIn(added);
+                else if (node.firstElementChild || node.localName === "script") runScriptsIn([node]);
+                return result;
+            } : function (...nodes) {
                 // A fragment is empty afterwards, so this has to come first.
                 const added = nodes.flatMap((node) => (node?.nodeType === 11 ? [...node.childNodes] : [node]));
                 const result = own.value.apply(this, nodes);

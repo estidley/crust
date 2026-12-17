@@ -49,11 +49,9 @@
         }
         report({ type: "childList", target: parent, addedNodes, removedNodes, attributeName: null, oldValue: null, previousSibling: null, nextSibling: null });
     };
-    const busy = () => observers.size > 0 || definitions.size > 0;
     const track = (proto, name, parents) => {
         const own = proto && Object.getOwnPropertyDescriptor(proto, name);
         const watch = (original) => function (...values) {
-            if (!busy()) return original.apply(this, values);
             const touched = [...new Set(parents.call(this, ...values).filter(Boolean))];
             const before = touched.map((parent) => [...parent.childNodes]);
             const result = original.apply(this, values);
@@ -65,17 +63,23 @@
     };
     const inside = function (...values) { return [this, ...values.map((value) => value?.parentNode)]; };
     const beside = function (...values) { return [this.parentNode, ...values.map((value) => value?.parentNode)]; };
-    for (const proto of new Set([nodeProto, elementProto, documentProto])) {
-        for (const name of ["appendChild", "insertBefore", "replaceChild", "removeChild", "append", "prepend", "replaceChildren", "innerHTML", "textContent"]) track(proto, name, inside);
-        for (const name of ["before", "after", "remove", "replaceWith"]) track(proto, name, beside);
-    }
+    let tracking = false;
+    /** Following every change takes time, so it starts with the first page script that needs it. */
+    const trackChanges = () => {
+        if (tracking) return;
+        tracking = true;
+        for (const proto of new Set([nodeProto, elementProto, documentProto])) {
+            for (const name of ["appendChild", "insertBefore", "replaceChild", "removeChild", "append", "prepend", "replaceChildren", "innerHTML", "textContent"]) track(proto, name, inside);
+            for (const name of ["before", "after", "remove", "replaceWith"]) track(proto, name, beside);
+        }
+    };
     /** `elements.js` acts on some attributes. */
     let noticed = () => {};
     for (const name of ["setAttribute", "removeAttribute"]) {
         const original = elementProto[name];
         elementProto[name] = function (key, value) {
             key = String(key);
-            if (!busy()) {
+            if (!tracking) {
                 original.call(this, key, value);
                 return noticed(this, key);
             }
@@ -95,6 +99,7 @@
         observe(target, options = {}) {
             this.#targets.set(target, options);
             observers.add(this);
+            trackChanges();
         }
         disconnect() {
             this.#targets.clear();
@@ -138,6 +143,7 @@
             define(name, type) {
                 if (definitions.has(name) || names.has(type)) throw new DOMException(`${name} is already defined`, "NotSupportedError");
                 definitions.set(name, { type, watched: [...(type.observedAttributes ?? [])] });
+                trackChanges();
                 names.set(type, name);
                 for (const element of document.querySelectorAll(name)) {
                     upgrade(element);

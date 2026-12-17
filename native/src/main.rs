@@ -6,6 +6,7 @@ mod app;
 mod asks;
 mod bridge;
 mod cookies;
+mod memory;
 mod net;
 mod page;
 mod shelf;
@@ -27,6 +28,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::{env, fs};
 use tokio::runtime::Runtime;
+
+#[global_allocator]
+static MEMORY: memory::Memory = memory::Memory;
 
 const ICON: &[u8] = include_bytes!("../../assets/brand/crust/256.png");
 

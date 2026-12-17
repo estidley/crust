@@ -48,6 +48,20 @@ adds them in JavaScript before a page's own scripts run. Where that takes more
 than JavaScript, such as `fetch`, cookies or `WebSocket`, it sends a message to
 `src/bridge.rs`. `src/asks.rs` decides what scripts may read from other sites.
 
+**How scripts got fast.** `boa/` holds the parts of Boa that Crust changes:
+
+- `engine/src/vm/jit/` turns hot loops and number functions into machine code
+  with [Cranelift](https://cranelift.dev), which is Rust too. The rest still runs
+  in Boa's interpreter, and compiled code hands back to it whenever something
+  unexpected happens. Its tests run every script both ways and compare the
+  answers, including 400 random programs.
+- Joining text, sorting, adding to lists, looking up properties and calling
+  built-in functions take fewer steps.
+- Garbage is collected less often.
+
+`src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
+each time.
+
 **What it can't do yet.**
 
 - Shadow DOM, canvas, WebGL, WebAssembly, workers, video, sound and IndexedDB.
@@ -60,34 +74,37 @@ than JavaScript, such as `fetch`, cookies or `WebSocket`, it sends a message to
 
 **How it compares.** Measured on 17 December 2026, on one Windows 11 computer.
 One browser at a time, fresh profiles, the same pages, and a window of 1280 by
-900. The script test is the average of three rounds, the rest is one.
+900. The script test is the average of five rounds, the rest is one.
 
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | **27** | 20 |
-| Script speed test | **60 ms** | 1,700 ms |
-| Window opens | about 400 ms | **about 110 ms** |
-| Memory, example.com | 122 MB | **109 MB** |
-| Memory, Hacker News | 126 MB | **111 MB** |
-| Memory, the Rust book | 138 MB | **127 MB** |
-| Memory, a GitHub page | **223 MB** | 263 MB |
-| Size on disk | 423 MB | **61 MB** |
+| Script speed test | 57 ms | **56 ms** |
+| Window opens | about 390 ms | **about 110 ms** |
+| Memory, example.com | 121 MB | **111 MB** |
+| Memory, Hacker News | 124 MB | **113 MB** |
+| Memory, the Rust book | 139 MB | **135 MB** |
+| Memory, a GitHub page | **226 MB** | 262 MB |
+| Size on disk | 423 MB | **70 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
-in about half a second later. `src/app.rs` does this. The 110 ms is the middle of
-seven starts. Two were much slower, at 0.4 and 1.4 seconds. The 400 ms for
-Chromium came from an earlier, coarser test.
+in about half a second later. `src/app.rs` does this. Both times are the middle of
+eleven starts. The first start after a break is slower, at 0.3 seconds for this
+version and up to 1.3 seconds for Chromium.
+
+The script test has five parts, and each version wins some. This one is faster at
+long loops (20 ms against 29) and sorting (10 against 17). Chromium is faster at
+building text (6 ms against 14) and changing the page (2 against 9). Scripts that
+mostly use objects and classes gain less from compiling, so a busy web app still
+runs faster in Chromium.
 
 Scripts aren't what makes the GitHub page heavy: without them it needs just as
 much. Styles and pictures take about 45 MB each, and most of the rest is in the
 engine's layout and drawing.
 
-Chromium turns scripts into machine code and Boa doesn't, which explains most of
-the speed difference. Only a faster script engine can close it.
-
 **The way forward.** The Chromium version stays the everyday browser. This one
-could replace it when it has a script engine that makes machine code, keeps
-pages in their own processes, and passes the same tests.
+could replace it when it keeps pages in their own processes and passes the same
+tests.
 
 ## Look and feel
 

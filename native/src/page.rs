@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Context;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
@@ -87,31 +88,47 @@ pub struct Surroundings {
 }
 
 /// What a page may do with the window: everything but running it.
-struct PageShell(Arc<dyn ShellProvider>);
+struct PageShell {
+    window: Arc<dyn ShellProvider>,
+    /// The round in which it last asked for a new picture.
+    asked: AtomicU64,
+}
+
+/// Counts how often the window has looked at what it was asked for.
+static ROUND: AtomicU64 = AtomicU64::new(1);
+
+/// Lets pages ask for a new picture again.
+pub fn new_round() {
+    ROUND.fetch_add(1, Ordering::SeqCst);
+}
 
 impl ShellProvider for PageShell {
     fn request_redraw(&self) {
-        self.0.request_redraw();
+        // Scripts change pages thousands of times in a row. The first time is enough.
+        let round = ROUND.load(Ordering::SeqCst);
+        if self.asked.swap(round, Ordering::SeqCst) != round {
+            self.window.request_redraw();
+        }
     }
 
     fn set_cursor(&self, icon: Option<CursorIcon>) {
-        self.0.set_cursor(icon);
+        self.window.set_cursor(icon);
     }
 
     fn set_ime_enabled(&self, is_enabled: bool) {
-        self.0.set_ime_enabled(is_enabled);
+        self.window.set_ime_enabled(is_enabled);
     }
 
     fn set_ime_cursor_area(&self, x: f32, y: f32, width: f32, height: f32) {
-        self.0.set_ime_cursor_area(x, y, width, height);
+        self.window.set_ime_cursor_area(x, y, width, height);
     }
 
     fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
-        self.0.request_clipboard_text()
+        self.window.request_clipboard_text()
     }
 
     fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-        self.0.set_clipboard_text(text)
+        self.window.set_clipboard_text(text)
     }
 }
 
@@ -185,7 +202,10 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),
         navigation_provider: Some(Arc::new(links)),
-        shell_provider: Some(Arc::new(PageShell(shell))),
+        shell_provider: Some(Arc::new(PageShell {
+            window: shell,
+            asked: AtomicU64::new(0),
+        })),
         html_parser_provider: Some(Arc::new(HtmlProvider)),
         font_ctx: Some(fonts),
         ua_stylesheets: vec![

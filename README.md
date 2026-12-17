@@ -33,7 +33,8 @@ their memory back, and there are no AI features and no tracking.
 | Web engine | Chromium, through the [Chromium Embedded Framework](https://github.com/chromiumembedded/cef) |
 | Filter engine | Brave's [adblock-rust](https://github.com/brave/adblock-rust) |
 
-[The design notes](docs/DESIGN.md) explain why, and what comes next.
+[The design notes](docs/DESIGN.md) explain why, and what comes next. Working on
+Crust? Start with [the handoff guide](docs/HANDOFF.md).
 
 ## Build
 
@@ -72,5 +73,8 @@ cargo run --package crust-blocker --example check -- easylist.txt https://exampl
 
 ## Credits
 
-Crust builds on [Chromium](https://www.chromium.org), CEF and adblock-rust, each
-under its own license. It is not affiliated with Google.
+Crust builds on [Chromium](https://www.chromium.org), CEF and adblock-rust. The
+all-Rust version builds on [Blitz](https://github.com/DioxusLabs/blitz),
+[Boa](https://github.com/boa-dev/boa), [Stylo](https://github.com/servo/stylo) and
+[Wasmtime](https://wasmtime.dev), and includes changed copies of parts of Blitz
+and Boa. Each is under its own license. Crust is not affiliated with Google.

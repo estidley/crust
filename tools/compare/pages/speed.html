@@ -1,0 +1,10 @@
+<!doctype html><title>working</title><body><pre id=o style="font-size:30px;white-space:pre-wrap"></pre><div id=b></div><script>
+var now=function(){return Date.now()},R={};
+function time(n,f){var t=now();f();R[n]=Math.round((now()-t)*10)/10}
+time("fib",function(){function f(n){return n<2?n:f(n-1)+f(n-2)}f(27)});
+time("loop",function(){var x=0;for(var i=0;i<10000000;i++)x=(x+i*3)%1000003;window.x=x});
+time("sort",function(){var a=[];for(var i=0;i<100000;i++)a.push((i*7919)%30011);a.sort(function(p,q){return p-q})});
+time("text",function(){var s="";for(var i=0;i<100000;i++)s+=i.toString(36);window.n=s.split("a").length});
+time("dom",function(){var b=document.getElementById("b");for(var i=0;i<1500;i++){var d=document.createElement("span");d.className="k"+(i%9);d.textContent=i+" ";b.appendChild(d)}window.m=b.querySelectorAll(".k3").length});
+document.getElementById("o").textContent=JSON.stringify(R);fetch("/report?"+encodeURIComponent(JSON.stringify(R)));
+</script></body>

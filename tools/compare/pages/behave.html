@@ -1,0 +1,57 @@
+<!doctype html><html><head><title>behave</title><base href="/"><style>#late{width:9px}</style>
+<link rel="stylesheet" href="data:text/css,p{color:red}"></head><body>
+<button id=b onclick="window.inl=(window.inl||0)+1">b</button><form id=f action="/x?old=1"><input name=q value="a b"><input type=checkbox name=c checked><select name=s><option value=1>1<option value=2 selected>2</select></form>
+<a id=h href="#late">hash</a><div id=late>late</div><pre id=o></pre>
+<script>
+var R=[],P=[];
+function T(n,f){P.push(Promise.resolve().then(f).then(function(v){R.push((v===true?"ok   ":"FAIL ")+n+(v===true?"":" -> "+JSON.stringify(v)))},function(e){R.push("FAIL "+n+" !! "+(e&&e.message||e))}))}
+var L=location.origin;
+function wait(t,e){return new Promise(function(y,n){t.addEventListener(e,function(x){y(x)});setTimeout(function(){n(new Error("no "+e))},4000)})}
+T("performance",()=>{performance.mark("a");return performance.now()>=0&&performance.getEntriesByName("a").length===1});
+T("random",()=>{let a=crypto.getRandomValues(new Uint8Array(40));return new Set(a).size>20&&/^[0-9a-f-]{36}$/.test(crypto.randomUUID())});
+T("fetch json",async()=>(await (await fetch("/echo?j=1")).json()).method==="GET");
+T("fetch post json",async()=>{let r=await fetch("/echo",{method:"POST",headers:{"Content-Type":"application/json","X-A":"1"},body:JSON.stringify({a:"é"})});let j=await r.json();return j.method==="POST"&&j.body==='{"a":"é"}'&&j.headers["x-a"]==="1"&&r.headers.get("x-reply")==="yes"});
+T("fetch 404",async()=>{let r=await fetch("/nothing-here");return r.status===404&&!r.ok});
+T("fetch bytes",async()=>{let b=new Uint8Array(await (await fetch("/bytes")).arrayBuffer());return b.length===256&&b[200]===200});
+T("fetch abort",async()=>{let c=new AbortController;let p=fetch("/slow",{signal:c.signal});c.abort();try{await p}catch(e){return e.name==="AbortError"}});
+T("cors refused",async()=>{try{await fetch(OTHER+"/echo");return "read it"}catch(e){return e instanceof TypeError}});
+T("cors allowed",async()=>(await (await fetch(OTHER+"/cors")).json()).headers.origin===L);
+T("cors no cookies",async()=>!(await (await fetch(OTHER+"/cors",{credentials:"include"})).json()).headers.cookie);
+T("preflight allowed",async()=>(await (await fetch(OTHER+"/cors",{method:"PUT",headers:{"x-token":"1"},body:"z"})).json()).method==="PUT");
+T("preflight refused",async()=>{try{await fetch(OTHER+"/cors",{method:"DELETE"});return "sent"}catch(e){return true}});
+T("form data",async()=>{let d=new FormData;d.append("a","1");d.append("f",new File(["hi"],"x.txt",{type:"text/plain"}));let j=await (await fetch("/echo",{method:"POST",body:d})).json();return j.body.includes('filename="x.txt"')&&j.headers["content-type"].startsWith("multipart/form-data")});
+T("xhr",()=>new Promise((y)=>{let x=new XMLHttpRequest;x.open("POST","/echo");x.setRequestHeader("x-b","2");x.responseType="json";x.onload=()=>y(x.status===200&&x.response.headers["x-b"]==="2"&&x.getResponseHeader("X-Reply")==="yes");x.onerror=()=>y("error");x.send("a=1")}));
+T("cookies",async()=>{document.cookie="js=1; path=/";let j=await (await fetch("/echo")).json();return document.cookie.includes("js=1")&&!document.cookie.includes("secret")&&j.headers.cookie.includes("secret=1")&&j.headers.cookie.includes("js=1")});
+T("websocket",async()=>{let w=new WebSocket(L.replace("http","ws")+"/socket");await wait(w,"open");w.send("hé");let m=await wait(w,"message");w.close();let c=await wait(w,"close");return m.data==="echo hé"&&c.wasClean});
+T("added script",async()=>{let s=document.createElement("script");s.src="/added.js";let p=wait(s,"load");document.head.appendChild(s);await p;return window.addedBy==="/added.js"});
+T("added inline script",()=>{let s=document.createElement("script");s.textContent="window.inl2=5";document.body.append(s);return window.inl2===5});
+T("script error event",async()=>{let s=document.createElement("script");s.src="/no.js";let p=wait(s,"error");document.head.appendChild(s);await p;return true});
+T("module import",async()=>(await import("/mod.js")).x===7);
+T("image load",async()=>{let i=new Image;let p=wait(i,"load");i.src="/pic.png";await p;return i.complete&&i.naturalWidth===3&&i.naturalHeight===2});
+T("image error",async()=>{let i=new Image;let p=wait(i,"error");i.src="/none.png";await p;return true});
+T("added style",async()=>{let l=document.createElement("link");l.rel="stylesheet";l.href="/late.css";let p=wait(l,"load");document.head.append(l);await p;await new Promise(r=>setTimeout(r,60));return getComputedStyle(late).width==="77px"||getComputedStyle(late).width});
+T("inline handler",()=>{b.click();return window.inl===1});
+T("form data of form",()=>new URLSearchParams(new FormData(f)).toString()==="q=a+b&c=on&s=2"||new URLSearchParams(new FormData(f)).toString());
+T("submit event",()=>{let n=0;f.addEventListener("submit",e=>{n++;e.preventDefault()});f.requestSubmit();return n===1});
+T("pushState",()=>{let n=history.length;history.pushState({a:1},"","/behave.html?p=2");let ok=location.search==="?p=2"&&history.state.a===1&&history.length===n+1;history.replaceState(null,"","/behave.html");return ok});
+T("hash",async()=>{let p=new Promise(y=>window.addEventListener("hashchange",()=>y(location.hash)));location.hash="late";return await p==="#late"});
+T("template",()=>{let t=document.createElement("template");t.innerHTML="<p>1</p><p>2</p>";return t.content.childNodes.length===2&&t.content.cloneNode(true).querySelectorAll("p").length===2&&t.innerHTML==="<p>1</p><p>2</p>"});
+T("insertAdjacentHTML",()=>{let d=document.createElement("div");d.innerHTML="<i>m</i>";d.firstChild.insertAdjacentHTML("beforebegin","<b>1</b>");d.insertAdjacentHTML("beforeend","<u>2</u>");return d.innerHTML==="<b>1</b><i>m</i><u>2</u>"||d.innerHTML});
+T("table rows",()=>{let t=document.createElement("tbody");t.insertAdjacentHTML("beforeend","<tr><td>1</td></tr>");return t.querySelectorAll("td").length===1});
+T("tree walker",()=>{let d=document.createElement("div");d.innerHTML="<p>a<b>b</b></p><p>c</p>";let w=document.createTreeWalker(d,4),s="";while(w.nextNode())s+=w.currentNode.data||w.currentNode.textContent;return s==="abc"||s});
+T("instanceof",()=>f instanceof HTMLFormElement&&!(f instanceof HTMLInputElement)&&document.createTextNode("")instanceof Text);
+T("custom element",()=>{let n="";customElements.define("x-y",class extends HTMLElement{static observedAttributes=["a"];connectedCallback(){n+="c"}disconnectedCallback(){n+="d"}attributeChangedCallback(k,o,v){n+=v}});let d=document.createElement("div");d.innerHTML="<x-y a=1></x-y>";document.body.append(d);d.firstChild.setAttribute("a","2");d.remove();return n==="1c2d"||n});
+T("mutation observer",async()=>{let d=document.createElement("div"),n=0;new MutationObserver(r=>{n+=r.length}).observe(d,{childList:true,attributes:true});d.append("x");d.setAttribute("q","1");await new Promise(r=>setTimeout(r,20));return n===2||n});
+T("event objects",()=>{let n=0,o={handleEvent(e){n+=e.type.length}};b.addEventListener("zz",o,{once:true});b.dispatchEvent(new Event("zz"));b.dispatchEvent(new Event("zz"));return n===2});
+T("abort listener",()=>{let c=new AbortController,n=0;b.addEventListener("yy",()=>n++,{signal:c.signal});b.dispatchEvent(new Event("yy"));c.abort();b.dispatchEvent(new Event("yy"));return n===1});
+T("matchMedia",()=>matchMedia("(min-width: 300px)").matches&&!matchMedia("(max-width: 300px)").matches&&matchMedia("not print").matches&&matchMedia("screen and (prefers-color-scheme: light)").matches);
+T("rAF moves",()=>new Promise(y=>requestAnimationFrame(a=>requestAnimationFrame(c=>y(c>a||[a,c])))));
+T("DOMParser",()=>{let d=new DOMParser().parseFromString("<title>t</title><p id=q>x</p>","text/html");return d.title==="t"&&d.getElementById("q").textContent==="x"});
+T("blob url",async()=>(await (await fetch(URL.createObjectURL(new Blob(["abc"])))).text())==="abc");
+T("postMessage",async()=>{let p=wait(window,"message");postMessage({a:1},"*");return (await p).data.a===1});
+T("storage",()=>{localStorage.x="1";localStorage.setItem("y",2);return localStorage.length>=2&&localStorage.y==="2"&&Object.keys(localStorage).includes("x")});
+T("sync xhr",()=>{let x=new XMLHttpRequest;x.open("GET","/echo",false);x.send();return JSON.parse(x.responseText).method==="GET"});
+T("range fragment",()=>document.createRange().createContextualFragment("<p>1</p>").childNodes.length===1);
+T("bridge is hidden",()=>typeof __blitz_fetch_sync==="undefined"&&typeof __blitz_send_message==="undefined"&&typeof __crust==="undefined");
+Promise.all(P).then(()=>{R.sort();let bad=R.filter(x=>x[0]==="F");o.textContent=R.join("\n");fetch("/report?"+encodeURIComponent((R.length-bad.length)+" of "+R.length+" | "+bad.join(" ; ")))});
+</script></body></html>

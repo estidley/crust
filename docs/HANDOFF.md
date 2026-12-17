@@ -23,10 +23,10 @@ less memory.
 
 | Goal | State |
 |---|---|
-| Script speed | Reached: 56 ms, Chromium 57 ms |
+| Script speed | Even: 60 ms, Chromium 59 ms, which is less than rounds differ |
 | Window opens | Reached: about 110 ms |
 | Page features | Reached: 27 of 27 |
-| Memory | Better on three of the four pages measured. A GitHub page needs 262 MB, Chromium 226 MB |
+| Memory | Better on simple pages. A GitHub page needs 303 MB, Chromium 231 MB |
 
 [The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
 list of what doesn't work yet. Read the part about pages sharing one process
@@ -103,8 +103,8 @@ measure something. Use a release build, and let nothing compile meanwhile.
 The GitHub page is the one to measure. Styles and pictures take about 45 MB each,
 and scripts add almost nothing.
 
-Workers are worth a look too. In a single run, the `worker` page needed 197 MB,
-and 141 MB in Chromium.
+Workers are worth a look too. The `worker` page needs 194 MB, and 144 MB in
+Chromium.
 
 ### 2. Make more kinds of scripts fast
 
@@ -114,12 +114,15 @@ nanoseconds:
 
 | Step | Chromium | All-Rust |
 |---|---|---|
-| Write to a `Float32Array` | 1 | 110 |
-| `Math.cos` | 21 | 170 |
-| Call a method that changes its object | 3 | 650 |
-| Make an object of a class | 4 | 2040 |
+| Write to a `Float32Array` | 1 | 10 to 30 |
+| `Math.cos` | 21 | 90 |
+| A WebGL call, such as `uniform4f` | 35 | 200 |
+| Call a method that changes its object | 3 | 450 |
+| Make an object of a class | 4 | 750 |
 
-The compiler in `native/boa/engine/src/vm/jit` leaves these to the interpreter.
+The compiler in `native/boa/engine/src/vm/jit` calls back into Rust for these, or
+leaves them to the interpreter. It compiles loops, and functions that only use
+numbers. Compiling whole functions that use objects would help the most.
 
 ### 3. Compare again
 

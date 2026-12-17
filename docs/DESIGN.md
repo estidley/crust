@@ -58,6 +58,9 @@ than JavaScript, such as `fetch`, cookies or `WebSocket`, it sends a message to
 - Joining text, sorting, adding to lists, looking up properties and calling
   built-in functions take fewer steps.
 - Garbage is collected less often.
+- Lists, typed arrays, and properties that an object gets in its constructor
+  skip the general rules when nothing special is involved. So do calls to `Math`,
+  canvas and WebGL functions.
 
 **WebAssembly.** [Wasmtime](https://wasmtime.dev) turns it into machine code, with
 the same Cranelift. `src/wasm.rs` and `src/web/wasm.js` connect it to pages. In a
@@ -120,18 +123,20 @@ each time.
 
 **How it compares.** Measured on 17 December 2026, on one Windows 11 computer.
 One browser at a time, fresh profiles, the same pages, and a window of 1280 by
-900. The script test is the average of five rounds, the rest is one.
+900. The script test is the middle of at least five rounds, the rest is one or two.
 
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | 27 | 27 |
-| Script speed test | 57 ms | **56 ms** |
+| Script speed test | 59 ms | 60 ms |
+| WebGL, 3,000 cubes | **165 frames a second** | 120 |
 | Window opens | about 390 ms | **about 110 ms** |
-| Memory, example.com | 121 MB | **111 MB** |
-| Memory, Hacker News | 124 MB | **113 MB** |
+| Memory, example.com | 122 MB | **114 MB** |
+| Memory, Hacker News | 126 MB | **117 MB** |
 | Memory, the Rust book | 139 MB | **135 MB** |
-| Memory, a GitHub page | **226 MB** | 262 MB |
-| Size on disk | 423 MB | **83 MB** |
+| Memory, a GitHub page | **231 MB** | 303 MB |
+| Memory, a page with workers | **144 MB** | 194 MB |
+| Size on disk | 423 MB | **85 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in about half a second later. `src/app.rs` does this. Both times are the middle of
@@ -139,8 +144,9 @@ eleven starts. The first start after a break is slower, at 0.3 seconds for this
 version and up to 1.3 seconds for Chromium.
 
 The script test has five parts, and each version wins some. This one is faster at
-long loops (20 ms against 29) and sorting (10 against 17). Chromium is faster at
-building text (6 ms against 14) and changing the page (2 against 9). Scripts that
+long loops (21 ms against 30) and sorting (11 against 18). Chromium is faster at
+building text (6 ms against 15) and changing the page (2 against 10). Single
+rounds took between 55 and 76 ms here, and between 57 and 67 in Chromium. Scripts that
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 

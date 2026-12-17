@@ -94,6 +94,8 @@ fn run(
         module,
         code,
     } = job;
+    let web = matches!(url.scheme(), "http" | "https");
+    let site = web.then(|| url.origin().ascii_serialization());
     let mut ready = HashMap::new();
     let code = match code {
         Some(code) if module => {
@@ -128,7 +130,7 @@ fn run(
     let mut script = ScriptDocument::from_markup("", config).with_fetcher(scripts);
     prepare(
         &mut script,
-        &json!({ "saved": {}, "web": true, "worker": { "name": name, "module": module } }),
+        &json!({ "saved": {}, "web": true, "site": site, "worker": { "name": name, "module": module } }),
         MOST_LOOPS,
     );
     let complain = |script: &mut ScriptDocument| {

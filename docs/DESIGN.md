@@ -68,15 +68,19 @@ Chromium.
 `src/worker.rs`. `src/web/worker.js` copies the messages between a worker and its
 page. Shared memory, message channels and shared workers are missing.
 
+**IndexedDB.** `src/database.rs` keeps each site's records in order and can undo
+a transaction. `src/web/database.js` has the rules. On a page with 37 checks, only
+the moment at which one event arrives differs from Chromium.
+
 `src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
 each time.
 
 **What it can't do yet.**
 
-- Shadow DOM, canvas, WebGL, video, sound and IndexedDB.
+- Shadow DOM, canvas, WebGL, video and sound.
 - Downloads, file uploads, extensions, printing, and questions that pages ask in
   a pop-up window.
-- Remember cookies and `localStorage` after it closes.
+- Remember cookies, `localStorage` and databases after it closes.
 - Keep pages apart. They run in the same process as the window, so a page that
   crashes or hangs takes all of Crust with it. It also ignores a site's content
   security policy. **Don't sign in to anything important with it.**
@@ -87,7 +91,7 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 
 | | Chromium version | All-Rust version |
 |---|---|---|
-| Page features that work, of 27 | **27** | 22 |
+| Page features that work, of 27 | **27** | 23 |
 | Script speed test | 57 ms | **56 ms** |
 | Window opens | about 390 ms | **about 110 ms** |
 | Memory, example.com | 121 MB | **111 MB** |

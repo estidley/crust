@@ -156,6 +156,14 @@ impl Mailbox {
                 module,
                 code,
             } => {
+                // The page can pretend to be elsewhere with `<base>`, but only Crust knows.
+                let own = url.origin() == page.origin() || url.scheme() == "data";
+                if !own && code.is_none() {
+                    let error = "A worker has to come from the same site";
+                    self.postman.say(json!({ "id": id, "error": error }));
+                    return None;
+                }
+                let url = if own { url } else { page.clone() };
                 let job = Job {
                     id,
                     url,

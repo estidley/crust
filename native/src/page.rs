@@ -37,6 +37,7 @@ const WEB: &str = concat!(
     include_str!("web/browser.js"),
     include_str!("web/wasm.js"),
     include_str!("web/worker.js"),
+    include_str!("web/database.js"),
     "})();",
 );
 /// Pages run in Crust's own window, so a script that never ends has to be cut off.
@@ -245,7 +246,8 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         names: module_names(&script, &url),
     };
     let mut script = script.with_fetcher(scripts);
-    let about = json!({ "saved": serde_json::from_str::<Value>(&saved).unwrap_or_default(), "web": is_web(&url) });
+    let about = json!({ "saved": serde_json::from_str::<Value>(&saved).unwrap_or_default(), "web": is_web(&url),
+        "site": is_web(&url).then_some(&site) });
     prepare(&mut script, &about, MOST_LOOPS);
     script.execute_scripts();
 

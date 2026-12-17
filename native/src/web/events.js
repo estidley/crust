@@ -16,9 +16,12 @@
     }
     Object.assign(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 });
     Event.prototype = nativeEvent;
+    /** For objects outside the page whose events also go to another object. */
+    const parents = new WeakMap();
     const pathFrom = (target) => {
         const path = [target];
-        for (let node = target?.parentNode; node; node = node.parentNode) path.push(node);
+        const next = (node) => parents.get(node) ?? node.parentNode;
+        for (let node = next(target); node; node = next(node)) path.push(node);
         if (path.at(-1) === document) path.push(globalThis);
         return path;
     };
@@ -129,6 +132,8 @@
             if (typeof callback === "function") callback.call(target, event);
             else callback.handleEvent(event);
         } catch (error) {
+            const own = state.get(event);
+            if (own) own.threw = true;
             if (event.type === "error") later(() => { throw error; });
             else complain(error);
         }

@@ -6,6 +6,7 @@ mod app;
 mod asks;
 mod bridge;
 mod cookies;
+mod database;
 mod memory;
 mod net;
 mod page;

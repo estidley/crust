@@ -175,7 +175,7 @@ impl Node {
     fn write_outer_html_in_style(&self, writer: &mut String, opts: SerializeOpts, nesting: usize) {
         const INDENT: &str = "  ";
         let style = opts.style;
-        let has_children = !self.children.is_empty();
+        let has_children = !self.dom_children().is_empty();
         let current_color = opts
             .resolve_current_color
             .then(|| self.primary_styles())
@@ -185,7 +185,11 @@ impl Node {
 
         match &self.data {
             NodeData::Document(_) => {}
-            NodeData::Comment { .. } => {}
+            NodeData::Comment { contents } => {
+                writer.push_str("<!--");
+                writer.push_str(contents);
+                writer.push_str("-->");
+            }
             NodeData::AnonymousBlock(_) => {}
             // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
             NodeData::Text(data) => {
@@ -195,7 +199,7 @@ impl Node {
                     }
                 }
                 let in_raw_text_element = self
-                    .parent
+                    .dom_parent()
                     .and_then(|id| self.tree()[id].data.downcast_element())
                     .is_some_and(|el| {
                         // Documents are parsed with scripting disabled, so `<noscript>` is not raw text
@@ -290,7 +294,8 @@ impl Node {
                 {
                     writer.push_str(" style=\"background-color:initial!important\"");
                 }
-                if !has_children {
+                // Only XML has tags that close themselves. In HTML this would be an open tag.
+                if !has_children && opts.xml_namespaces {
                     writer.push_str(" /");
                 }
                 writer.push('>');
@@ -298,8 +303,12 @@ impl Node {
                     writer.push('\n');
                 }
 
-                if has_children {
-                    for &child_id in &self.children {
+                let has_end_tag = match opts.xml_namespaces {
+                    true => has_children,
+                    false => data.name.ns != ns!(html) || !is_void(&data.name.local),
+                };
+                if has_end_tag {
+                    for &child_id in self.dom_children() {
                         self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
                     }
 
@@ -320,6 +329,31 @@ impl Node {
     }
 }
 
+/// Whether an HTML element never has anything in it, and so has no end tag.
+fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "br"
+            | "col"
+            | "embed"
+            | "frame"
+            | "hr"
+            | "img"
+            | "input"
+            | "keygen"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
 #[cfg(all(test, feature = "svg"))]
 mod tests {
     use markup5ever::{LocalName, Namespace, Prefix, QualName, local_name, ns};
@@ -328,6 +362,21 @@ mod tests {
 
     fn qual_name(prefix: Option<&str>, ns: Namespace, local: &str) -> QualName {
         QualName::new(prefix.map(Prefix::from), ns, LocalName::from(local))
+    }
+
+    #[test]
+    fn empty_html_elements_have_an_end_tag() {
+        let mut doc = BaseDocument::new(DocumentConfig::default());
+        let [parent, empty, void] = ["div", "p", "br"].map(|name| {
+            let name = qual_name(None, ns!(html), name);
+            doc.create_node(NodeData::Element(Box::new(ElementData::new(name, vec![]))))
+        });
+        let mut mutator = doc.mutate();
+        let comment = mutator.create_comment_node("note");
+        mutator.append_children(parent, &[empty, void, comment]);
+        drop(mutator);
+        let html = doc.nodes[parent].outer_html();
+        assert_eq!(html, "<div><p></p><br><!--note--></div>");
     }
 
     #[test]

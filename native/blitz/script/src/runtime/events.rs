@@ -118,7 +118,7 @@ impl ScriptRuntime {
                         break;
                     }
                 }
-                stack.extend(node.children.iter().rev().copied());
+                stack.extend(node.dom_children().iter().rev().copied());
             }
             code
         };
@@ -180,6 +180,31 @@ impl ScriptRuntime {
         let context = &mut self.context;
         let on_name = JsString::from(format!("on{name}"));
 
+        // What happens to a control concerns only the tree that it is in.
+        let composed = !matches!(
+            name,
+            "change"
+                | "select"
+                | "submit"
+                | "reset"
+                | "toggle"
+                | "load"
+                | "error"
+                | "scroll"
+                | "scrollend"
+        );
+        let has_shadows = ctx.doc.borrow().has_shadow_roots();
+        let (path, stays_inside) = if has_shadows {
+            ctx.doc.borrow().event_path(chain, composed)
+        } else {
+            (Vec::new(), false)
+        };
+        let chain: Vec<NodeId> = match has_shadows {
+            true => path.iter().map(|(node_id, _)| *node_id).collect(),
+            false => chain.to_vec(),
+        };
+        let chain = chain.as_slice();
+
         // Fast path: bail if no listener of this type could possibly be registered
         let may_have_listeners = {
             let state = ctx.state.borrow();
@@ -206,6 +231,10 @@ impl ScriptRuntime {
 
         let target: JsValue = node_wrapper(&ctx, chain[0], context).into();
         let event_obj = make_event(&ctx, &target, context);
+        crate::dom::define_value(&event_obj, "composed", composed.into(), context);
+        if let Some(event) = event_obj.downcast_ref::<EventRef>() {
+            event.origin.set(chain.first().copied());
+        }
 
         // `window.event`: the event being dispatched is readable from the global
         // object for the duration of the dispatch, for listeners written against
@@ -224,7 +253,18 @@ impl ScriptRuntime {
 
         let mut any_called = false;
 
-        'chain: for &node_id in chain {
+        'chain: for (index, &node_id) in chain.iter().enumerate() {
+            // Events that don't bubble still reach the hosts of the trees they are from.
+            let is_target = path
+                .get(index)
+                .map_or(index == 0, |(_, aim)| *aim == node_id);
+            if !bubbles && !is_target {
+                continue;
+            }
+            if let Some((_, aim)) = path.get(index) {
+                let aim: JsValue = node_wrapper(&ctx, *aim, context).into();
+                crate::dom::define_value(&event_obj, "target", aim, context);
+            }
             // Gather listeners for this node: `addEventListener` listeners plus
             // an `on<event>` property handler (if any)
             let mut callbacks: Vec<JsObject> = Vec::new();
@@ -252,9 +292,6 @@ impl ScriptRuntime {
             }
 
             if callbacks.is_empty() {
-                if !bubbles {
-                    break;
-                }
                 continue;
             }
 
@@ -273,7 +310,7 @@ impl ScriptRuntime {
                 }
             }
 
-            if !bubbles || event_ref(&event_obj, &|event| event.stopped.get()) {
+            if event_ref(&event_obj, &|event| event.stopped.get()) {
                 break;
             }
         }
@@ -284,7 +321,7 @@ impl ScriptRuntime {
         };
 
         // Window-level listeners
-        if bubbles && !event_ref(&event_obj, &|event| event.stopped.get()) {
+        if bubbles && !stays_inside && !event_ref(&event_obj, &|event| event.stopped.get()) {
             let listeners: Vec<Listener> = {
                 let mut state = ctx.state.borrow_mut();
                 match state.window_listeners.get_mut(name) {

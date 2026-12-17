@@ -12,6 +12,7 @@ pub(crate) mod event;
 pub(crate) mod hyperlink;
 pub(crate) mod node;
 pub(crate) mod selection;
+pub(crate) mod shadow;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
 
@@ -422,7 +423,7 @@ pub(crate) fn collect_matching_descendants(
     let mut matches = Vec::new();
     let mut stack: Vec<NodeId> = doc
         .get_node(root_id)
-        .map(|root| root.children.iter().rev().copied().collect())
+        .map(|root| root.dom_children().iter().rev().copied().collect())
         .unwrap_or_default();
     while let Some(node_id) = stack.pop() {
         let Some(node) = doc.get_node(node_id) else {
@@ -433,7 +434,7 @@ pub(crate) fn collect_matching_descendants(
                 matches.push(node_id);
             }
         }
-        stack.extend(node.children.iter().rev().copied());
+        stack.extend(node.dom_children().iter().rev().copied());
     }
     matches
 }

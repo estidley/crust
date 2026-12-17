@@ -131,6 +131,7 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // CSSOM stylesheet natives (`__blitz_sheet_*`), used by the bootstrap's
     // `CSSStyleSheet` / `CSSRule` implementation
     crate::dom::stylesheet::register(context);
+    crate::dom::shadow::register(context);
 
     // Viewport dimensions
     register_global_accessor(context, "innerWidth", window::inner_width);

@@ -90,12 +90,17 @@ such as YouTube, don't work yet, and neither does protected video.
 **Animations** run as often as the display shows something new, such as 165 times
 a second.
 
+Shadow DOM keeps two trees. `blitz/dom/src/shadow.rs` holds the one that scripts
+see apart from the one that is displayed, where slots and shadow roots have their
+place, and `src/web/shadow.js` has the classes that pages use.
+
 `src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
 each time.
 
 **What it can't do yet.**
 
-- Shadow DOM, WebGL, and video that scripts put together (MediaSource).
+- WebGL, and video that scripts put together (MediaSource).
+- Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`.
 - Downloads, file uploads, extensions, printing, and questions that pages ask in
   a pop-up window.
 - Remember cookies, `localStorage` and databases after it closes.
@@ -109,7 +114,7 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 
 | | Chromium version | All-Rust version |
 |---|---|---|
-| Page features that work, of 27 | **27** | 25 |
+| Page features that work, of 27 | **27** | 26 |
 | Script speed test | 57 ms | **56 ms** |
 | Window opens | about 390 ms | **about 110 ms** |
 | Memory, example.com | 121 MB | **111 MB** |

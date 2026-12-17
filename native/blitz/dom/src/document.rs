@@ -397,6 +397,16 @@ pub struct BaseDocument {
     pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
     /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
     pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
+    /// The roots of the shadow trees.
+    pub(crate) shadow_roots: Vec<NodeId>,
+    /// The roots of the shadow trees whose styles have to be worked out again.
+    pub(crate) stale_shadow_styles: HashSet<NodeId>,
+    /// The slots whose contents changed since scripts last heard about it.
+    pub(crate) changed_slots: Vec<NodeId>,
+    /// The owners of the style sheets that scripts made.
+    pub(crate) made_sheets: HashSet<NodeId>,
+    /// The owners of the style sheets that scripts added to the document.
+    pub(crate) adopted_sheets: Vec<NodeId>,
     /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
     /// added, replaced or removed), so that CSSOM wrappers can detect that
     /// their cached rule data is stale.
@@ -574,6 +584,11 @@ impl BaseDocument {
             devtool_settings: DevtoolSettings::default(),
             url: base_url,
             nodes_to_stylesheet: BTreeMap::new(),
+            shadow_roots: Vec::new(),
+            stale_shadow_styles: HashSet::new(),
+            changed_slots: Vec::new(),
+            made_sheets: HashSet::new(),
+            adopted_sheets: Vec::new(),
             stylesheet_generation: 0,
             font_ctx,
             #[cfg(feature = "parallel-construct")]
@@ -1409,8 +1424,11 @@ impl BaseDocument {
                 self.drop_node_ignoring_parent_with(after, on_drop);
             }
 
-            for &child in &node.children {
+            for &child in node.dom_children() {
                 self.drop_node_ignoring_parent_with(child, on_drop);
+            }
+            if let Some(root) = node.shadow_root() {
+                self.drop_node_ignoring_parent_with(root, on_drop);
             }
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
@@ -1473,7 +1491,7 @@ impl BaseDocument {
             _ => {}
         }
 
-        let children = node.children.clone();
+        let children = node.dom_children().to_vec();
 
         // Create new node
         let new_node_id = self.create_node(data);
@@ -1643,8 +1661,10 @@ impl BaseDocument {
         }
         let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
         self.stylesheet_generation += 1;
+        let for_document = self.is_document_sheet(node_id);
+        let adopted = self.adopted_sheets.contains(&node_id);
 
-        if let Some(old) = old {
+        if let Some(old) = old.filter(|_| for_document || adopted) {
             self.stylist.remove_stylesheet(old, &self.guard.read())
         }
 
@@ -1664,12 +1684,22 @@ impl BaseDocument {
         let element = &mut self.nodes[node_id].element_data_mut().unwrap();
         element.special_data = SpecialElementData::Stylesheet(stylesheet.clone());
 
+        if !for_document {
+            self.shadow_sheet_changed(node_id);
+            if adopted {
+                self.stylist
+                    .append_stylesheet(stylesheet, &self.guard.read());
+            }
+            return;
+        }
+
         // TODO: Nodes could potentially get reused so ordering by node_id might be wrong.
         let insertion_point = self
             .nodes_to_stylesheet
             .range((Bound::Excluded(node_id), Bound::Unbounded))
-            .next()
-            .map(|(_, sheet)| sheet);
+            .find(|(id, _)| self.is_document_sheet(**id))
+            .map(|(_, sheet)| sheet)
+            .or_else(|| self.nodes_to_stylesheet.get(self.adopted_sheets.first()?));
 
         if let Some(insertion_point) = insertion_point {
             self.stylist.insert_stylesheet_before(
@@ -1892,6 +1922,10 @@ impl BaseDocument {
         if !has_been_styled {
             return;
         }
+        if !self.shadow_roots.is_empty() {
+            self.restyle_across_shadows(node_id);
+        }
+        let node = &mut self.nodes[node_id];
 
         let opaque_node_id = node.opaque();
         node.set_has_snapshot(true);
@@ -2887,6 +2921,7 @@ impl BaseDocument {
         let viewport_units_changed =
             old_viewport_size != device.au_viewport_size() && device.used_viewport_size();
         self.restyle_for_device_change(viewport_units_changed);
+        self.mark_shadow_styles_stale();
 
         if viewport_size_changed && std::mem::replace(&mut self.viewport_initialized, true) {
             self.queue_ua_event(

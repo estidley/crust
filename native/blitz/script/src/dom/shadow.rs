@@ -1,0 +1,154 @@
+//! Native helpers for shadow trees. The classes that scripts see are built on
+//! top of these in JavaScript, which takes `__blitz_shadow` away from the page.
+
+use blitz_dom::node::NodeFlags;
+use blitz_dom::{BaseDocument, Node, NodeId};
+use boa_engine::object::ObjectInitializer;
+use boa_engine::object::builtins::JsArray;
+use boa_engine::property::Attribute;
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, js_string};
+
+use super::event::EventRef;
+use super::{NativeFnPtr, dom_ctx, node_id_of_value, node_or_null, node_wrapper};
+
+pub(crate) fn register(context: &mut Context) {
+    let functions: &[(&str, usize, NativeFnPtr)] = &[
+        ("attach", 2, attach),
+        ("slotOf", 1, slot_of),
+        ("assigned", 1, assigned),
+        ("assign", 2, assign),
+        ("changes", 0, changes),
+        ("define", 1, define),
+        ("sheet", 1, sheet),
+        ("adopt", 2, adopt),
+        ("origin", 1, origin),
+    ];
+    let mut object = ObjectInitializer::new(context);
+    for (name, length, body) in functions {
+        object.function(
+            NativeFunction::from_fn_ptr(*body),
+            JsString::from(*name),
+            *length,
+        );
+    }
+    let object = object.build();
+    context
+        .register_global_property(js_string!("__blitz_shadow"), object, Attribute::all())
+        .expect("failed to register the shadow tree functions");
+}
+
+fn node_arg(args: &[JsValue], index: usize) -> JsResult<NodeId> {
+    let id = args.get(index).and_then(node_id_of_value);
+    id.ok_or_else(|| {
+        JsNativeError::typ()
+            .with_message("expected a DOM node")
+            .into()
+    })
+}
+
+fn node_list(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<Vec<NodeId>> {
+    let Some(list) = args.get(index).and_then(JsValue::as_object) else {
+        return Ok(Vec::new());
+    };
+    let list = JsArray::from_object(list.clone())?;
+    let mut nodes = Vec::new();
+    for index in 0..list.length(context)? {
+        nodes.extend(node_id_of_value(&list.get(index, context)?));
+    }
+    Ok(nodes)
+}
+
+fn wrap_all(nodes: Vec<NodeId>, context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let wrap = |id: NodeId| JsValue::from(node_wrapper(&ctx, id, context));
+    let nodes: Vec<JsValue> = nodes.into_iter().map(wrap).collect();
+    Ok(JsArray::from_iter(nodes, context).into())
+}
+
+/// What `read` finds at a node.
+fn ask<T: Default>(
+    args: &[JsValue],
+    context: &mut Context,
+    read: impl FnOnce(&Node) -> T,
+) -> JsResult<T> {
+    let node_id = node_arg(args, 0)?;
+    let ctx = dom_ctx(context)?;
+    let doc = ctx.doc.borrow();
+    let doc: &BaseDocument = &doc;
+    Ok(doc.get_node(node_id).map(read).unwrap_or_default())
+}
+
+fn attach(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let host_id = node_arg(args, 0)?;
+    let manual = args.get(1).is_some_and(JsValue::to_boolean);
+    let ctx = dom_ctx(context)?;
+    let root_id = ctx.doc.borrow_mut().attach_shadow(host_id, manual);
+    Ok(node_or_null(&ctx, Some(root_id), context))
+}
+
+fn slot_of(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let slot_id = ask(args, context, Node::assigned_slot)?;
+    let ctx = dom_ctx(context)?;
+    Ok(node_or_null(&ctx, slot_id, context))
+}
+
+fn assigned(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let nodes = ask(args, context, |slot| slot.assigned_nodes().to_vec())?;
+    wrap_all(nodes, context)
+}
+
+fn assign(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let slot_id = node_arg(args, 0)?;
+    let nodes = node_list(args, 1, context)?;
+    let ctx = dom_ctx(context)?;
+    ctx.doc.borrow_mut().assign_to_slot(slot_id, &nodes);
+    Ok(JsValue::undefined())
+}
+
+fn changes(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let slots = ctx.doc.borrow_mut().take_changed_slots();
+    wrap_all(slots, context)
+}
+
+/// The target of an event from the page itself, as those next to it see it.
+fn origin(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let event = args.first().and_then(JsValue::as_object);
+    let event = event
+        .as_ref()
+        .and_then(|event| event.downcast_ref::<EventRef>());
+    let node_id = event.and_then(|event| event.origin.get());
+    let ctx = dom_ctx(context)?;
+    Ok(node_or_null(&ctx, node_id, context))
+}
+
+/// A script said what this custom element is, so `:defined` matches it.
+fn define(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let node_id = node_arg(args, 0)?;
+    let ctx = dom_ctx(context)?;
+    let mut doc = ctx.doc.borrow_mut();
+    if let Some(node) = doc.get_node_mut(node_id) {
+        node.flags.insert(NodeFlags::IS_DEFINED);
+        node.set_restyle_hint(
+            style::invalidation::element::restyle_hints::RestyleHint::restyle_subtree(),
+        );
+    }
+    Ok(JsValue::undefined())
+}
+
+fn sheet(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let owner_id = node_arg(args, 0)?;
+    let ctx = dom_ctx(context)?;
+    ctx.doc.borrow_mut().make_adoptable(owner_id);
+    Ok(JsValue::undefined())
+}
+
+fn adopt(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let root_id = args.first().and_then(node_id_of_value);
+    let owners = node_list(args, 1, context)?;
+    let ctx = dom_ctx(context)?;
+    let mut doc = ctx.doc.borrow_mut();
+    let root_id = root_id.filter(|&id| doc.get_node(id).is_some_and(Node::is_shadow_root));
+    doc.adopt_sheets(root_id, owners);
+    Ok(JsValue::undefined())
+}

@@ -29,14 +29,15 @@ impl BaseDocument {
             if candidates.contains(&node_id) {
                 return Some(node_id);
             }
-            stack.extend(self.nodes[node_id].children.iter().rev().copied());
+            stack.extend(self.nodes[node_id].dom_children().iter().rev().copied());
         }
         None
     }
 
     /// Add a node to the id-to-node map
     pub(crate) fn add_to_id_map(&mut self, id: &str, node_id: NodeId) {
-        if id.is_empty() {
+        // Elements in shadow trees are not found from outside.
+        if id.is_empty() || self.nodes[node_id].containing_shadow.is_some() {
             return;
         }
         let node_ids = self.nodes_to_id.entry(id.to_string()).or_default();

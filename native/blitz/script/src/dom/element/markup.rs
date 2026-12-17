@@ -59,7 +59,7 @@ pub(super) fn get_inner_html(
     let doc = ctx.doc.borrow();
     let mut html = String::new();
     if let Some(node) = doc.get_node(node_id) {
-        for child_id in &node.children {
+        for child_id in node.dom_children() {
             if let Some(child) = doc.get_node(*child_id) {
                 child.write_outer_html(&mut html);
             }

@@ -29,17 +29,23 @@
         } finally {
             upgrading = null;
         }
+        trees.define(element);
         for (const name of definition.watched) {
             const value = element.getAttribute(name);
             if (value !== null) element.attributeChangedCallback?.(name, null, value, null);
         }
     };
-    const withChildren = (node) => (node.querySelectorAll ? [node, ...node.querySelectorAll("*")] : [node]);
+    const withChildren = (node) => {
+        const list = node.querySelectorAll ? [node, ...node.querySelectorAll("*")] : [node];
+        if (!shadows) return list;
+        return list.flatMap((one) => [one, ...(shadows.of(one) ? withChildren(shadows.of(one)).slice(1) : [])]);
+    };
     const report = (record) => { for (const observer of observers) observer.consider(record); };
     const changed = (parent, before, after) => {
         const addedNodes = after.filter((node) => !before.includes(node));
         const removedNodes = before.filter((node) => !after.includes(node));
         if (!addedNodes.length && !removedNodes.length) return;
+        settle();
         if (definitions.size) {
             for (const node of removedNodes.flatMap(withChildren)) if (upgraded.has(node)) node.disconnectedCallback?.();
             if (parent.isConnected) for (const node of addedNodes.flatMap(withChildren)) {
@@ -86,6 +92,7 @@
             const oldValue = this.getAttribute(key);
             original.call(this, key, value);
             noticed(this, key);
+            if (key === "slot" || key === "name") settle();
             const definition = upgraded.has(this) && definitions.get(this.localName);
             if (definition && definition.watched.includes(key)) this.attributeChangedCallback?.(key, oldValue, this.getAttribute(key), null);
             report({ type: "attributes", target: this, attributeName: key, oldValue, addedNodes: [], removedNodes: [], previousSibling: null, nextSibling: null });
@@ -135,6 +142,7 @@
             const element = upgrading ?? create.call(document, name);
             upgrading = null;
             upgraded.add(element);
+            trees.define(element);
             return Object.setPrototypeOf(element, type.prototype);
         };
         HTMLElement.prototype = elementProto;
@@ -145,7 +153,8 @@
                 definitions.set(name, { type, watched: [...(type.observedAttributes ?? [])] });
                 trackChanges();
                 names.set(type, name);
-                for (const element of document.querySelectorAll(name)) {
+                const around = [document, ...(shadows?.roots() ?? [])];
+                for (const element of around.flatMap((root) => [...root.querySelectorAll(name)])) {
                     upgrade(element);
                     element.connectedCallback?.();
                 }

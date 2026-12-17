@@ -435,7 +435,7 @@ fn namespace_uri(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
 pub(crate) fn element_child_ids(doc: &blitz_dom::BaseDocument, node_id: NodeId) -> Vec<NodeId> {
     doc.get_node(node_id)
         .map(|node| {
-            node.children
+            node.dom_children()
                 .iter()
                 .copied()
                 .filter(|child_id| {
@@ -503,11 +503,11 @@ fn element_sibling(
     offset: isize,
 ) -> Option<NodeId> {
     let node = doc.get_node(node_id)?;
-    let parent = doc.get_node(node.parent?)?;
+    let parent = doc.get_node(node.dom_parent()?)?;
     let mut index = parent.index_of_child(node_id)?;
     loop {
         index = index.checked_add_signed(offset)?;
-        let sibling_id = *parent.children.get(index)?;
+        let sibling_id = *parent.dom_children().get(index)?;
         if doc
             .get_node(sibling_id)
             .is_some_and(|node| node.is_element())

@@ -104,7 +104,6 @@
         return list;
     };
     extend(nodeProto, {
-        getRootNode() { return trail(this)[0]; },
         isSameNode(other) { return this === other; },
         isEqualNode(other) { return this === other || (this.nodeType === other?.nodeType && (this.outerHTML ?? this.textContent) === (other.outerHTML ?? other.textContent)); },
         normalize() {
@@ -155,7 +154,6 @@
         hasPointerCapture() { return false; },
         get text() { return this.textContent; },
         set text(value) { this.textContent = value; },
-        get shadowRoot() { return null; },
         get part() { return this.getAttribute("part") ?? ""; },
         select() { this.focus(); },
         show() { this.open = true; },

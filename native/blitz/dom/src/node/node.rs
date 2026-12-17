@@ -60,6 +60,8 @@ bitflags! {
         const IS_IN_DOCUMENT = 0b00000100;
         /// Whether the node is an inline box whose in-flow content is block-level only
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
+        /// Whether a script said what this custom element is
+        const IS_DEFINED = 0b00010000;
     }
 }
 
@@ -97,6 +99,10 @@ pub struct Node {
     pub parent: Option<NodeId>,
     // What are our children?
     pub children: ThinVec<NodeId>,
+    /// The root of the shadow tree that we are in.
+    pub containing_shadow: Option<NodeId>,
+    /// Our links to the tree that scripts see, where that is not the displayed one.
+    pub(crate) shadow: Option<Box<crate::shadow::ShadowLinks>>,
     /// Our parent in the layout hierachy: a separate list that includes anonymous collections of inline elements
     pub layout_parent: Cell<Option<NodeId>>,
     /// A separate child list that includes anonymous collections of inline elements
@@ -381,7 +387,7 @@ impl Node {
     /// The `damaged_descendants` flag, if this node kind carries it (element or
     /// document nodes). Returns `None` for text/comment nodes.
     #[inline]
-    fn damaged_descendants_flag(&self) -> Option<&AtomicBool> {
+    pub(crate) fn damaged_descendants_flag(&self) -> Option<&AtomicBool> {
         match &self.data {
             NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
                 Some(&data.damaged_descendants)
@@ -455,6 +461,8 @@ impl Node {
             id,
             parent: None,
             children: ThinVec::new(),
+            containing_shadow: None,
+            shadow: None,
             layout_parent: Cell::new(None),
             oof_containing_block: Cell::new(None),
             layout_children: RefCell::new(None),
@@ -1036,14 +1044,14 @@ impl Node {
         self.tree().get(id).unwrap()
     }
 
-    /// The node's DOM parent.
+    /// The node's displayed parent.
     pub fn parent_node(&self) -> Option<&Node> {
         self.parent.map(|id| self.with(id))
     }
 
     /// The node's first DOM child that is an element.
     pub fn first_element_child(&self) -> Option<&Node> {
-        self.children
+        self.dom_children()
             .iter()
             .map(|id| self.with(*id))
             .find(|child| child.is_element())
@@ -1082,13 +1090,13 @@ impl Node {
 
     // Get the index of the current node in the parents child list
     pub fn index_of_child(&self, child_id: NodeId) -> Option<usize> {
-        self.children.iter().position(|id| *id == child_id)
+        self.dom_children().iter().position(|id| *id == child_id)
     }
 
     // Get the index of the current node in the parents child list
     pub fn child_index(&self) -> Option<usize> {
-        self.tree()[self.parent?]
-            .children
+        self.tree()[self.dom_parent()?]
+            .dom_children()
             .iter()
             .position(|id| *id == self.id)
     }
@@ -1096,8 +1104,8 @@ impl Node {
     // Get the nth node in the parents child list
     pub fn forward(&self, n: usize) -> Option<&Node> {
         let child_idx = self.child_index().unwrap_or(0);
-        self.tree()[self.parent?]
-            .children
+        self.tree()[self.dom_parent()?]
+            .dom_children()
             .get(child_idx + n)
             .map(|id| self.with(*id))
     }
@@ -1108,8 +1116,8 @@ impl Node {
             return None;
         }
 
-        self.tree()[self.parent?]
-            .children
+        self.tree()[self.dom_parent()?]
+            .dom_children()
             .get(child_idx - n)
             .map(|id| self.with(*id))
     }
@@ -1365,7 +1373,7 @@ impl Node {
                 out.push_str(&data.content);
             }
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
-                for child_id in self.children.iter() {
+                for child_id in self.dom_children() {
                     self.with(*child_id).write_text_content(out);
                 }
             }
@@ -1933,6 +1941,7 @@ impl Node {
         Some(layout.lines().filter_map(move |line| {
             let line_metrics = line.metrics();
             let mut line_rect: Option<taffy::Rect<f32>> = None;
+            let mut own_extent = None;
 
             for item in line.items() {
                 match item {
@@ -1942,11 +1951,20 @@ impl Node {
                         }
                         let x0 = glyph_run.offset();
                         let x1 = x0 + glyph_run.advance();
-                        // Use the line box's block extent rather than the
-                        // run's font ascent/descent: fonts with small
-                        // typographic metrics would otherwise produce rects
-                        // that clip the rendered glyphs. This matches the
-                        // geometry used for text selection highlights.
+                        // The box of an inline element is as high as its own font,
+                        // whatever else is in it.
+                        let id = glyph_run.style().brush.id;
+                        if id == self.id
+                            || (self.with(id).parent == Some(self.id)
+                                && !self.with(id).is_element())
+                        {
+                            let metrics = glyph_run.run().font_metrics();
+                            let baseline = glyph_run.baseline();
+                            own_extent.get_or_insert((
+                                baseline - metrics.ascent.round(),
+                                baseline + metrics.descent.round(),
+                            ));
+                        }
                         let y0 = line_metrics.block_min_coord;
                         let y1 = line_metrics.block_max_coord;
                         union(&mut line_rect, x0, y0, x1, y1);
@@ -1968,6 +1986,9 @@ impl Node {
                 }
             }
 
+            if let (Some(rect), Some((top, bottom))) = (&mut line_rect, own_extent) {
+                (rect.top, rect.bottom) = (top, bottom);
+            }
             line_rect.map(|rect| taffy::Rect {
                 left: origin_x + rect.left / scale,
                 top: origin_y + rect.top / scale,

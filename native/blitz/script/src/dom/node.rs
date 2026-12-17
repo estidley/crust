@@ -18,7 +18,7 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "nodeType", Some(node_type), None, context);
     define_accessor(proto, "nodeName", Some(node_name), None, context);
     define_accessor(proto, "parentNode", Some(parent_node), None, context);
-    define_accessor(proto, "parentElement", Some(parent_node), None, context);
+    define_accessor(proto, "parentElement", Some(parent_element), None, context);
     define_accessor(proto, "childNodes", Some(child_nodes), None, context);
     define_accessor(proto, "firstChild", Some(first_child), None, context);
     define_accessor(proto, "lastChild", Some(last_child), None, context);
@@ -121,7 +121,19 @@ fn parent_node(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
         .doc
         .borrow()
         .get_node(node_id)
-        .and_then(|node| node.parent);
+        .and_then(|node| node.dom_parent());
+    Ok(node_or_null(&ctx, parent_id, context))
+}
+
+fn parent_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let parent_id = {
+        let doc = ctx.doc.borrow();
+        let parent_id = doc.get_node(node_id).and_then(|node| node.dom_parent());
+        let is_element = |id: &NodeId| doc.get_node(*id).is_some_and(|node| node.is_element());
+        parent_id.filter(|id| is_element(id) && !is_fragment(&doc, *id))
+    };
     Ok(node_or_null(&ctx, parent_id, context))
 }
 
@@ -129,7 +141,7 @@ fn child_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeId> {
     ctx.doc
         .borrow()
         .get_node(node_id)
-        .map(|node| node.children.to_vec())
+        .map(|node| node.dom_children().to_vec())
         .unwrap_or_default()
 }
 
@@ -151,7 +163,7 @@ fn first_child(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
         .doc
         .borrow()
         .get_node(node_id)
-        .and_then(|node| node.children.first().copied());
+        .and_then(|node| node.dom_children().first().copied());
     Ok(node_or_null(&ctx, child_id, context))
 }
 
@@ -162,17 +174,17 @@ fn last_child(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<
         .doc
         .borrow()
         .get_node(node_id)
-        .and_then(|node| node.children.last().copied());
+        .and_then(|node| node.dom_children().last().copied());
     Ok(node_or_null(&ctx, child_id, context))
 }
 
 fn sibling(ctx: &crate::state::DomCtx, node_id: NodeId, offset: isize) -> Option<NodeId> {
     let doc = ctx.doc.borrow();
     let node = doc.get_node(node_id)?;
-    let parent = doc.get_node(node.parent?)?;
+    let parent = doc.get_node(node.dom_parent()?)?;
     let index = parent.index_of_child(node_id)?;
     let sibling_index = index.checked_add_signed(offset)?;
-    parent.children.get(sibling_index).copied()
+    parent.dom_children().get(sibling_index).copied()
 }
 
 fn previous_sibling(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -370,9 +382,9 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
                     "the new child is an inclusive ancestor of this node",
                 ));
             }
-            ancestor_id = doc.get_node(id).and_then(|node| node.parent);
+            ancestor_id = doc.get_node(id).and_then(|node| node.dom_parent());
         }
-        if doc.get_node(old_id).and_then(|node| node.parent) != Some(parent_id) {
+        if doc.get_node(old_id).and_then(|node| node.dom_parent()) != Some(parent_id) {
             return Err(super::dom_exception(
                 context,
                 "NotFoundError",
@@ -426,7 +438,7 @@ fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeI
     }
     let child_ids: Vec<NodeId> = doc
         .get_node(node_id)
-        .map(|node| node.children.to_vec())
+        .map(|node| node.dom_children().to_vec())
         .unwrap_or_default();
     let mut mutr = doc.mutate();
     for child_id in &child_ids {
@@ -540,7 +552,7 @@ fn has_child_nodes(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRe
         .doc
         .borrow()
         .get_node(node_id)
-        .is_some_and(|node| !node.children.is_empty());
+        .is_some_and(|node| !node.dom_children().is_empty());
     Ok(JsValue::from(has_children))
 }
 
@@ -556,7 +568,7 @@ fn contains(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
         if current == node_id {
             return Ok(JsValue::from(true));
         }
-        match doc.get_node(current).and_then(|node| node.parent) {
+        match doc.get_node(current).and_then(|node| node.dom_parent()) {
             Some(parent_id) => current = parent_id,
             None => return Ok(JsValue::from(false)),
         }

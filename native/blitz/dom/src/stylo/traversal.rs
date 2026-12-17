@@ -37,6 +37,7 @@ static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
         style::thread_state::enter(ThreadState::LAYOUT);
+        self.flush_shadow_styles();
 
         let guard = &self.guard;
         let guards = StylesheetGuards {

@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use crate::layout::damage::compute_layout_damage;
 use crate::node::Node;
-use crate::node::NodeData;
+use crate::node::{NodeData, NodeFlags};
 use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name};
 use selectors::bloom::BLOOM_HASH_MASK;
 use selectors::{
@@ -55,6 +55,23 @@ impl std::fmt::Debug for BlitzNode<'_> {
     }
 }
 
+/// The names in the `part` attribute of an element.
+fn parts(node: &Node) -> impl Iterator<Item = &str> {
+    let names = node.attr(LocalName::from("part"));
+    names.unwrap_or("").split_ascii_whitespace()
+}
+
+/// The pairs in the `exportparts` attribute of an element: the name of a part in
+/// its shadow tree, and the name that it has outside.
+fn exported_parts(node: &Node) -> impl Iterator<Item = (&str, &str)> {
+    let names = node.attr(LocalName::from("exportparts"));
+    names.unwrap_or("").split(',').filter_map(|pair| {
+        let (inner, outer) = pair.split_once(':').unwrap_or((pair, pair));
+        let (inner, outer) = (inner.trim(), outer.trim());
+        (!inner.is_empty() && !outer.is_empty()).then_some((inner, outer))
+    })
+}
+
 impl<'a> TDocument for BlitzNode<'a> {
     type ConcreteNode = BlitzNode<'a>;
 
@@ -77,7 +94,7 @@ impl<'a> TDocument for BlitzNode<'a> {
 
 impl NodeInfo for BlitzNode<'_> {
     fn is_element(&self) -> bool {
-        Node::is_element(self)
+        Node::is_element(self) && !self.is_shadow_root()
     }
 
     fn is_text_node(&self) -> bool {
@@ -93,14 +110,16 @@ impl<'a> TShadowRoot for BlitzNode<'a> {
     }
 
     fn host(&self) -> <Self::ConcreteNode as TNode>::ConcreteElement {
-        todo!("Shadow roots not implemented")
+        let host = self.0.shadow_host().expect("Not a shadow root");
+        BlitzNode(self.0.with(host))
     }
 
     fn style_data<'b>(&self) -> Option<&'b style::stylist::CascadeData>
     where
         Self: 'b,
     {
-        todo!("Shadow roots not implemented")
+        let node: &'a Node = self.0;
+        node.shadow_style_data()
     }
 }
 
@@ -111,15 +130,17 @@ impl<'a> TNode for BlitzNode<'a> {
     type ConcreteShadowRoot = BlitzNode<'a>;
 
     fn parent_node(&self) -> Option<Self> {
-        self.0.parent_node().map(BlitzNode)
+        self.0.dom_parent().map(|id| BlitzNode(self.0.with(id)))
     }
 
     fn first_child(&self) -> Option<Self> {
-        self.children.first().map(|id| BlitzNode(self.0.with(*id)))
+        let first = self.0.dom_children().first();
+        first.map(|id| BlitzNode(self.0.with(*id)))
     }
 
     fn last_child(&self) -> Option<Self> {
-        self.children.last().map(|id| BlitzNode(self.0.with(*id)))
+        let last = self.0.dom_children().last();
+        last.map(|id| BlitzNode(self.0.with(*id)))
     }
 
     fn prev_sibling(&self) -> Option<Self> {
@@ -138,12 +159,10 @@ impl<'a> TNode for BlitzNode<'a> {
         true
     }
 
-    // I think this is the same as parent_node only in the cases when the direct parent is not a real element, forcing us
-    // to travel upwards
-    //
-    // For the sake of this demo, we're just going to return the parent node ann
+    /// The displayed parent, which is the one that styles are inherited from.
     fn traversal_parent(&self) -> Option<Self::ConcreteElement> {
-        self.parent_node().and_then(|node| node.as_element())
+        let parent = self.0.parent_node().map(BlitzNode);
+        parent.and_then(|node| node.as_element())
     }
 
     fn opaque(&self) -> OpaqueNode {
@@ -156,7 +175,7 @@ impl<'a> TNode for BlitzNode<'a> {
 
     fn as_element(&self) -> Option<Self::ConcreteElement> {
         match self.data {
-            NodeData::Element { .. } => Some(*self),
+            NodeData::Element { .. } if !self.is_shadow_root() => Some(*self),
             _ => None,
         }
     }
@@ -169,8 +188,7 @@ impl<'a> TNode for BlitzNode<'a> {
     }
 
     fn as_shadow_root(&self) -> Option<Self::ConcreteShadowRoot> {
-        // TODO: implement shadow DOM
-        None
+        self.is_shadow_root().then_some(*self)
     }
 }
 
@@ -191,15 +209,20 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn parent_element(&self) -> Option<Self> {
-        TElement::traversal_parent(self)
+        TNode::parent_node(self).and_then(|node| node.as_element())
     }
 
     fn parent_node_is_shadow_root(&self) -> bool {
-        false
+        TNode::parent_node(self).is_some_and(|node| node.is_shadow_root())
     }
 
     fn containing_shadow_host(&self) -> Option<Self> {
-        None
+        let root = self.0.with(self.containing_shadow?);
+        Some(BlitzNode(self.0.with(root.shadow_host()?)))
+    }
+
+    fn assigned_slot(&self) -> Option<Self> {
+        self.0.assigned_slot().map(|id| BlitzNode(self.0.with(id)))
     }
 
     fn is_pseudo_element(&self) -> bool {
@@ -284,7 +307,10 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Checked => self.element_state().contains(ElementState::CHECKED),
             NonTSPseudoClass::Valid => false,
             NonTSPseudoClass::Invalid => false,
-            NonTSPseudoClass::Defined => false,
+            // Custom elements only count once a script has said what they are.
+            NonTSPseudoClass::Defined => {
+                self.flags.contains(NodeFlags::IS_DEFINED) || !self.local_name().contains('-')
+            }
             NonTSPseudoClass::Disabled => self.element_state().contains(ElementState::DISABLED),
             NonTSPseudoClass::Enabled => self.element_state().contains(ElementState::ENABLED),
             NonTSPseudoClass::Focus => self.element_state().contains(ElementState::FOCUS),
@@ -354,7 +380,7 @@ impl selectors::Element for BlitzNode<'_> {
         // Handle flags that apply to the parent.
         let parent_flags = flags.for_parent();
         if !parent_flags.is_empty() {
-            if let Some(parent) = self.parent_node() {
+            if let Some(parent) = TNode::parent_node(self) {
                 parent.selector_flags().insert(parent_flags);
             }
         }
@@ -365,7 +391,7 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn is_html_slot_element(&self) -> bool {
-        false
+        self.0.is_slot()
     }
 
     fn has_id(
@@ -393,13 +419,14 @@ impl selectors::Element for BlitzNode<'_> {
 
     fn imported_part(
         &self,
-        _name: &<Self::Impl as selectors::SelectorImpl>::Identifier,
+        name: &<Self::Impl as selectors::SelectorImpl>::Identifier,
     ) -> Option<<Self::Impl as selectors::SelectorImpl>::Identifier> {
-        None
+        let mut pairs = exported_parts(self.0);
+        pairs.find_map(|(inner, outer)| (*outer == ***name).then(|| AtomIdent::from(inner)))
     }
 
-    fn is_part(&self, _name: &<Self::Impl as selectors::SelectorImpl>::Identifier) -> bool {
-        false
+    fn is_part(&self, name: &<Self::Impl as selectors::SelectorImpl>::Identifier) -> bool {
+        parts(self.0).any(|part| *part == ***name)
     }
 
     fn is_empty(&self) -> bool {
@@ -411,9 +438,8 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn is_root(&self) -> bool {
-        self.parent_node()
-            .and_then(|parent| parent.parent_node())
-            .is_none()
+        let parent = TNode::parent_node(self);
+        parent.is_none_or(|parent| !parent.is_shadow_root() && parent.0.dom_parent().is_none())
     }
 
     fn has_custom_state(
@@ -442,11 +468,9 @@ impl<'a> TElement for BlitzNode<'a> {
         _opaque_host: OpaqueElement,
         _sheet_index: usize,
     ) -> Option<ImplicitScopeRoot> {
-        // We cannot currently implement this as we are using the NodeId as the OpaqueElement,
-        // and need a reference to the Slab to convert it back into an Element
-        //
-        // Luckily it is only needed for shadow dom.
-        todo!();
+        // This needs the host itself, and a NodeId alone doesn't lead to it. Only `@scope`
+        // without a selector asks for it.
+        None
     }
 
     fn traversal_children(&self) -> style::dom::LayoutIterator<Self::TraversalChildrenIterator> {
@@ -483,12 +507,33 @@ impl<'a> TElement for BlitzNode<'a> {
         *self.element_state()
     }
 
+    /// Styles come down the displayed tree, through shadow roots and slots.
+    fn inheritance_parent(&self) -> Option<Self> {
+        TElement::traversal_parent(self)
+    }
+
     fn has_part_attr(&self) -> bool {
-        false
+        parts(self.0).next().is_some()
     }
 
     fn exports_any_part(&self) -> bool {
-        false
+        exported_parts(self.0).next().is_some()
+    }
+
+    fn each_part<F>(&self, mut callback: F)
+    where
+        F: FnMut(&AtomIdent),
+    {
+        parts(self.0).for_each(|part| callback(&AtomIdent::from(part)));
+    }
+
+    fn each_exported_part<F>(&self, name: &AtomIdent, mut callback: F)
+    where
+        F: FnMut(&AtomIdent),
+    {
+        for (_, outer) in exported_parts(self.0).filter(|(inner, _)| **inner == ***name) {
+            callback(&AtomIdent::from(outer));
+        }
     }
 
     fn id(&self) -> Option<&style::Atom> {
@@ -651,11 +696,13 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        None
+        let root = self.0.shadow_root();
+        root.map(|id| BlitzNode(self.0.with(id)))
     }
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        None
+        let root = self.0.containing_shadow;
+        root.map(|id| BlitzNode(self.0.with(id)))
     }
 
     fn get_attr(&self, attr: &style::LocalName, ns: &style::Namespace) -> Option<String> {
@@ -720,7 +767,6 @@ impl<'a> TElement for BlitzNode<'a> {
     where
         F: FnMut(&AtomIdent),
     {
-        todo!()
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {

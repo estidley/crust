@@ -289,7 +289,8 @@ impl BaseDocument {
     /// created while parsing (and is the order the stylist uses too, see
     /// `add_stylesheet_for_node`).
     pub fn stylesheet_owner_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.nodes_to_stylesheet.keys().copied()
+        let owners = self.nodes_to_stylesheet.keys().copied();
+        owners.filter(|id| self.is_document_sheet(*id))
     }
 
     /// Whether `node_id` currently owns a stylesheet
@@ -323,10 +324,28 @@ impl BaseDocument {
             return false;
         };
         if sheet.0.set_disabled(disabled) {
+            self.shadow_sheet_changed(node_id);
             self.stylist
                 .force_stylesheet_origins_dirty(OriginSet::all());
         }
         true
+    }
+
+    /// Tell the styles that a rule in the sheet of `owner_id` changed.
+    fn note_rule_change(
+        &mut self,
+        owner_id: NodeId,
+        sheet: &DocumentStyleSheet,
+        rule: &CssRule,
+        guard: &SharedRwLockReadGuard,
+        kind: RuleChangeKind,
+        ancestors: &[CssRuleRef],
+    ) {
+        if self.is_document_sheet(owner_id) || self.adopted_sheets.contains(&owner_id) {
+            self.stylist
+                .rule_changed(sheet, rule, guard, kind, ancestors);
+        }
+        self.shadow_sheet_changed(owner_id);
     }
 
     fn stylesheet_loader(&self) -> StylesheetLoader {
@@ -455,7 +474,7 @@ impl BaseDocument {
             .ok_or(CssomError::NotFound)?
             .clone();
         let loader = self.stylesheet_loader();
-        let lock = &self.guard;
+        let lock = self.guard.clone();
 
         let (ancestors, list) = {
             let guard = lock.read();
@@ -476,7 +495,7 @@ impl BaseDocument {
                             });
                     let parse_relative_rule_type = ancestors.last().map(|rule| rule.rule_type());
                     rules.read_with(&guard).parse_rule_for_insert(
-                        lock,
+                        &lock,
                         rule,
                         contents,
                         index,
@@ -499,7 +518,7 @@ impl BaseDocument {
                 let keyframe = {
                     let guard = lock.read();
                     let contents = sheet.contents(&guard);
-                    Keyframe::parse(rule, contents, lock).map_err(|_| CssomError::Syntax)?
+                    Keyframe::parse(rule, contents, &lock).map_err(|_| CssomError::Syntax)?
                 };
                 let index = {
                     let mut guard = lock.write();
@@ -533,8 +552,14 @@ impl BaseDocument {
             ),
         };
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
-        self.stylist
-            .rule_changed(&sheet, &new_rule, &guard, change_kind, &ancestor_refs);
+        self.note_rule_change(
+            node_id,
+            &sheet,
+            &new_rule,
+            &guard,
+            change_kind,
+            &ancestor_refs,
+        );
         Ok(index)
     }
 
@@ -552,7 +577,7 @@ impl BaseDocument {
             .get(&node_id)
             .ok_or(CssomError::NotFound)?
             .clone();
-        let lock = &self.guard;
+        let lock = self.guard.clone();
 
         let (ancestors, list) = {
             let guard = lock.read();
@@ -585,8 +610,14 @@ impl BaseDocument {
 
         let guard = lock.read();
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
-        self.stylist
-            .rule_changed(&sheet, &removed_rule, &guard, change_kind, &ancestor_refs);
+        self.note_rule_change(
+            node_id,
+            &sheet,
+            &removed_rule,
+            &guard,
+            change_kind,
+            &ancestor_refs,
+        );
         Ok(())
     }
 
@@ -732,7 +763,7 @@ impl BaseDocument {
             .rule_declaration_target_mut(node_id, path)
             .ok_or(CssomError::NotFound)?;
         let url_data = self.url.url_extra_data();
-        let lock = &self.guard;
+        let lock = self.guard.clone();
 
         let change_kind = match target {
             DeclarationTarget::Block { block, rule_type } => {
@@ -787,8 +818,7 @@ impl BaseDocument {
 
         let guard = lock.read();
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
-        self.stylist
-            .rule_changed(&sheet, &rule, &guard, change_kind, &ancestor_refs);
+        self.note_rule_change(node_id, &sheet, &rule, &guard, change_kind, &ancestor_refs);
         Ok(())
     }
 
@@ -804,7 +834,7 @@ impl BaseDocument {
         let (sheet, ancestors, rule, target) = self
             .rule_declaration_target_mut(node_id, path)
             .ok_or(CssomError::NotFound)?;
-        let lock = &self.guard;
+        let lock = self.guard.clone();
         let mut removed_value = CssStringWriter::new();
 
         let change_kind = match target {
@@ -841,8 +871,7 @@ impl BaseDocument {
 
         let guard = lock.read();
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
-        self.stylist
-            .rule_changed(&sheet, &rule, &guard, change_kind, &ancestor_refs);
+        self.note_rule_change(node_id, &sheet, &rule, &guard, change_kind, &ancestor_refs);
         Ok(removed_value)
     }
 
@@ -860,7 +889,7 @@ impl BaseDocument {
             .get(&node_id)
             .ok_or(CssomError::NotFound)?
             .clone();
-        let lock = &self.guard;
+        let lock = self.guard.clone();
 
         let (ancestors, style_rule) = {
             let guard = lock.read();
@@ -913,7 +942,8 @@ impl BaseDocument {
         let guard = lock.read();
         let rule = CssRule::Style(style_rule);
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
-        self.stylist.rule_changed(
+        self.note_rule_change(
+            node_id,
             &sheet,
             &rule,
             &guard,
@@ -944,7 +974,7 @@ impl BaseDocument {
             QuirksMode::NoQuirks,
             rule_type,
         );
-        let lock = &self.guard;
+        let lock = self.guard.clone();
         {
             let mut guard = lock.write();
             *block.write_with(&mut guard) = new_block;
@@ -955,8 +985,7 @@ impl BaseDocument {
             CssRuleType::PositionTry => RuleChangeKind::PositionTryDeclarations,
             _ => RuleChangeKind::StyleRuleDeclarations,
         };
-        self.stylist
-            .rule_changed(&sheet, &rule, &guard, change_kind, &ancestor_refs);
+        self.note_rule_change(node_id, &sheet, &rule, &guard, change_kind, &ancestor_refs);
         Ok(())
     }
 }

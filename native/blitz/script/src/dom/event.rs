@@ -27,6 +27,9 @@ pub(crate) struct EventRef {
     pub stopped: Cell<bool>,
     #[unsafe_ignore_trace]
     pub stopped_immediate: Cell<bool>,
+    /// The target that those in the same shadow tree see.
+    #[unsafe_ignore_trace]
+    pub origin: Cell<Option<blitz_dom::NodeId>>,
 }
 
 pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
@@ -139,6 +142,7 @@ pub(crate) fn create_event_at(
             prevented: Cell::default(),
             stopped: Cell::default(),
             stopped_immediate: Cell::default(),
+            origin: Cell::new(None),
         },
     );
     define_value(&event, "type", js_str(event_type), context);

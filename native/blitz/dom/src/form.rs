@@ -55,7 +55,7 @@ impl BaseDocument {
                     .is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("form")))
             })
             .or_else(|| {
-                AncestorTraverser::new(self, node_id).find(|ancestor_id| {
+                self.dom_ancestors(node_id).find(|ancestor_id| {
                     self.nodes[*ancestor_id]
                         .data
                         .is_element_with_tag_name(&local_name!("form"))

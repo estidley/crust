@@ -89,7 +89,7 @@ fn set_base_and_extent(
         let length = match &node.data {
             NodeData::Text(text) => text.content.encode_utf16().count(),
             NodeData::Comment { contents } => contents.encode_utf16().count(),
-            _ => node.children.len(),
+            _ => node.dom_children().len(),
         };
         if offset > length {
             return Err(dom_exception(
@@ -145,7 +145,7 @@ fn range_endpoints(doc: &BaseDocument) -> Option<[Range; 2]> {
         let node = doc.get_node(id)?;
         // Anonymous inline roots are rebuilt, so compare their stable location.
         let (id, index) = if node.is_anonymous() {
-            let parent = doc.get_node(node.parent?)?;
+            let parent = doc.get_node(node.dom_parent()?)?;
             let children = parent.layout_children.borrow();
             let index = children
                 .as_ref()?
@@ -195,8 +195,8 @@ fn own_point(doc: &BaseDocument, point: Point) -> Option<Point> {
     }
     // A point in a comment renders where the comment sits in its parent.
     if matches!(node.data, NodeData::Comment { .. }) {
-        let parent = doc.get_node(node.parent?)?;
-        let index = parent.children.iter().position(|&id| id == node.id)?;
+        let parent = doc.get_node(node.dom_parent()?)?;
+        let index = parent.dom_children().iter().position(|&id| id == node.id)?;
         return rendered_point(doc, (parent.id, index));
     }
     if let Some(root) = inline_root(doc, node.id) {
@@ -219,12 +219,12 @@ fn own_point(doc: &BaseDocument, point: Point) -> Option<Point> {
     }
 
     // Block containers have no inline layout of their own. Use the adjacent text.
-    let offset = point.1.min(node.children.len());
-    node.children[offset..]
+    let offset = point.1.min(node.dom_children().len());
+    node.dom_children()[offset..]
         .iter()
         .find_map(|&id| subtree_point(doc, id, false))
         .or_else(|| {
-            node.children[..offset]
+            node.dom_children()[..offset]
                 .iter()
                 .rev()
                 .find_map(|&id| subtree_point(doc, id, true))
@@ -235,13 +235,16 @@ fn own_point(doc: &BaseDocument, point: Point) -> Option<Point> {
 /// inline formatting context of `root`, or the start of `root` if it has none.
 fn adjacent_point(doc: &BaseDocument, mut id: NodeId, root: NodeId) -> Option<Point> {
     while id != root {
-        let parent = doc.get_node(doc.get_node(id)?.parent?)?;
-        let index = parent.children.iter().position(|&child| child == id)?;
-        let point = parent.children[index + 1..]
+        let parent = doc.get_node(doc.get_node(id)?.dom_parent()?)?;
+        let index = parent
+            .dom_children()
+            .iter()
+            .position(|&child| child == id)?;
+        let point = parent.dom_children()[index + 1..]
             .iter()
             .find_map(|&id| subtree_point(doc, id, false))
             .or_else(|| {
-                parent.children[..index]
+                parent.dom_children()[..index]
                     .iter()
                     .rev()
                     .find_map(|&id| subtree_point(doc, id, true))
@@ -280,16 +283,16 @@ fn subtree_point(doc: &BaseDocument, id: NodeId, end: bool) -> Option<Point> {
         };
         return own_point(doc, (id, offset));
     }
-    if node.children.is_empty() {
+    if node.dom_children().is_empty() {
         return own_point(doc, (id, usize::from(end)));
     }
     if end {
-        node.children
+        node.dom_children()
             .iter()
             .rev()
             .find_map(|&id| subtree_point(doc, id, end))
     } else {
-        node.children
+        node.dom_children()
             .iter()
             .find_map(|&id| subtree_point(doc, id, end))
     }

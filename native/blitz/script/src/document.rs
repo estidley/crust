@@ -390,7 +390,7 @@ impl ScriptDocument {
                 }
             }
 
-            stack.extend(node.children.iter().rev().copied());
+            stack.extend(node.dom_children().iter().rev().copied());
         }
 
         scripts

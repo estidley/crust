@@ -18,9 +18,13 @@
     Event.prototype = nativeEvent;
     /** For objects outside the page whose events also go to another object. */
     const parents = new WeakMap();
-    const pathFrom = (target) => {
+    /** What `shadow.js` knows, once the page has a shadow tree. */
+    let shadows = null;
+    /** Tells slots about their new contents. */
+    let settle = () => {};
+    const pathFrom = (target, composed) => {
         const path = [target];
-        const next = (node) => parents.get(node) ?? node.parentNode;
+        const next = (node) => parents.get(node) ?? (shadows ? shadows.next(node, target, composed) : node.parentNode);
         for (let node = next(target); node; node = next(node)) path.push(node);
         if (path.at(-1) === document) path.push(globalThis);
         return path;
@@ -36,7 +40,10 @@
         set returnValue(value) { if (!value) this.preventDefault(); },
         get cancelBubble() { return state.get(this)?.stopped ?? false; },
         set cancelBubble(value) { if (value) this.stopPropagation(); },
-        composedPath() { return [...(state.get(this)?.path ?? pathFrom(this.target))]; },
+        composedPath() {
+            const path = state.get(this)?.path ?? pathFrom((shadows && trees.origin(this)) || this.target, this.composed);
+            return shadows ? shadows.visible(path, this.currentTarget) : [...path];
+        },
         preventDefault() {
             const own = state.get(this);
             if (!own) native.preventDefault.value.call(this);
@@ -138,17 +145,17 @@
             else complain(error);
         }
     };
-    const call = (target, event, phase) => {
+    const call = (target, event, phase, capture) => {
         const own = state.get(event);
         own.current = target;
         own.phase = phase;
         for (const entry of listeners.get(target)?.get(event.type) ?? []) {
             if (own.stoppedNow) return;
-            if (phase !== Event.AT_TARGET && entry.capture !== (phase === Event.CAPTURING_PHASE)) continue;
+            if (entry.capture !== capture) continue;
             if (entry.once) target.removeEventListener(event.type, entry.callback, entry.capture);
             run(entry.callback, target, event);
         }
-        const handler = phase === Event.CAPTURING_PHASE ? null : target[`on${event.type}`];
+        const handler = capture ? null : target[`on${event.type}`];
         if (typeof handler !== "function" || own.stoppedNow) return;
         // The window's own handler for errors is the only one that gets their parts.
         const parts = target === globalThis && event instanceof ErrorEvent;
@@ -160,13 +167,20 @@
     const dispatch = (target, event) => {
         const own = state.get(event);
         if (!own) throw new TypeError("dispatchEvent needs an Event");
-        const path = pathFrom(target);
-        own.target = target;
+        const path = pathFrom(target, event.composed);
         own.path = path;
         own.stopped = own.stoppedNow = false;
-        for (const step of path.slice(1).reverse()) if (!own.stopped) call(step, event, Event.CAPTURING_PHASE);
-        if (!own.stopped) call(target, event, Event.AT_TARGET);
-        if (event.bubbles) for (const step of path.slice(1)) if (!own.stopped) call(step, event, Event.BUBBLING_PHASE);
+        // Everyone on the way sees a target in their own tree, which can be themselves.
+        const step = (index, capture) => {
+            if (own.stopped) return;
+            own.target = shadows ? shadows.seenFrom(path[index], target) : target;
+            const isTarget = own.target === path[index];
+            if (!capture && !isTarget && !event.bubbles) return;
+            call(path[index], event, isTarget ? Event.AT_TARGET : capture ? Event.CAPTURING_PHASE : Event.BUBBLING_PHASE, capture);
+        };
+        for (let index = path.length - 1; index >= 0; index--) step(index, true);
+        for (let index = 0; index < path.length; index++) step(index, false);
+        own.target = shadows ? shadows.seenFrom(path.at(-1), target) : target;
         own.current = null;
         own.phase = 0;
         return !own.prevented;

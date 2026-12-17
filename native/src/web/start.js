@@ -1,0 +1,103 @@
+    // Browser features the script engine doesn't have yet. These files run before a
+    // page's own scripts. Most features are only added where they're missing, so
+    // they step aside as the engine grows.
+    const { saved, web, agent, nativeEvent } = globalThis.__crust;
+    const send = globalThis.__blitz_send_message;
+    const bridge = globalThis.__blitz_fetch_sync;
+    for (const name of ["__crust", "__blitz_send_message", "__blitz_fetch_sync"]) delete globalThis[name];
+
+    const add = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+    const missing = (name) => typeof globalThis[name] === "undefined";
+    const later = (task) => setTimeout(task, 0);
+    /** Adds getters, setters and functions to a prototype, where it has none. */
+    const extend = (proto, members) => {
+        for (const [name, member] of Object.entries(Object.getOwnPropertyDescriptors(members))) {
+            if (!(name in proto)) Object.defineProperty(proto, name, { ...member, enumerable: false });
+        }
+    };
+
+    const documentProto = Object.getPrototypeOf(document);
+    const nodeProto = Object.getPrototypeOf(documentProto);
+    const elementProto = Object.getPrototypeOf(document.documentElement ?? document.createElement("html"));
+
+    // --- Talking to Crust ----------------------------------------------------
+    const tell = (wish, fields) => send(JSON.stringify({ do: wish, ...fields }));
+    /** Asks something that can't wait. Answers are text. */
+    const ask = (question, value) =>
+        bridge(`crust-bridge:${question}${value === undefined ? "" : `?v=${encodeURIComponent(value)}`}`)[2];
+    let requests = 0;
+    const answers = new Map();
+    /** Asks something that takes a while. `answer` returns true if there's more to come. */
+    const request = (wish, fields, answer) => {
+        const id = ++requests;
+        answers.set(id, answer);
+        tell(wish, { id, ...fields });
+        return id;
+    };
+    let arrived = () => {};
+    Object.defineProperty(globalThis, "__crust_deliver", { value(message) {
+        if (message.arrived !== undefined) return arrived(message);
+        const more = answers.get(message.id)?.(message);
+        if (!more) answers.delete(message.id);
+    } });
+
+    // --- Time and chance -----------------------------------------------------
+    const began = Date.now();
+    const marks = [];
+    const mark = (entryType, name, startTime, duration, detail = null) => {
+        const entry = { name, entryType, startTime, duration, detail };
+        marks.push(entry);
+        return entry;
+    };
+    const timeOf = (point, other) => (typeof point === "number" ? point : marks.findLast((entry) => entry.name === point)?.startTime ?? other);
+    if (missing("performance")) add("performance", {
+        timeOrigin: began,
+        timing: { navigationStart: began, fetchStart: began, responseStart: began, domLoading: began },
+        navigation: { type: 0, redirectCount: 0 },
+        now: () => Date.now() - began,
+        mark: (name, options) => mark("mark", String(name), options?.startTime ?? performance.now(), 0, options?.detail),
+        measure(name, from, to) {
+            const options = typeof from === "object" && from ? from : { start: from, end: to };
+            const start = timeOf(options.start, 0);
+            return mark("measure", String(name), start, timeOf(options.end, performance.now()) - start, options.detail);
+        },
+        clearMarks: (name) => { for (let at = marks.length; at--;) if (name === undefined || marks[at].name === name) marks.splice(at, 1); },
+        clearMeasures: (name) => performance.clearMarks(name),
+        clearResourceTimings() {},
+        getEntries: () => [...marks],
+        getEntriesByType: (type) => marks.filter((entry) => entry.entryType === type),
+        getEntriesByName: (name) => marks.filter((entry) => entry.name === name),
+    });
+    if (missing("PerformanceObserver")) add("PerformanceObserver", class PerformanceObserver {
+        static supportedEntryTypes = [];
+        observe() {}
+        disconnect() {}
+        takeRecords() { return []; }
+    });
+    // The engine gives every animation the same time, so they'd never move.
+    const nextFrame = requestAnimationFrame;
+    add("requestAnimationFrame", (task) => nextFrame(() => task(performance.now())));
+
+    let chance = "";
+    const randomByte = () => {
+        if (!chance) chance = ask("random");
+        const byte = chance.charCodeAt(0);
+        chance = chance.slice(1);
+        return byte;
+    };
+    if (missing("crypto")) add("crypto", {
+        getRandomValues(list) {
+            const bytes = new Uint8Array(list.buffer, list.byteOffset, list.byteLength);
+            if (bytes.length > 65536) throw new DOMException("Too much at once", "QuotaExceededError");
+            for (let at = 0; at < bytes.length; at++) bytes[at] = randomByte();
+            return list;
+        },
+        randomUUID() {
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 15) | 64;
+            bytes[8] = (bytes[8] & 63) | 128;
+            const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+            return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+        },
+    });
+

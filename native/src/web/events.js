@@ -1,0 +1,230 @@
+    // --- Events that scripts make themselves ---------------------------------
+    // The engine makes its own events for real clicks and keys. Both kinds share
+    // one prototype, so each function here has to work for both.
+    const state = new WeakMap();
+    const native = Object.getOwnPropertyDescriptors(nativeEvent);
+    function Event(type, init = {}) {
+        if (!new.target) throw new TypeError("An event needs new");
+        if (arguments.length === 0) throw new TypeError("An event needs a type");
+        state.set(this, { target: null, current: null, phase: 0, path: [], stopped: false, stoppedNow: false, prevented: false });
+        this.type = String(type);
+        this.bubbles = Boolean(init?.bubbles);
+        this.cancelable = Boolean(init?.cancelable);
+        this.composed = Boolean(init?.composed);
+        this.isTrusted = false;
+        this.timeStamp = performance.now();
+    }
+    Object.assign(Event, { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 });
+    Event.prototype = nativeEvent;
+    const pathFrom = (target) => {
+        const path = [target];
+        for (let node = target?.parentNode; node; node = node.parentNode) path.push(node);
+        if (path.at(-1) === document) path.push(globalThis);
+        return path;
+    };
+    Object.defineProperties(nativeEvent, Object.getOwnPropertyDescriptors({
+        constructor: Event,
+        get target() { return state.get(this)?.target; },
+        get srcElement() { return state.get(this)?.target; },
+        get currentTarget() { return state.get(this)?.current; },
+        get eventPhase() { return state.get(this)?.phase; },
+        get defaultPrevented() { return state.get(this)?.prevented ?? native.defaultPrevented.get.call(this); },
+        get returnValue() { return !this.defaultPrevented; },
+        set returnValue(value) { if (!value) this.preventDefault(); },
+        get cancelBubble() { return state.get(this)?.stopped ?? false; },
+        set cancelBubble(value) { if (value) this.stopPropagation(); },
+        composedPath() { return [...(state.get(this)?.path ?? pathFrom(this.target))]; },
+        preventDefault() {
+            const own = state.get(this);
+            if (!own) native.preventDefault.value.call(this);
+            else if (this.cancelable) own.prevented = true;
+        },
+        stopPropagation() {
+            const own = state.get(this);
+            if (own) own.stopped = true;
+            else native.stopPropagation.value.call(this);
+        },
+        stopImmediatePropagation() {
+            const own = state.get(this);
+            if (own) own.stopped = own.stoppedNow = true;
+            else native.stopImmediatePropagation.value.call(this);
+        },
+        initEvent(type, bubbles = false, cancelable = false) {
+            this.type = String(type);
+            this.bubbles = Boolean(bubbles);
+            this.cancelable = Boolean(cancelable);
+        },
+    }));
+    add("Event", Event);
+    const kind = (name, parent, fields) => {
+        const made = { [name]: class extends parent {
+            constructor(type, init = {}) {
+                super(type, init);
+                for (const key of Object.keys(fields)) this[key] = init?.[key] ?? fields[key];
+            }
+        } }[name];
+        add(name, made);
+        return made;
+    };
+    const keys = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+    const Custom = kind("CustomEvent", Event, { detail: null });
+    Custom.prototype.initCustomEvent = function (type, bubbles, cancelable, detail) {
+        this.initEvent(type, bubbles, cancelable);
+        this.detail = detail ?? null;
+    };
+    const Ui = kind("UIEvent", Event, { detail: 0, view: null });
+    const Mouse = kind("MouseEvent", Ui, {
+        ...keys, button: 0, buttons: 0, clientX: 0, clientY: 0, pageX: 0, pageY: 0, screenX: 0, screenY: 0,
+        offsetX: 0, offsetY: 0, movementX: 0, movementY: 0, relatedTarget: null,
+    });
+    kind("PointerEvent", Mouse, { pointerId: 0, pointerType: "", width: 1, height: 1, pressure: 0, isPrimary: false });
+    kind("WheelEvent", Mouse, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
+    kind("KeyboardEvent", Ui, { ...keys, key: "", code: "", location: 0, repeat: false, isComposing: false, keyCode: 0, which: 0 });
+    kind("InputEvent", Ui, { data: null, inputType: "", isComposing: false });
+    kind("CompositionEvent", Ui, { data: "" });
+    kind("FocusEvent", Ui, { relatedTarget: null });
+    kind("SubmitEvent", Event, { submitter: null });
+    kind("MessageEvent", Event, { data: null, origin: "", lastEventId: "", source: null, ports: [] });
+    kind("ErrorEvent", Event, { message: "", filename: "", lineno: 0, colno: 0, error: null });
+    kind("ProgressEvent", Event, { lengthComputable: false, loaded: 0, total: 0 });
+    kind("StorageEvent", Event, { key: null, oldValue: null, newValue: null, url: "", storageArea: null });
+    kind("PopStateEvent", Event, { state: null });
+    kind("HashChangeEvent", Event, { oldURL: "", newURL: "" });
+    kind("AnimationEvent", Event, { animationName: "", elapsedTime: 0, pseudoElement: "" });
+    kind("TransitionEvent", Event, { propertyName: "", elapsedTime: 0, pseudoElement: "" });
+    kind("PageTransitionEvent", Event, { persisted: false });
+    kind("CloseEvent", Event, { code: 0, reason: "", wasClean: false });
+    kind("PromiseRejectionEvent", Event, { promise: null, reason: undefined });
+
+    const listeners = new WeakMap();
+    const isCapture = (options) => Boolean(options && typeof options === "object" ? options.capture : options);
+    const remember = (target, type, callback, options) => {
+        if (!callback || options?.signal?.aborted) return null;
+        let types = listeners.get(target);
+        if (!types) listeners.set(target, (types = new Map()));
+        const list = types.get(type) ?? [];
+        const capture = isCapture(options);
+        if (list.some((entry) => entry.callback === callback && entry.capture === capture)) return null;
+        const entry = { callback, capture, once: Boolean(options?.once), native: callback };
+        types.set(type, [...list, entry]);
+        options?.signal?.addEventListener("abort", () => target.removeEventListener(type, callback, capture));
+        return entry;
+    };
+    const forget = (target, type, callback, options) => {
+        const types = listeners.get(target);
+        const capture = isCapture(options);
+        const entry = types?.get(type)?.find((entry) => entry.callback === callback && entry.capture === capture);
+        if (entry) types.set(type, types.get(type).filter((other) => other !== entry));
+        return entry;
+    };
+    const run = (callback, target, event) => {
+        try {
+            if (typeof callback === "function") callback.call(target, event);
+            else callback.handleEvent(event);
+        } catch (error) {
+            later(() => { throw error; });
+        }
+    };
+    const call = (target, event, phase) => {
+        const own = state.get(event);
+        own.current = target;
+        own.phase = phase;
+        for (const entry of listeners.get(target)?.get(event.type) ?? []) {
+            if (own.stoppedNow) return;
+            if (phase !== Event.AT_TARGET && entry.capture !== (phase === Event.CAPTURING_PHASE)) continue;
+            if (entry.once) target.removeEventListener(event.type, entry.callback, entry.capture);
+            run(entry.callback, target, event);
+        }
+        const handler = phase === Event.CAPTURING_PHASE ? null : target[`on${event.type}`];
+        if (typeof handler === "function" && !own.stoppedNow) run(handler, target, event);
+    };
+    const dispatch = (target, event) => {
+        const own = state.get(event);
+        if (!own) throw new TypeError("dispatchEvent needs an Event");
+        const path = pathFrom(target);
+        own.target = target;
+        own.path = path;
+        own.stopped = own.stoppedNow = false;
+        for (const step of path.slice(1).reverse()) if (!own.stopped) call(step, event, Event.CAPTURING_PHASE);
+        if (!own.stopped) call(target, event, Event.AT_TARGET);
+        if (event.bubbles) for (const step of path.slice(1)) if (!own.stopped) call(step, event, Event.BUBBLING_PHASE);
+        own.current = null;
+        own.phase = 0;
+        return !own.prevented;
+    };
+    // The engine keeps its own list for real clicks and keys. The one above is
+    // for events that scripts send.
+    const follow = (object) => {
+        const { addEventListener, removeEventListener } = object;
+        object.addEventListener = function (type, callback, options) {
+            const target = this ?? globalThis;
+            const entry = remember(target, String(type), callback, options);
+            if (!entry) return;
+            // The engine only takes functions, and the window ignores `once`.
+            if (typeof callback !== "function" || (entry.once && target === globalThis)) {
+                entry.native = function (event) {
+                    if (entry.once) target.removeEventListener(type, callback, options);
+                    if (typeof callback === "function") callback.call(target, event);
+                    else callback.handleEvent(event);
+                };
+            }
+            addEventListener.call(this, type, entry.native, options);
+        };
+        object.removeEventListener = function (type, callback, options) {
+            const entry = forget(this ?? globalThis, String(type), callback, options);
+            if (entry) removeEventListener.call(this, type, entry.native, options);
+        };
+        object.dispatchEvent = function (event) { return dispatch(this ?? globalThis, event); };
+    };
+    follow(nodeProto);
+    follow(globalThis);
+    class EventTarget {
+        addEventListener(type, callback, options) { remember(this, String(type), callback, options); }
+        removeEventListener(type, callback, options) { forget(this, String(type), callback, options); }
+        dispatchEvent(event) { return dispatch(this, event); }
+    }
+    add("EventTarget", EventTarget);
+    document.createEvent = (name) => {
+        const type = globalThis[String(name).replace(/^HTMLEvents$|s$/, "")];
+        return new (type?.prototype instanceof Event ? type : Event)("");
+    };
+    extend(elementProto, {
+        click() { this.dispatchEvent(new Mouse("click", { bubbles: true, cancelable: true, composed: true })); },
+    });
+
+    // --- Stopping things -----------------------------------------------------
+    class AbortSignal extends EventTarget {
+        aborted = false;
+        reason = undefined;
+        throwIfAborted() { if (this.aborted) throw this.reason; }
+        static abort(reason) {
+            const maker = new AbortController();
+            maker.abort(reason);
+            return maker.signal;
+        }
+        static timeout(time) {
+            const maker = new AbortController();
+            setTimeout(() => maker.abort(new DOMException("It took too long", "TimeoutError")), time);
+            return maker.signal;
+        }
+        static any(signals) {
+            const maker = new AbortController();
+            for (const signal of signals) {
+                if (signal.aborted) return AbortSignal.abort(signal.reason);
+                signal.addEventListener("abort", () => maker.abort(signal.reason));
+            }
+            return maker.signal;
+        }
+    }
+    class AbortController {
+        signal = new AbortSignal();
+        abort(reason = new DOMException("It was stopped", "AbortError")) {
+            if (this.signal.aborted) return;
+            this.signal.aborted = true;
+            this.signal.reason = reason;
+            this.signal.dispatchEvent(new Event("abort"));
+        }
+    }
+    add("AbortSignal", AbortSignal);
+    add("AbortController", AbortController);
+

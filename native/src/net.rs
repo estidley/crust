@@ -1,11 +1,17 @@
 //! Loads everything pages ask for, except what the ad blocker names.
 
+use crate::asks::latin1;
+use crate::bridge::Postman;
+use crate::cookies::Cookies;
 use blitz_traits::net::{Body, Bytes, Method, NetHandler, NetProvider, NetWaker, Request, Url};
 use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ScriptFetcher};
 use crust_blocker::Blocker;
 use data_url::DataUrl;
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
-use reqwest::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CONTENT_TYPE, HeaderMap, ORIGIN};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, LOCATION, ORIGIN};
+use reqwest::redirect::Policy;
+use reqwest::{Client, StatusCode};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,17 +23,19 @@ use tokio::sync::Semaphore;
 
 /// A short list that ships with Crust, so the first start is already protected.
 const STARTER_LIST: &str = include_str!("../../crates/crust/lists/starter.txt");
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Crust/0.1";
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Crust/0.1";
 const PER_SITE: usize = 8;
 /// Scripts stop the window while they wait, so they can't wait long.
 const SCRIPT_WAIT: Duration = Duration::from_secs(10);
+const MOST_REDIRECTS: usize = 10;
 
 /// What came back for a request.
 pub struct Reply {
     pub url: Url,
     pub kind: Option<String>,
     pub body: Bytes,
-    headers: HeaderMap,
+    pub status: StatusCode,
+    pub headers: HeaderMap,
 }
 
 impl Reply {
@@ -38,6 +46,7 @@ impl Reply {
             url,
             kind,
             body,
+            status: StatusCode::OK,
             headers,
         }
     }
@@ -45,6 +54,22 @@ impl Reply {
     /// The body as text, in the encoding the server or the page names.
     pub fn text(&self) -> String {
         decode(&self.body, self.kind.as_deref())
+    }
+
+    /// Fails if the site answered with an error.
+    pub fn sound(self) -> Result<Self, Failure> {
+        if self.status.is_success() {
+            Ok(self)
+        } else {
+            Err(Failure::Status(self.status.as_u16()))
+        }
+    }
+
+    /// Pages are shown even with an error code, because many sites send a
+    /// helpful page along with it.
+    fn worth_showing(self) -> Result<Self, Failure> {
+        let helps = !self.body.is_empty() && is_html(self.kind.as_deref());
+        if helps { Ok(self) } else { self.sound() }
     }
 }
 
@@ -54,6 +79,12 @@ pub enum Failure {
     NotAllowed,
     Status(u16),
     Other(String),
+}
+
+impl Failure {
+    pub fn other<T: fmt::Display>(reason: T) -> Self {
+        Self::Other(reason.to_string())
+    }
 }
 
 impl fmt::Display for Failure {
@@ -69,11 +100,16 @@ impl fmt::Display for Failure {
 }
 
 pub struct Net {
-    /// Used between a site and itself. Keeps cookies.
-    own: reqwest::Client,
-    /// Used for everything else. Never has cookies, so nobody can follow you
-    /// from site to site with them.
-    guest: reqwest::Client,
+    /// For opening pages. Keeps cookies.
+    open: Client,
+    /// For what a page loads from its own site. Stops where another site starts.
+    own: Client,
+    /// For everything else. Never has cookies, so nobody can follow you from
+    /// site to site with them.
+    guest: Client,
+    /// For `WebSocket`s, which need an older kind of connection.
+    pub line: Client,
+    pub cookies: Arc<Cookies>,
     runtime: Handle,
     waker: Arc<dyn NetWaker>,
     blocker: Blocker,
@@ -86,7 +122,7 @@ pub struct Net {
 impl Net {
     pub fn new(runtime: Handle, waker: Arc<dyn NetWaker>, lists: Option<&Path>) -> Arc<Self> {
         let client = || {
-            reqwest::Client::builder()
+            Client::builder()
                 .user_agent(USER_AGENT)
                 .connect_timeout(Duration::from_secs(15))
         };
@@ -99,9 +135,34 @@ impl Net {
                 .filter_map(|path| fs::read_to_string(path).ok());
             filters.extend(texts);
         }
+        let cookies = Arc::new(Cookies::default());
+        let stay = Policy::custom(|step| {
+            let before = step.previous();
+            let last = before.last();
+            if before.len() < MOST_REDIRECTS && last.is_some_and(|last| same_site(last, step.url()))
+            {
+                step.follow()
+            } else {
+                step.stop()
+            }
+        });
         Arc::new(Self {
-            own: client().cookie_store(true).build().expect("TLS is set up"),
+            open: client()
+                .cookie_provider(Arc::clone(&cookies))
+                .build()
+                .expect("TLS is set up"),
+            own: client()
+                .cookie_provider(Arc::clone(&cookies))
+                .redirect(stay)
+                .build()
+                .expect("TLS is set up"),
             guest: client().build().expect("TLS is set up"),
+            line: client()
+                .http1_only()
+                .redirect(Policy::none())
+                .build()
+                .expect("TLS is set up"),
+            cookies,
             runtime,
             waker,
             blocker: Blocker::new(filters.iter().map(String::as_str)),
@@ -109,6 +170,11 @@ impl Net {
             sites: Mutex::default(),
             storage: Mutex::default(),
         })
+    }
+
+    /// Does something without holding up the window.
+    pub fn start(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.runtime.spawn(task);
     }
 
     /// How many requests the ad blocker has stopped since Crust started.
@@ -150,22 +216,19 @@ impl Net {
         from: Option<Url>,
     ) -> Result<Reply, Failure> {
         let net = Arc::clone(self);
-        let other_site = from
-            .as_ref()
-            .is_some_and(|from| !same_site(from, &request.url));
-        // Another site may link here, but it may not act with your cookies.
-        let client = if other_site && request.method != Method::GET {
-            &self.guest
-        } else {
-            &self.own
+        let sends = request.method != Method::GET;
+        let from = from.filter(|_| sends);
+        let task = async move {
+            // Another site may link here, but it may not act with your cookies.
+            let other = from
+                .as_ref()
+                .is_some_and(|from| !same_site(from, &request.url));
+            let client = if other { &net.guest } else { &net.open };
+            net.send(client, request, from.as_ref().map(origin_of))
+                .await?
+                .worth_showing()
         };
-        let client = client.clone();
-        let sender = from.map(|page| page.origin().ascii_serialization());
-        let origin = sender.filter(|_| request.method != Method::GET);
-        self.runtime
-            .spawn(async move { net.send(client, request, origin).await })
-            .await
-            .map_err(|error| Failure::Other(error.to_string()))?
+        self.runtime.spawn(task).await.map_err(Failure::other)?
     }
 
     /// Loads a part of `page`, such as a script or an image.
@@ -179,34 +242,13 @@ impl Net {
             self.check(&mut request.url, page, kind)?;
         }
         let same = page.is_some_and(|page| same_site(&page, &request.url));
-        let client = if same { &self.own } else { &self.guest }.clone();
         let net = Arc::clone(self);
-        self.runtime
-            .spawn(async move { net.send(client, request, None).await })
-            .await
-            .map_err(|error| Failure::Other(error.to_string()))?
-    }
-
-    /// Loads something a script on `page` wants to read.
-    async fn read(self: &Arc<Self>, mut url: Url, page: &Url) -> Result<Reply, Failure> {
-        self.check(&mut url, page, "xmlhttprequest")?;
-        let same = page.origin() == url.origin();
-        let origin = page.origin().ascii_serialization();
-        let client = if same { &self.own } else { &self.guest }.clone();
-        let header = (!same).then(|| origin.clone());
-        let reply = self.send(client, Request::get(url), header).await?;
-        let allowed = if same {
-            // A redirect may have led to a site this page can't read.
-            reply.url.origin() == page.origin()
-        } else {
-            let answer = reply.headers.get(ACCESS_CONTROL_ALLOW_ORIGIN);
-            answer.is_some_and(|value| value == "*" || value.as_bytes() == origin.as_bytes())
-        };
-        allowed.then_some(reply).ok_or(Failure::NotAllowed)
+        let task = async move { net.ask(same, request, None).await?.sound() };
+        self.runtime.spawn(task).await.map_err(Failure::other)?
     }
 
     /// Applies the rules every part of a page has to follow.
-    fn check(&self, url: &mut Url, page: &Url, kind: &str) -> Result<(), Failure> {
+    pub fn check(&self, url: &mut Url, page: &Url, kind: &str) -> Result<(), Failure> {
         match url.scheme() {
             "data" => return Ok(()),
             "file" if page.scheme() == "file" => return Ok(()),
@@ -228,46 +270,66 @@ impl Net {
         Ok(())
     }
 
-    async fn send(
+    /// Loads something for a page. With `own`, the page's cookies go along, but
+    /// not if the site sends us on to another one.
+    pub async fn ask(
         &self,
-        client: reqwest::Client,
+        own: bool,
         request: Request,
         origin: Option<String>,
     ) -> Result<Reply, Failure> {
-        let other = |error: &dyn fmt::Display| Failure::Other(error.to_string());
+        if !own {
+            return self.send(&self.guest, request, origin).await;
+        }
+        let reads = [Method::GET, Method::HEAD].contains(&request.method);
+        let reply = self.send(&self.own, request, origin.clone()).await?;
+        let next = reply.headers.get(LOCATION);
+        let next = next.filter(|_| reply.status.is_redirection());
+        let Some(next) = next.and_then(|next| reply.url.join(next.to_str().ok()?).ok()) else {
+            return Ok(reply);
+        };
+        if !reads || !is_web(&next) {
+            return Err(Failure::NotAllowed);
+        }
+        let origin = origin.unwrap_or_else(|| origin_of(&reply.url));
+        self.send(&self.guest, Request::get(next), Some(origin))
+            .await
+    }
+
+    async fn send(
+        &self,
+        client: &Client,
+        request: Request,
+        origin: Option<String>,
+    ) -> Result<Reply, Failure> {
         match request.url.scheme() {
             "data" => {
-                let data =
-                    DataUrl::process(request.url.as_str()).map_err(|e| other(&format!("{e:?}")))?;
-                let (body, _) = data.decode_to_vec().map_err(|e| other(&format!("{e:?}")))?;
+                let data = DataUrl::process(request.url.as_str());
+                let data = data.map_err(|error| Failure::Other(format!("{error:?}")))?;
+                let body = data.decode_to_vec();
+                let (body, _) = body.map_err(|error| Failure::Other(format!("{error:?}")))?;
                 let kind = data.mime_type().to_string();
                 return Ok(Reply::local(request.url, Some(kind), body));
             }
             "file" => {
-                let path = request
-                    .url
-                    .to_file_path()
-                    .map_err(|()| other(&"not a file"))?;
-                let body = fs::read(path).map_err(|error| other(&error))?;
+                let path = request.url.to_file_path();
+                let path = path.map_err(|()| Failure::other("that isn't a file"))?;
+                let body = fs::read(path).map_err(Failure::other)?;
                 return Ok(Reply::local(request.url, None, body));
             }
             "http" | "https" => {}
             scheme => {
-                return Err(Failure::Other(format!(
-                    "Crust can't open {scheme} addresses"
-                )));
+                let reason = format!("Crust can't open {scheme} addresses");
+                return Err(Failure::Other(reason));
             }
         }
         let site = request.url.host_str().unwrap_or_default().to_owned();
         let turns = {
             let mut sites = self.sites.lock().expect("no panics while held");
-            Arc::clone(
-                sites
-                    .entry(site)
-                    .or_insert_with(|| Arc::new(Semaphore::new(PER_SITE))),
-            )
+            let turns = sites.entry(site);
+            Arc::clone(turns.or_insert_with(|| Arc::new(Semaphore::new(PER_SITE))))
         };
-        let _turn = turns.acquire().await.map_err(|error| other(&error))?;
+        let _turn = turns.acquire().await.map_err(Failure::other)?;
         let mut call = client
             .request(request.method, request.url)
             .headers(request.headers);
@@ -276,50 +338,40 @@ impl Net {
         }
         call = match (request.body, request.content_type) {
             (Body::Empty, _) => call,
-            (Body::Bytes(bytes), kind) => match kind {
-                Some(kind) => call.header(CONTENT_TYPE, kind).body(bytes),
-                None => call.body(bytes),
-            },
+            (Body::Bytes(bytes), None) => call.body(bytes),
+            (Body::Bytes(bytes), Some(kind)) => call.header(CONTENT_TYPE, kind).body(bytes),
             (Body::Form(_), Some(kind)) if kind.starts_with("multipart/") => {
-                return Err(Failure::Other("Crust can't upload files yet".to_owned()));
+                return Err(Failure::other("Crust can't upload files yet"));
             }
             (Body::Form(form), _) => call.form(&form),
         };
-        let reply = call
-            .send()
-            .await
-            .map_err(|error| other(&describe(&error)))?;
-        let status = reply.status();
-        let url = reply.url().clone();
+        let reply = call.send().await.map_err(|error| describe(&error))?;
+        let (status, url) = (reply.status(), reply.url().clone());
         let headers = reply.headers().clone();
-        let kind = headers
-            .get(CONTENT_TYPE)
-            .and_then(|kind| kind.to_str().ok());
-        let kind = kind.map(str::to_owned);
-        let body = reply
-            .bytes()
-            .await
-            .map_err(|error| other(&describe(&error)))?;
-        // Many sites send a helpful page along with an error.
-        if !status.is_success() && (body.is_empty() || !is_html(kind.as_deref())) {
-            return Err(Failure::Status(status.as_u16()));
-        }
+        let kind = headers.get(CONTENT_TYPE);
+        let kind = kind.and_then(|kind| kind.to_str().ok()).map(str::to_owned);
+        let body = reply.bytes().await.map_err(|error| describe(&error))?;
         Ok(Reply {
             url,
             kind,
             body,
+            status,
             headers,
         })
     }
 }
 
 /// The innermost reason, which is the one that says what went wrong.
-fn describe(error: &reqwest::Error) -> String {
+pub fn describe(error: &reqwest::Error) -> Failure {
     let mut reason: &dyn std::error::Error = error;
     while let Some(deeper) = reason.source() {
         reason = deeper;
     }
-    reason.to_string()
+    Failure::other(reason)
+}
+
+pub fn origin_of(page: &Url) -> String {
+    page.origin().ascii_serialization()
 }
 
 pub fn is_html(kind: Option<&str>) -> bool {
@@ -331,7 +383,7 @@ pub fn is_web(url: &Url) -> bool {
 }
 
 /// Strict on purpose: `www.example.com` and `cdn.example.com` count as two sites.
-fn same_site(a: &Url, b: &Url) -> bool {
+pub fn same_site(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme() && a.host() == b.host()
 }
 
@@ -374,25 +426,33 @@ fn guess_kind(url: &Url) -> &'static str {
 pub struct Parts {
     pub net: Arc<Net>,
     pub page: Option<Url>,
+    /// Who to tell when a picture or a style has arrived.
+    pub postman: Option<Postman>,
 }
 
 impl NetProvider for Parts {
     fn fetch(&self, doc_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
         let (net, page) = (Arc::clone(&self.net), self.page.clone());
+        let postman = self.postman.clone();
         self.net.runtime.spawn(async move {
             let signal = request.signal.take();
             let address = request.url.to_string();
             let kind = guess_kind(&request.url);
             let result = net.part(request, page, kind).await;
+            let postman = postman.filter(|_| kind != "font");
+            let body = result.as_ref().ok().map(|reply| reply.body.clone());
             if signal.is_some_and(|signal| signal.aborted()) {
-                handler.error(address, "stopped".to_owned());
+                handler.error(address.clone(), "stopped".to_owned());
             } else {
                 match result {
                     Ok(reply) => handler.bytes(reply.url.to_string(), reply.body),
-                    Err(error) => handler.error(address, error.to_string()),
+                    Err(error) => handler.error(address.clone(), error.to_string()),
                 }
             }
             net.waker.wake(doc_id);
+            if let Some(postman) = postman {
+                postman.arrived(&address, body.as_deref());
+            }
         });
     }
 }
@@ -403,11 +463,39 @@ pub struct Scripts {
     pub page: Url,
     /// Scripts the page names, loaded ahead of time.
     pub ready: HashMap<Url, String>,
+    /// The script that runs now.
+    pub current: RefCell<String>,
+}
+
+impl Scripts {
+    /// Answers questions from `web/` that can't wait for a message.
+    fn answer(&self, question: &Url) -> String {
+        let mut values = question.query_pairs().map(|(_, value)| value.into_owned());
+        let cookies = &self.net.cookies;
+        match (question.path(), values.next()) {
+            ("cookie", None) => cookies.for_scripts(&self.page),
+            ("cookie", Some(text)) => {
+                cookies.set_by_script(&text, &self.page);
+                String::new()
+            }
+            ("current", _) => self.current.borrow().clone(),
+            ("random", _) => {
+                let mut random = [0; 256];
+                getrandom::fill(&mut random).expect("Windows has random numbers");
+                latin1(&random)
+            }
+            _ => String::new(),
+        }
+    }
 }
 
 impl ScriptFetcher for Scripts {
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
+        if url.scheme() == "crust-bridge" {
+            return Ok(self.answer(url));
+        }
         if let Some(code) = self.ready.get(url) {
+            self.current.replace(url.to_string());
             return Ok(code.clone());
         }
         if !is_web(url) {
@@ -416,7 +504,7 @@ impl ScriptFetcher for Scripts {
         let (sender, receiver) = mpsc::channel();
         let (net, page, wanted) = (Arc::clone(&self.net), self.page.clone(), url.clone());
         self.net.runtime.spawn(async move {
-            let _ = sender.send(net.read(wanted, &page).await);
+            let _ = sender.send(net.module(wanted, &page).await);
         });
         match receiver.recv_timeout(SCRIPT_WAIT) {
             Ok(Ok(reply)) => Ok(reply.text()),

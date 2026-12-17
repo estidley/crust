@@ -1,0 +1,7 @@
+/* Drop-down lists, which the engine doesn't have. See `elements.js`. */
+select { display: inline-block; min-width: 40px; padding: 2px 22px 2px 6px; background: #ffffff; color: #000000; cursor: default; }
+select option { display: none; padding: 1px 0; white-space: nowrap; }
+select option[crust-chosen], select[multiple] option, select[crust-open] option, select[crust-open] optgroup { display: block; }
+select[crust-open] option { padding: 4px 0; }
+select[crust-open] option[crust-chosen], select[multiple] option[crust-chosen] { background: #ffd58b; }
+select optgroup { display: contents; }

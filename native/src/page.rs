@@ -1,30 +1,47 @@
 //! Turns an address into a page that can be shown and used.
 
 use crate::address::{BOOKMARKS, HISTORY, NEW_TAB};
-use crate::net::{Failure, Net, Parts, Reply, Scripts, is_html, is_web};
+use crate::bridge::{Mail, Mailbox, Wish};
+use crate::net::{Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web};
 use crate::shelf::{Entry, Shelves};
 use blitz_dom::{
     DocGuard, DocGuardMut, Document, DocumentConfig, FontContext, StyleThreading,
     UserAgentStylesheet,
 };
 use blitz_html::HtmlProvider;
-use blitz_traits::events::UiEvent;
-use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
-use blitz_traits::net::{Request, Url};
+use blitz_traits::events::{UiEvent, UiEventData};
+use blitz_traits::navigation::{NavigationOptions, NavigationProvider, NavigationTarget};
+use blitz_traits::net::{Body, Method, Request, Url};
 use blitz_traits::shell::{ShellProvider, Viewport};
 use blitz_vibey_script::ScriptDocument;
 use dioxus_native::SubDocumentAttr;
+use serde_json::json;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::task::Context;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
-/// Browser features the script engine doesn't have yet.
-const WEB: &str = include_str!("web.js");
+/// Browser features the script engine doesn't have yet. One function around
+/// them all, so pages can't reach what they share.
+const WEB: &str = concat!(
+    "(() => { \"use strict\";\n",
+    include_str!("web/start.js"),
+    include_str!("web/events.js"),
+    include_str!("web/nodes.js"),
+    include_str!("web/elements.js"),
+    include_str!("web/requests.js"),
+    include_str!("web/browser.js"),
+    "})();",
+);
 /// Pages run in Crust's own window, so a script that never ends has to be cut off.
 const MOST_LOOPS: u64 = 50_000_000;
 /// What one site may save, in bytes.
 const MOST_SAVED: usize = 10_000_000;
+
+/// How long after a click or a key a page may open another tab.
+const CLICK_LASTS: Duration = Duration::from_secs(3);
 
 const HOME: &str = include_str!("home.html");
 const LOGO: &str = include_str!("../../assets/brand/crust.svg");
@@ -36,6 +53,15 @@ pub enum Order {
     Open {
         from: Url,
         options: NavigationOptions,
+        /// Take the place of this page, instead of coming after it.
+        replace: bool,
+    },
+    Step(isize),
+    /// The page shows something else now, without loading.
+    Moved {
+        turn: u64,
+        url: Url,
+        push: bool,
     },
     Rename {
         turn: u64,
@@ -70,10 +96,14 @@ impl NavigationProvider for Links {
     fn navigate_to(&self, options: NavigationOptions) {
         let from = self.page.clone();
         // This only fails while Crust is closing.
-        let _ = self
-            .orders
-            .0
-            .send((self.tab, Order::Open { from, options }));
+        let _ = self.orders.0.send((
+            self.tab,
+            Order::Open {
+                from,
+                options,
+                replace: false,
+            },
+        ));
     }
 }
 
@@ -114,9 +144,11 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         tab,
         page: url.clone(),
     };
+    let mailbox = Mailbox::new();
     let parts = Parts {
         net: Arc::clone(&net),
         page: Some(url.clone()),
+        postman: Some(mailbox.postman.clone()),
     };
     let config = DocumentConfig {
         viewport: Some(view),
@@ -128,6 +160,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         font_ctx: Some(fonts),
         ua_stylesheets: vec![
             UserAgentStylesheet::default_sheet(),
+            UserAgentStylesheet::parse(include_str!("web/page.css")),
             UserAgentStylesheet::parse(&net.hiding_rules(&url)),
         ],
         style_threading: StyleThreading::Parallel,
@@ -156,15 +189,22 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         net: Arc::clone(&net),
         page: url.clone(),
         ready,
+        current: RefCell::default(),
     };
     let mut script = script.with_fetcher(scripts);
     script
         .runtime_limits_mut()
         .set_loop_iteration_limit(MOST_LOOPS);
     script.eval(&format!(
-        "globalThis.__crust={{saved:{saved},web:{}}};",
+        "globalThis.__crust = {{ saved: {saved}, web: {}, agent: '{USER_AGENT}' }};\
+         addEventListener('error', (event) => {{\
+            if (globalThis.__crust) __crust.nativeEvent ??= Object.getPrototypeOf(event);\
+         }});",
         is_web(&url)
     ));
+    // The engine only shows what its events are made of when something happens.
+    script.eval("throw 'hello'");
+    let _ = script.take_js_errors();
     script.eval(WEB);
     script.execute_scripts();
 
@@ -172,13 +212,16 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         script,
         net,
         site,
+        url: url.clone(),
+        mailbox,
+        clicked: None,
         title: String::new(),
         orders,
         tab,
         turn,
     };
     page.title = page.current_title();
-    page.keep_storage();
+    page.grant_wishes();
     page.report_errors();
     let icon = page.inner().favicon_url();
     Loaded {
@@ -195,6 +238,10 @@ struct Page {
     script: ScriptDocument,
     net: Arc<Net>,
     site: String,
+    url: Url,
+    mailbox: Mailbox,
+    /// When someone last clicked or typed in the page.
+    clicked: Option<Instant>,
     title: String,
     orders: Orders,
     tab: u64,
@@ -209,19 +256,98 @@ impl Page {
         words.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    fn keep_storage(&mut self) {
-        let messages = self.script.take_messages();
-        let newest = messages
-            .iter()
-            .rev()
-            .find_map(|message| message.strip_prefix("storage:"))
-            .filter(|text| text.len() <= MOST_SAVED);
-        // Read and written again, because it ends up inside a script of ours.
-        let items =
-            newest.and_then(|text| serde_json::from_str::<HashMap<String, String>>(text).ok());
-        if let Some(text) = items.and_then(|items| serde_json::to_string(&items).ok()) {
-            self.net.save_for(&self.site, text);
+    /// Does what the page's scripts asked for.
+    fn grant_wishes(&mut self) {
+        for message in self.script.take_messages() {
+            match serde_json::from_str(&message) {
+                Ok(wish) => self.grant(wish),
+                Err(error) => eprintln!("{}: a message Crust can't read: {error}", self.site),
+            }
         }
+    }
+
+    fn grant(&mut self, wish: Wish) {
+        let order = match wish {
+            Wish::Store { items } => {
+                // Written again, because it ends up inside a script of ours.
+                let text = serde_json::to_string(&items).expect("text always fits in JSON");
+                if text.len() <= MOST_SAVED {
+                    self.net.save_for(&self.site, text);
+                }
+                return;
+            }
+            Wish::Fetch { id, asked } => {
+                return self.mailbox.fetch(&self.net, &self.url, id, asked);
+            }
+            Wish::Script { id, url } => return self.mailbox.script(&self.net, &self.url, id, url),
+            Wish::Picture { url } => return self.mailbox.picture(&self.net, &self.url, url),
+            Wish::Socket { id, url, protocols } => {
+                return self
+                    .mailbox
+                    .socket(&self.net, &self.url, id, url, protocols);
+            }
+            Wish::Send { id, what } => return self.mailbox.send(id, what),
+            Wish::Open {
+                url,
+                beside,
+                replace,
+                form,
+            } => {
+                let clicked = self.clicked.is_some_and(|at| at.elapsed() < CLICK_LASTS);
+                if beside && !clicked {
+                    // Nobody asked for this, so it's most likely an ad.
+                    return;
+                }
+                let mut options = NavigationOptions::new(url, None, 0);
+                if beside {
+                    self.clicked = None;
+                    options = options.with_target(NavigationTarget::Blank);
+                }
+                if let Some(form) = form {
+                    options.content_type = Some("application/x-www-form-urlencoded".to_owned());
+                    options = options
+                        .with_method(Method::POST)
+                        .with_document_resource(Body::Bytes(form.into()));
+                }
+                let from = self.url.clone();
+                Order::Open {
+                    from,
+                    options,
+                    replace,
+                }
+            }
+            Wish::Step { by } => Order::Step(by),
+            Wish::Moved { url, push } => {
+                // Otherwise a page could pass for another site.
+                if url.origin() != self.url.origin() {
+                    return;
+                }
+                self.url = url.clone();
+                let turn = self.turn;
+                Order::Moved { turn, url, push }
+            }
+        };
+        // This only fails while Crust is closing.
+        let _ = self.orders.0.send((self.tab, order));
+    }
+
+    /// Gives the page's scripts what they were waiting for.
+    fn deliver(&mut self) -> bool {
+        let mut any = false;
+        while let Some(mail) = self.mailbox.next() {
+            any = true;
+            let message = match mail {
+                Mail::Say(message) => message,
+                Mail::Run { id, code } => {
+                    self.script
+                        .eval(&format!("__crust_deliver({{id:{id},starts:true}})"));
+                    self.script.eval(&code);
+                    json!({ "id": id, "ran": true })
+                }
+            };
+            self.script.eval(&format!("__crust_deliver({message})"));
+        }
+        any
     }
 
     /// Script errors are normal on the web. They are shown only when asked for.
@@ -235,7 +361,7 @@ impl Page {
     }
 
     fn after_scripts(&mut self) {
-        self.keep_storage();
+        self.grant_wishes();
         self.report_errors();
         let title = self.current_title();
         if title != self.title {
@@ -259,12 +385,21 @@ impl Document for Page {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
+        if matches!(
+            event.data,
+            UiEventData::PointerDown(_) | UiEventData::KeyDown(_)
+        ) {
+            self.clicked = Some(Instant::now());
+        }
         self.script.handle_ui_event(event);
         self.after_scripts();
     }
 
     fn poll(&mut self, context: Option<Context>) -> bool {
-        let ran = self.script.poll(context);
+        if let Some(context) = &context {
+            self.mailbox.wake_with(context.waker());
+        }
+        let ran = self.deliver() | self.script.poll(context);
         if ran {
             self.after_scripts();
         }

@@ -110,6 +110,10 @@ html, body, main, #main {
     font: 14px "Segoe UI", sans-serif;
 }
 
+/* The engine doesn't draw placeholders yet, so this is one. */
+.address { position: relative; }
+.address .hint { position: absolute; left: 36px; top: 7px; color: #b79a88; font-size: 14px; pointer-events: none; }
+
 /* Page */
 .page { flex: 1 1 0; min-height: 0; width: 100%; background: #ffffff; }
 .page.hidden { display: none; }

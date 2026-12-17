@@ -2,6 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod address;
+mod asks;
+mod bridge;
+mod cookies;
 mod net;
 mod page;
 mod shelf;
@@ -57,6 +60,7 @@ fn main() {
     let parts: Arc<dyn NetProvider> = Arc::new(Parts {
         net: Arc::clone(&net),
         page: None,
+        postman: None,
     });
     let mut fonts = FontContext::default();
     let bullets = Blob::new(Arc::new(BULLET_FONT) as _);

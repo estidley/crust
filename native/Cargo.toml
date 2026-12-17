@@ -15,19 +15,26 @@ blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e8
 blitz-shell = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
 blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
 blitz-vibey-script = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+# Knows which domain endings belong to nobody. The ad blocker uses it too.
+addr = "0.15"
 # Only here to switch on number and date formatting for pages.
 boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled"] }
+cookie_store = { version = "0.22", default-features = false }
 crust-blocker = { path = "../crates/blocker" }
 data-url = "0.3"
 dioxus-native = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false, features = ["html", "prelude", "scrollbars", "svg", "system-fonts", "text-transform-icu", "vello", "woff"] }
 encoding_rs = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 linebender_resource_handle = "0.1"
 # No default TLS: that would bring in a C library. Graviola is Rust.
 reqwest = { version = "0.13", default-features = false, features = ["brotli", "cookies", "deflate", "form", "gzip", "http2", "rustls-no-provider"] }
 rustls-graviola = "0.4"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [profile.release]
 lto = "thin"

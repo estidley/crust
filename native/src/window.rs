@@ -183,8 +183,7 @@ pub fn Window() -> Element {
     });
 
     // Back, forward and reload never send a form again, they only ask for the page.
-    let step = use_callback(move |by: isize| {
-        let id = active();
+    let step_in = use_callback(move |(id, by): (u64, isize)| {
         let url = {
             let mut tabs = tabs.write();
             let tab = tabs.iter_mut().find(|tab| tab.id == id);
@@ -199,6 +198,7 @@ pub fn Window() -> Element {
         };
         load((id, Request::get(url), None));
     });
+    let step = use_callback(move |by: isize| step_in((active(), by)));
 
     let stop = use_callback(move |()| {
         if let Some(tab) = tabs.write().iter_mut().find(|tab| tab.id == active()) {
@@ -273,7 +273,11 @@ pub fn Window() -> Element {
             let Some(mut inbox) = inbox else { return };
             while let Some((id, order)) = inbox.recv().await {
                 match order {
-                    Order::Open { from, options } => {
+                    Order::Open {
+                        from,
+                        options,
+                        replace,
+                    } => {
                         let beside = options.target == NavigationTarget::Blank;
                         let request = options.into_request();
                         if !address::may_open(&from, &request.url) {
@@ -281,8 +285,26 @@ pub fn Window() -> Element {
                         }
                         if beside {
                             new_tab((request, Some(from)));
+                        } else if replace {
+                            load((id, request, Some(from)));
                         } else {
                             go((id, request, Some(from)));
+                        }
+                    }
+                    Order::Step(by) => step_in((id, by)),
+                    Order::Moved { turn, url, push } => {
+                        let mut tabs = tabs.write();
+                        let tab = tabs.iter_mut().find(|tab| tab.id == id);
+                        let Some(tab) = tab.filter(|tab| tab.turn == turn) else {
+                            continue;
+                        };
+                        let at = tab.at;
+                        if push {
+                            tab.visits.truncate(at + 1);
+                            tab.visits.push(url);
+                            tab.at += 1;
+                        } else {
+                            tab.visits[at] = url;
                         }
                     }
                     Order::Rename { turn, title } => {
@@ -447,10 +469,12 @@ pub fn Window() -> Element {
                 if !security.is_empty() {
                     span { class: "warning", "{security}" }
                 }
+                if address.is_empty() {
+                    span { class: "hint", "Search or type an address" }
+                }
                 input {
                     r#type: "text",
                     value: address.clone(),
-                    placeholder: "Search or type an address",
                     onmounted: move |event: Event<MountedData>| {
                         bar.set(event.downcast::<NodeHandle>().cloned());
                     },

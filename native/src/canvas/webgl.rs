@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
+use boa_engine::builtins::typed_array::TypedArrayKind;
 use boa_engine::object::JsObject;
-use boa_engine::object::builtins::{JsArray, JsArrayBuffer, JsFloat32Array, JsTypedArray};
+use boa_engine::object::builtins::{JsArray, JsArrayBuffer, JsTypedArray};
 use boa_engine::{
     Context, Finalize, JsArgs, JsData, JsResult, JsString, JsValue, Trace, js_string,
 };
@@ -147,13 +148,15 @@ impl Surface {
     /// Whether everything that a draw call reads is in a buffer.
     fn can_draw(&self, with_elements: bool) -> bool {
         let arrays = self.arrays.borrow();
-        let own = arrays
-            .get(&self.array_object.get())
-            .copied()
-            .unwrap_or_default();
-        let given =
-            (0..MOST_ATTRIBUTES).all(|at| own.enabled & 1 << at == 0 || own.sources[at] != 0);
-        let good = given && (!with_elements || own.elements != 0);
+        let good = match arrays.get(&self.array_object.get()) {
+            Some(own) => {
+                let given = (0..MOST_ATTRIBUTES)
+                    .take_while(|at| own.enabled >> at != 0)
+                    .all(|at| own.enabled & 1 << at == 0 || own.sources[at] != 0);
+                given && (!with_elements || own.elements != 0)
+            }
+            None => !with_elements,
+        };
         if !good {
             self.fail(glow::INVALID_OPERATION);
         }
@@ -255,6 +258,9 @@ fn bytes(value: &JsValue, context: &mut Context) -> JsResult<Option<Vec<u8>>> {
         return Ok(None);
     };
     if let Ok(array) = JsTypedArray::from_object(object.clone()) {
+        if let Some(bytes) = array.with_bytes(<[u8]>::to_vec) {
+            return Ok(Some(bytes));
+        }
         let (start, length) = (array.byte_offset(context)?, array.byte_length(context)?);
         let whole = array.buffer(context)?.as_object();
         let whole = JsArrayBuffer::from_object(whole.ok_or_else(|| wrong("No bytes"))?)?;
@@ -335,16 +341,18 @@ fn list<T>(
 }
 
 fn floats(value: &JsValue, context: &mut Context) -> JsResult<Vec<f32>> {
-    let is_plain = value
+    let array = value
         .as_object()
-        .is_some_and(|object| JsFloat32Array::from_object(object).is_ok());
-    if let Some(bytes) = is_plain
-        .then(|| bytes(value, context))
-        .transpose()?
-        .flatten()
-    {
-        let (parts, _) = bytes.as_chunks::<4>();
-        return Ok(parts.iter().map(|part| f32::from_le_bytes(*part)).collect());
+        .and_then(|object| JsTypedArray::from_object(object).ok())
+        .filter(|array| array.kind() == Some(TypedArrayKind::Float32));
+    let numbers = array.and_then(|array| {
+        array.with_bytes(|bytes| {
+            let (parts, _) = bytes.as_chunks::<4>();
+            parts.iter().map(|part| f32::from_le_bytes(*part)).collect()
+        })
+    });
+    if let Some(numbers) = numbers {
+        return Ok(numbers);
     }
     list(value, context, |value, context| {
         Ok(value.to_number(context)? as f32)

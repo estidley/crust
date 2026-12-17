@@ -3,7 +3,7 @@ use crate::{
     Context, JsExpect, JsResult, JsString, JsValue,
     builtins::{
         BuiltInConstructor,
-        array_buffer::AlignedVec,
+        array_buffer::{AlignedVec, BufferRef},
         typed_array::{BuiltinTypedArray, TypedArray, TypedArrayKind},
     },
     error::JsNativeError,
@@ -46,6 +46,19 @@ impl JsTypedArray {
         self.inner
             .downcast_ref::<TypedArray>()
             .map(|arr| arr.kind())
+    }
+
+    /// Looks at the bytes of the array. Returns `None` if there are none to look at, or if other
+    /// threads could change them meanwhile.
+    pub fn with_bytes<R>(&self, work: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let array = self.inner.downcast_ref::<TypedArray>()?;
+        let BufferRef::Buffer(buffer) = array.viewed_array_buffer().as_buffer() else {
+            return None;
+        };
+        let bytes = buffer.bytes()?;
+        let start = array.byte_offset() as usize;
+        let length = array.byte_length(bytes.len()) as usize;
+        bytes.get(start..start + length).map(work)
     }
 
     /// Get the length of the array.

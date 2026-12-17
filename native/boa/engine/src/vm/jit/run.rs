@@ -7,14 +7,16 @@ use crate::{
         Array, Number,
         array::fast,
         number::f64_to_int32,
+        typed_array::{element_at, set_number_at},
     },
-    native_function::NativeFunctionObject,
+    native_function::{NativeFunctionObject, plain_function},
     object::shape::slot::SlotAttributes,
     vm::{
         CompletionRecord,
         opcode::{Call, Instruction, OPCODE_HANDLERS},
     },
 };
+use arrayvec::ArrayVec;
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -361,6 +363,76 @@ fn known_property(value: usize, cache: usize, context: &Context) -> Option<JsVal
     })
 }
 
+/// Writes a property of an object whose shape was seen here before. Anything else is left to `step`.
+pub(super) extern "C" fn set_property(
+    context: &mut Context,
+    registers: u64,
+    cache: u64,
+    at: u64,
+    count: u64,
+) -> u64 {
+    let (value, object) = (registers as u32 as usize, (registers >> 32) as usize);
+    if write_property(value, object, cache as usize, context).is_some() {
+        return base(context);
+    }
+    step(context, at, count)
+}
+
+fn write_property(value: usize, object: usize, cache: usize, context: &Context) -> Option<()> {
+    let object = context.vm.get_register(object).as_object()?;
+    let value = context.vm.get_register(value);
+    let cache = &context.vm.frame().code_block.ic[cache];
+    let Some(slot) = cache.slot(object.borrow().shape()) else {
+        return cache.add(&object, value).then_some(());
+    };
+    if slot.attributes.is_accessor_descriptor() || slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+        return None;
+    }
+    object.borrow_mut().properties_mut().storage[slot.index as usize] = value.clone();
+    Some(())
+}
+
+/// Reads an element of a list or a typed array. Anything else is left to `step`.
+pub(super) extern "C" fn get_element(context: &mut Context, registers: u64, at: u64, count: u64) -> u64 {
+    let [dst, key, object, ..] = registers.to_le_bytes().map(usize::from);
+    if let Some(element) = known_element(key, object, context) {
+        context.vm.set_register(dst, element);
+        return base(context);
+    }
+    step(context, at, count)
+}
+
+fn known_element(key: usize, object: usize, context: &Context) -> Option<JsValue> {
+    let index = u32::try_from(context.vm.get_register(key).as_i32()?).ok()?;
+    let object = context.vm.get_register(object).as_object()?;
+    if object.is_array() {
+        return object.borrow().properties().get_dense_property(index);
+    }
+    element_at(&object, index)
+}
+
+/// Writes an element of a list or a typed array. Anything else is left to `step`.
+pub(super) extern "C" fn set_element(context: &mut Context, registers: u64, at: u64, count: u64) -> u64 {
+    let [value, key, object, ..] = registers.to_le_bytes().map(usize::from);
+    if write_element(value, key, object, context).is_some() {
+        return base(context);
+    }
+    step(context, at, count)
+}
+
+fn write_element(value: usize, key: usize, object: usize, context: &mut Context) -> Option<()> {
+    let index = u32::try_from(context.vm.get_register(key).as_i32()?).ok()?;
+    let object = context.vm.get_register(object).as_object()?;
+    let value = context.vm.get_register(value).clone();
+    let written = if object.is_array() {
+        let mut object = object.borrow_mut();
+        object.extensible && object.properties_mut().set_dense_property(index, &value)
+    } else {
+        set_number_at(&object, index, &value, context)
+    };
+    written.then_some(())
+}
+
 fn stopped(context: &mut Context, record: CompletionRecord) -> u64 {
     if let Some(jit) = &mut context.vm.jit {
         jit.record = Some(record);
@@ -394,6 +466,21 @@ fn call_builtin(count: usize, context: &mut Context) -> Option<()> {
     Some(())
 }
 
+/// Calls a function that doesn't need to be on record. Returns `None` for any other.
+fn call_plain(count: usize, context: &mut Context) -> Option<JsResult<()>> {
+    let mut arguments = ArrayVec::<JsValue, 8>::new();
+    let start = context.vm.stack.stack.len() - count - 2;
+    let function = context.vm.stack.stack[start + 1].as_object()?;
+    let function = plain_function(&function, context)?;
+    if count > arguments.capacity() {
+        return None;
+    }
+    arguments.extend(context.vm.stack.stack.drain(start + 2..));
+    context.vm.stack.pop();
+    let this = context.vm.stack.pop();
+    Some(function(&this, &arguments, context).map(|result| context.vm.stack.push(result)))
+}
+
 /// Calls a function and waits for it. Returns the same as `step`.
 pub(super) extern "C" fn call(context: &mut Context, at: u64, count: u64) -> u64 {
     let frames = context.vm.frames.len();
@@ -407,7 +494,9 @@ pub(super) extern "C" fn call(context: &mut Context, at: u64, count: u64) -> u64
     if call_builtin(argument_count.into(), context).is_some() {
         return base(context);
     }
-    let error = match Call::operation(argument_count, context) {
+    let called = call_plain(argument_count.into(), context)
+        .unwrap_or_else(|| Call::operation(argument_count, context));
+    let error = match called {
         Ok(()) if context.vm.frames.len() == frames => return base(context),
         Ok(()) => {
             context.vm.frames[frames].set_exit_early(true);

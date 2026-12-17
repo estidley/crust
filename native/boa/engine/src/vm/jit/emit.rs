@@ -278,6 +278,11 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Three registers in one number. There are never more than 64 here.
+    fn registers(&mut self, [a, b, c]: [RegisterOperand; 3]) -> Value {
+        self.long((register(a) | register(b) << 8 | register(c) << 16).into())
+    }
+
     /// Hands over to the interpreter at `pc`, and ends the block.
     fn leave(
         &mut self,
@@ -575,6 +580,27 @@ impl Emitter<'_, '_> {
                 let cache = self.long(u32::from(ic_index).into());
                 let arguments = [(I64, registers), (I64, cache), (I64, at), (I64, count)];
                 self.interpreter(values, run::get_property as *const (), &arguments)?
+            }
+            Instruction::SetPropertyByName { value, object, ic_index } => {
+                let registers = u64::from(register(value)) | u64::from(register(object)) << 32;
+                let registers = self.long(registers);
+                let cache = self.long(u32::from(ic_index).into());
+                let arguments = [(I64, registers), (I64, cache), (I64, at), (I64, count)];
+                self.interpreter(values, run::set_property as *const (), &arguments)?
+            }
+            Instruction::GetPropertyByValue { dst, key, receiver, object }
+                if register(receiver) == register(object) =>
+            {
+                let registers = self.registers([dst, key, object]);
+                let arguments = [(I64, registers), (I64, at), (I64, count)];
+                self.interpreter(values, run::get_element as *const (), &arguments)?
+            }
+            Instruction::SetPropertyByValue { value, key, receiver, object }
+                if register(receiver) == register(object) =>
+            {
+                let registers = self.registers([value, key, object]);
+                let arguments = [(I64, registers), (I64, at), (I64, count)];
+                self.interpreter(values, run::set_element as *const (), &arguments)?
             }
             Instruction::Call { .. } => {
                 self.interpreter(values, run::call as *const (), &[(I64, at), (I64, count)])?

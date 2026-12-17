@@ -6,8 +6,15 @@ use boa_gc::GcRefCell;
 use boa_macros::{Finalize, Trace};
 
 use crate::{
-    JsString,
-    object::shape::{Shape, WeakShape, slot::Slot},
+    JsObject, JsString, JsValue,
+    object::{
+        internal_methods::ORDINARY_INTERNAL_METHODS,
+        shape::{
+            Shape, WeakShape,
+            slot::{Slot, SlotAttributes},
+        },
+    },
+    property::PropertyKey,
 };
 
 #[cfg(test)]
@@ -39,6 +46,93 @@ pub(crate) struct InlineCache {
     /// Whether this access site has seen too many shapes and should no longer be cached.
     #[unsafe_ignore_trace]
     pub(crate) megamorphic: Cell<bool>,
+
+    /// What happened when setting the property added it. Once this is full, nothing more is learned.
+    pub(crate) added: GcRefCell<ArrayVec<Addition, PIC_CAPACITY>>,
+}
+
+/// How an object changes when a property is added to it. Constructors do this all the time, and
+/// always with the same shapes.
+#[derive(Clone, Debug, Trace, Finalize)]
+pub(crate) struct Addition {
+    before: Shape,
+    after: Shape,
+    /// What the object inherits from. None of these had the property.
+    parents: ArrayVec<Parent, 4>,
+}
+
+#[derive(Clone, Debug, Trace, Finalize)]
+struct Parent {
+    object: JsObject,
+    shape: Shape,
+    /// How much it stores. Some objects keep their shape when they get another property.
+    #[unsafe_ignore_trace]
+    stored: usize,
+}
+
+impl Addition {
+    /// The shape before adding, if this is an object that others can follow.
+    pub(crate) fn before(object: &JsObject) -> Option<Shape> {
+        let shape = object.borrow().shape().clone();
+        (shape.is_shared() && is_ordinary(object)).then_some(shape)
+    }
+
+    fn new(before: Shape, object: &JsObject, name: &PropertyKey) -> Option<Self> {
+        let object = object.borrow();
+        let after = object.shape().clone();
+        let last = object.properties().storage.len().checked_sub(1)?;
+        // A setter may have added something else.
+        let added = after.lookup(name)?;
+        let plain = SlotAttributes::WRITABLE
+            | SlotAttributes::ENUMERABLE
+            | SlotAttributes::CONFIGURABLE;
+        if !after.is_shared()
+            || before.lookup(name).is_some()
+            || added.index as usize != last
+            || added.attributes != plain
+        {
+            return None;
+        }
+        let mut parents = ArrayVec::new();
+        let mut next = before.prototype();
+        while let Some(object) = next {
+            if !is_ordinary(&object) {
+                return None;
+            }
+            let (shape, stored) = {
+                let object = object.borrow();
+                (object.shape().clone(), object.properties().storage.len())
+            };
+            if shape.lookup(name).is_some() {
+                return None;
+            }
+            next = shape.prototype();
+            let parent = Parent {
+                object,
+                shape,
+                stored,
+            };
+            parents.try_push(parent).ok()?;
+        }
+        Some(Self {
+            before,
+            after,
+            parents,
+        })
+    }
+}
+
+fn same(a: &Shape, b: &Shape) -> bool {
+    a.to_addr_usize() == b.to_addr_usize()
+}
+
+/// Whether nothing special happens when a property is set.
+fn is_ordinary(object: &JsObject) -> bool {
+    let (own, ordinary) = (object.vtable(), &ORDINARY_INTERNAL_METHODS);
+    std::ptr::fn_addr_eq(own.__set__, ordinary.__set__)
+        && std::ptr::fn_addr_eq(own.__get_own_property__, ordinary.__get_own_property__)
+        && std::ptr::fn_addr_eq(own.__define_own_property__, ordinary.__define_own_property__)
+        && std::ptr::fn_addr_eq(own.__get_prototype_of__, ordinary.__get_prototype_of__)
 }
 
 impl fmt::Display for InlineCache {
@@ -62,7 +156,52 @@ impl InlineCache {
             name,
             entries: GcRefCell::new(ArrayVec::new()),
             megamorphic: Cell::new(false),
+            added: GcRefCell::new(ArrayVec::new()),
         }
+    }
+
+    /// Whether there's space to remember more.
+    pub(crate) fn learns(&self) -> bool {
+        !self.added.borrow().is_full()
+    }
+
+    /// Remembers what adding the property did to an object.
+    #[cold]
+    pub(crate) fn learn(&self, before: Shape, object: &JsObject, name: &PropertyKey) {
+        if let Some(new) = Addition::new(before, object, name) {
+            let mut added = self.added.borrow_mut();
+            added.retain(|old| !same(&old.before, &new.before));
+            if !added.is_full() {
+                added.push(new);
+            }
+        }
+    }
+
+    /// Adds the property the same way as the last time. Returns `false` if it can't.
+    #[inline]
+    pub(crate) fn add(&self, object: &JsObject, value: &JsValue) -> bool {
+        let added = self.added.borrow();
+        let known = {
+            let object = object.borrow();
+            added
+                .iter()
+                .find(|added| object.extensible && same(object.shape(), &added.before))
+        };
+        let Some(added) = known else {
+            return false;
+        };
+        let unchanged = |parent: &Parent| {
+            let object = parent.object.borrow();
+            same(object.shape(), &parent.shape) && object.properties().storage.len() == parent.stored
+        };
+        if !is_ordinary(object) || !added.parents.iter().all(unchanged) {
+            return false;
+        }
+        let mut object = object.borrow_mut();
+        let properties = object.properties_mut();
+        properties.shape = added.after.clone();
+        properties.storage.push(value.clone());
+        true
     }
 
     pub(crate) fn set(&self, shape: &Shape, slot: Slot) {

@@ -776,3 +776,51 @@ pub(crate) fn typed_array_set_element(
     // 4. Return unused.
     Ok(())
 }
+
+/// Reads an element the short way. `None` means that the general way has to do it.
+pub(crate) fn element_at(object: &JsObject, index: u32) -> Option<JsValue> {
+    let array = object.downcast_ref::<TypedArray>()?;
+    let buffer = array.viewed_array_buffer().as_buffer();
+    let buffer = buffer.bytes(Ordering::Relaxed)?;
+    let Some(index) = array.validate_index_u64(index.into(), buffer.len()) else {
+        return Some(JsValue::undefined());
+    };
+    let kind = array.kind();
+    let start = (index * kind.element_size() + array.byte_offset()) as usize;
+    // SAFETY: Typed arrays are aligned, and the index was checked.
+    let value = unsafe { buffer.subslice(start..).get_value(kind, Ordering::Relaxed) };
+    Some(value.into())
+}
+
+/// Writes a number the short way. `false` means that the general way has to do it.
+pub(crate) fn set_number_at(
+    object: &JsObject,
+    index: u32,
+    value: &JsValue,
+    context: &mut Context,
+) -> bool {
+    if !value.is_number() {
+        return false;
+    }
+    let Some(array) = object.downcast_ref::<TypedArray>() else {
+        return false;
+    };
+    let kind = array.kind();
+    if matches!(kind, TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64) {
+        return false;
+    }
+    // This can't run a script, as it's a number already.
+    let Ok(value) = kind.get_element(value, context) else {
+        return false;
+    };
+    let mut buffer = array.viewed_array_buffer().as_buffer_mut();
+    let Some(mut buffer) = buffer.bytes(Ordering::Relaxed) else {
+        return false;
+    };
+    if let Some(index) = array.validate_index_u64(index.into(), buffer.len()) {
+        let start = (index * kind.element_size() + array.byte_offset()) as usize;
+        // SAFETY: Typed arrays are aligned, and the index was checked.
+        unsafe { buffer.subslice_mut(start..).set_value(value, Ordering::Relaxed) };
+    }
+    true
+}

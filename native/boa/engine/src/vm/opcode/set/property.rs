@@ -4,10 +4,10 @@ use crate::value::JsVariant;
 use crate::vm::opcode::{IndexOperand, RegisterOperand};
 use crate::{
     Context, JsNativeError, JsObject, JsResult,
-    builtins::{array::fast, function::set_function_name},
+    builtins::{array::fast, function::set_function_name, typed_array::set_number_at},
     object::{internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes},
     property::{PropertyDescriptor, PropertyKey},
-    vm::opcode::Operation,
+    vm::{inline_cache::Addition, opcode::Operation},
 };
 use boa_macros::js_str;
 
@@ -66,6 +66,16 @@ fn set_by_name(
     }
     drop(object_borrowed);
 
+    let own = receiver
+        .as_object()
+        .is_some_and(|receiver| JsObject::equals(&receiver, &object));
+    if own && ic.add(&object, &value) {
+        return Ok(());
+    }
+    let before = (own && ic.learns())
+        .then(|| Addition::before(&object))
+        .flatten();
+
     let name: PropertyKey = ic.name.clone().into();
 
     let context = &mut InternalMethodPropertyContext::new(context);
@@ -83,6 +93,9 @@ fn set_by_name(
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
         ic.set(shape, slot);
+    }
+    if succeeded && let Some(before) = before {
+        context.vm.frame().code_block.ic[usize::from(index)].learn(before, &object, &name);
     }
 
     Ok(())
@@ -198,6 +211,13 @@ impl SetPropertyByValue {
                 {
                     return Ok(());
                 }
+            } else if let PropertyKey::Index(index) = &key
+                && receiver
+                    .as_object()
+                    .is_some_and(|receiver| JsObject::equals(&receiver, &object))
+                && set_number_at(&object, index.get(), &value, context)
+            {
+                return Ok(());
             }
         }
 

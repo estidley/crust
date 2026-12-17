@@ -1289,7 +1289,7 @@ pub fn shown(picture: Option<Rc<Picture>>) -> JsValue {
 }
 
 pub fn function(name: &str, length: usize, work: Work, context: &Context) -> JsFunction {
-    FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(work))
+    FunctionObjectBuilder::new(context.realm(), NativeFunction::plain(work))
         .name(JsString::from(name))
         .length(length)
         .build()

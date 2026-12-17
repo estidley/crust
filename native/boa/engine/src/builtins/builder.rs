@@ -493,9 +493,16 @@ pub(crate) struct BuiltInCallable<'ctx> {
     function: NativeFunctionPointer,
     name: JsString,
     length: usize,
+    plain: bool,
 }
 
 impl BuiltInCallable<'_> {
+    /// Makes calls faster. See [`NativeFunction::plain`] for what this asks of the function.
+    pub(crate) const fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
     /// Specify how many arguments the constructor function takes.
     ///
     /// Default is `0`.
@@ -516,7 +523,11 @@ impl BuiltInCallable<'_> {
     pub(crate) fn build(self) -> JsFunction {
         let object = self.realm.intrinsics().templates().function().create(
             NativeFunctionObject {
-                f: NativeFunction::from_fn_ptr(self.function),
+                f: if self.plain {
+                    NativeFunction::plain(self.function)
+                } else {
+                    NativeFunction::from_fn_ptr(self.function)
+                },
                 name: self.name.clone(),
                 constructor: None,
                 realm: Some(self.realm.clone()),
@@ -538,6 +549,7 @@ impl<'ctx> BuiltInBuilder<'ctx, OrdinaryObject> {
             function,
             length: 0,
             name: js_string!(),
+            plain: false,
         }
     }
 
@@ -623,6 +635,29 @@ impl<'ctx> BuiltInBuilder<'ctx, Callable<Constructor>> {
 }
 
 impl<T> BuiltInBuilder<'_, T> {
+    /// Adds a static method that is called the short way. See [`NativeFunction::plain`].
+    pub(crate) fn plain_method(
+        self,
+        function: NativeFunctionPointer,
+        name: JsString,
+        length: usize,
+    ) -> Self {
+        let function = BuiltInBuilder::callable(self.realm, function)
+            .name(name.clone())
+            .length(length)
+            .plain()
+            .build();
+        self.object.insert(
+            name,
+            PropertyDescriptor::builder()
+                .value(function)
+                .writable(true)
+                .enumerable(false)
+                .configurable(true),
+        );
+        self
+    }
+
     /// Adds a new static method to the builtin object.
     pub(crate) fn static_method<B>(
         self,

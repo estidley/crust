@@ -42,41 +42,41 @@ impl IntrinsicObject for Math {
                 attribute,
             )
             .static_property(js_string!("SQRT2"), std::f64::consts::SQRT_2, attribute)
-            .static_method(Self::abs, js_string!("abs"), 1)
-            .static_method(Self::acos, js_string!("acos"), 1)
-            .static_method(Self::acosh, js_string!("acosh"), 1)
-            .static_method(Self::asin, js_string!("asin"), 1)
-            .static_method(Self::asinh, js_string!("asinh"), 1)
-            .static_method(Self::atan, js_string!("atan"), 1)
-            .static_method(Self::atanh, js_string!("atanh"), 1)
-            .static_method(Self::atan2, js_string!("atan2"), 2)
-            .static_method(Self::cbrt, js_string!("cbrt"), 1)
-            .static_method(Self::ceil, js_string!("ceil"), 1)
-            .static_method(Self::clz32, js_string!("clz32"), 1)
-            .static_method(Self::cos, js_string!("cos"), 1)
-            .static_method(Self::cosh, js_string!("cosh"), 1)
-            .static_method(Self::exp, js_string!("exp"), 1)
-            .static_method(Self::expm1, js_string!("expm1"), 1)
-            .static_method(Self::floor, js_string!("floor"), 1)
-            .static_method(Self::fround, js_string!("fround"), 1)
-            .static_method(Self::hypot, js_string!("hypot"), 2)
-            .static_method(Self::imul, js_string!("imul"), 2)
-            .static_method(Self::log, js_string!("log"), 1)
-            .static_method(Self::log1p, js_string!("log1p"), 1)
-            .static_method(Self::log10, js_string!("log10"), 1)
-            .static_method(Self::log2, js_string!("log2"), 1)
-            .static_method(Self::max, js_string!("max"), 2)
-            .static_method(Self::min, js_string!("min"), 2)
-            .static_method(Self::pow, js_string!("pow"), 2)
-            .static_method(Self::random, js_string!("random"), 0)
-            .static_method(Self::round, js_string!("round"), 1)
-            .static_method(Self::sign, js_string!("sign"), 1)
-            .static_method(Self::sin, js_string!("sin"), 1)
-            .static_method(Self::sinh, js_string!("sinh"), 1)
-            .static_method(Self::sqrt, js_string!("sqrt"), 1)
-            .static_method(Self::tan, js_string!("tan"), 1)
-            .static_method(Self::tanh, js_string!("tanh"), 1)
-            .static_method(Self::trunc, js_string!("trunc"), 1)
+            .plain_method(Self::abs, js_string!("abs"), 1)
+            .plain_method(Self::acos, js_string!("acos"), 1)
+            .plain_method(Self::acosh, js_string!("acosh"), 1)
+            .plain_method(Self::asin, js_string!("asin"), 1)
+            .plain_method(Self::asinh, js_string!("asinh"), 1)
+            .plain_method(Self::atan, js_string!("atan"), 1)
+            .plain_method(Self::atanh, js_string!("atanh"), 1)
+            .plain_method(Self::atan2, js_string!("atan2"), 2)
+            .plain_method(Self::cbrt, js_string!("cbrt"), 1)
+            .plain_method(Self::ceil, js_string!("ceil"), 1)
+            .plain_method(Self::clz32, js_string!("clz32"), 1)
+            .plain_method(Self::cos, js_string!("cos"), 1)
+            .plain_method(Self::cosh, js_string!("cosh"), 1)
+            .plain_method(Self::exp, js_string!("exp"), 1)
+            .plain_method(Self::expm1, js_string!("expm1"), 1)
+            .plain_method(Self::floor, js_string!("floor"), 1)
+            .plain_method(Self::fround, js_string!("fround"), 1)
+            .plain_method(Self::hypot, js_string!("hypot"), 2)
+            .plain_method(Self::imul, js_string!("imul"), 2)
+            .plain_method(Self::log, js_string!("log"), 1)
+            .plain_method(Self::log1p, js_string!("log1p"), 1)
+            .plain_method(Self::log10, js_string!("log10"), 1)
+            .plain_method(Self::log2, js_string!("log2"), 1)
+            .plain_method(Self::max, js_string!("max"), 2)
+            .plain_method(Self::min, js_string!("min"), 2)
+            .plain_method(Self::pow, js_string!("pow"), 2)
+            .plain_method(Self::random, js_string!("random"), 0)
+            .plain_method(Self::round, js_string!("round"), 1)
+            .plain_method(Self::sign, js_string!("sign"), 1)
+            .plain_method(Self::sin, js_string!("sin"), 1)
+            .plain_method(Self::sinh, js_string!("sinh"), 1)
+            .plain_method(Self::sqrt, js_string!("sqrt"), 1)
+            .plain_method(Self::tan, js_string!("tan"), 1)
+            .plain_method(Self::tanh, js_string!("tanh"), 1)
+            .plain_method(Self::trunc, js_string!("trunc"), 1)
             .static_property(
                 JsSymbol::to_string_tag(),
                 Self::NAME,
@@ -84,10 +84,10 @@ impl IntrinsicObject for Math {
             );
 
         #[cfg(feature = "float16")]
-        let builder = builder.static_method(Self::f16round, js_string!("f16round"), 1);
+        let builder = builder.plain_method(Self::f16round, js_string!("f16round"), 1);
 
         #[cfg(feature = "xsum")]
-        let builder = builder.static_method(Self::sum_precise, js_string!("sumPrecise"), 1);
+        let builder = builder.plain_method(Self::sum_precise, js_string!("sumPrecise"), 1);
 
         builder.build();
     }

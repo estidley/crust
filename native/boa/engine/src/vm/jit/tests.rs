@@ -145,6 +145,46 @@ fn properties_are_read() {
 }
 
 #[test]
+fn properties_are_written() {
+    same("(() => { const o = { a: 1, set b(v) { this.a += v } }; for (let i = 0; i < 900; i++) { o.a = i; o.b = 2 } return o.a })()");
+    same("(() => { class V { constructor(x, y) { this.x = x; this.y = y } } let s = 0; for (let i = 0; i < 900; i++) { const v = new V(i, 2); s += v.x * v.y } return s + JSON.stringify(new V(1, 2)) })()");
+    same("(() => { let s = ''; for (let i = 0; i < 900; i++) { const o = {}; o.b = i; o.a = 2; if (i % 300 == 0) s += JSON.stringify(Object.getOwnPropertyDescriptors(o)) } return s })()");
+    same("(() => { class A { } let s = ''; for (let i = 0; i < 900; i++) { if (i === 600) Object.defineProperty(A.prototype, 'x', { set(v) { this.y = v + 1 }, configurable: true }); const a = new A; a.x = i; if (i % 100 == 0) s += JSON.stringify(a) } return s })()");
+    same("(() => { class A { } class B extends A { } let s = ''; for (let i = 0; i < 900; i++) { if (i === 600) Object.defineProperty(A.prototype, 'x', { value: 5, writable: false }); const b = new B; try { b.x = i } catch { } if (i % 100 == 0) s += b.x + ',' } return s })()");
+    same("(() => { 'use strict'; class A { } let s = ''; for (let i = 0; i < 900; i++) { const a = new A; if (i > 700) Object.preventExtensions(a); try { a.x = i } catch (e) { s += e.name[0] } if (i % 100 == 0) s += a.x } return s })()");
+    same("(() => { class A { } class B extends A { } let s = ''; for (let i = 0; i < 900; i++) { if (i === 600) Object.setPrototypeOf(B.prototype, { set x(v) { this.z = v } }); const b = new B; b.x = i; if (i % 100 == 0) s += JSON.stringify(b) } return s })()");
+    same("(() => { let s = ''; const log = []; for (let i = 0; i < 900; i++) { let o = Object.create(null); if (i % 2) o = new Proxy(o, { set(t, k, v) { log.push(k); t[k] = v * 2; return true } }); o.x = i; if (i % 99 == 0) s += o.x + ',' } return s + log.length })()");
+    same("(() => { let s = ''; for (let i = 0; i < 900; i++) { const o = {}; o.x = 1; if (i % 3 == 0) delete o.x; o.x = i; o.x = o.x + 1; if (i % 100 == 0) s += JSON.stringify(o) } return s })()");
+    same("(() => { const o = Object.freeze({ x: 1 }); for (let i = 0; i < 900; i++) o.x = i; return o.x })()");
+    same("(() => { let s = ''; for (let i = 0; i < 900; i++) { const o = [{}, [], () => 1, new Date(0), /a/][i % 5]; o.name2 = i; if (i % 91 == 0) s += o.name2 + ',' } return s })()");
+}
+
+#[test]
+fn elements_are_read_and_written() {
+    for kind in ["Int8", "Uint8", "Uint8Clamped", "Int16", "Uint16", "Int32", "Uint32", "Float32", "Float64"] {
+        same(&format!("(() => {{ const a = new {kind}Array(16); let n = 0; for (let i = -900; i < 900; i++) {{ a[i & 15] = i * 1.5; n += a[(i + 3) & 15] }} return n + ':' + a }})()"));
+    }
+    same("(() => { const a = new BigInt64Array(4); for (let i = 0; i < 900; i++) a[i & 3] += BigInt(i); return a.join() })()");
+    same("(() => { const a = new Uint8Array(4); let s = ''; for (let i = 0; i < 900; i++) { a[i] = i; if (i < 9) s += a[i] + ',' } return s + a.length + Object.keys(a) })()");
+    same("(() => { const a = new Float32Array(4); let s = ''; for (let i = 0; i < 900; i++) { a[i & 3] = i % 2 ? '7' : { valueOf() { return i } }; a[-1] = 3; a[1.5] = 4; s += a[i & 3] + '' + a[-1] + a[1.5] } return s })()");
+    same("(() => { const b = new ArrayBuffer(16), a = new Float32Array(b, 4, 2), c = new Uint8Array(b); for (let i = 0; i < 900; i++) a[i % 3] = i; return c.join() })()");
+    same("(() => { const a = [1, 2, 3]; for (let i = 0; i < 900; i++) { a[i % 5] = i; a[2] = 'x' + i } return JSON.stringify(a) })()");
+    same("(() => { const a = [1, , 3]; let s = ''; Array.prototype[1] = 'p'; for (let i = 0; i < 900; i++) s += a[i % 5]; delete Array.prototype[1]; return s })()");
+    same("(() => { const a = Object.freeze([1, 2]); for (let i = 0; i < 900; i++) a[i & 1] = i; return a + '' })()");
+    same("(() => { 'use strict'; const a = Object.freeze([1, 2]); let n = 0; for (let i = 0; i < 900; i++) try { a[i & 1] = i } catch { n++ } return n })()");
+    same("(() => { const o = { 3: 'c', get 4() { return 'g' } }; let s = ''; for (let i = 0; i < 900; i++) { o[i & 3] = i; s += o[i & 7] } return s })()");
+    same("(() => { const s = 'hello'; let n = ''; for (let i = 0; i < 900; i++) n += s[i % 7]; return n })()");
+}
+
+#[test]
+fn mathematics_is_exact() {
+    same("(() => { let n = 0; for (let i = -900; i < 900; i++) { n += Math.sin(i) * Math.cos(i / 7) + Math.sqrt(Math.abs(i)) + Math.floor(i / 3) + Math.round(i / 4) + Math.max(i, 3) + Math.min(i, 3, -i) + Math.atan2(i, 3) + Math.pow(1.01, i) + Math.hypot(i, 1, 2, 3, 4) } return n })()");
+    same("(() => { let s = ''; for (let i = 0; i < 900; i++) s += Math.floor(i % 2 ? '7.5' : { valueOf() { return i + .5 } }) + '' + Math.max() + 1 / Math.ceil(-.5) + Math.abs(); return s })()");
+    same("(() => { let n = 0; for (let i = 0; i < 900; i++) try { Math.cos(i < 800 ? i : 1n) } catch (e) { n += e.message.length } return n })()");
+    same("(() => { let s = ''; for (let i = 0; i < 900; i++) { if (i == 700) Math.trunc = (x) => 'own' + x; s += Math.trunc(i / 2) } return s })()");
+}
+
+#[test]
 fn errors_are_caught() {
     same("(() => { let n = 0; for (let i = 0; i < 900; i++) { try { if (i % 3 == 0) throw i; n++ } catch (e) { n += e } } return n })()");
     same("(() => { let n = 0; for (let i = 0; i < 900; i++) { try { null.x } catch (e) { n += e.message.length } finally { n++ } } return n })()");

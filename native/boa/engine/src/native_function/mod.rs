@@ -135,6 +135,8 @@ pub struct NativeFunction {
 #[derive(Clone)]
 enum Inner {
     PointerFn(NativeFunctionPointer),
+    /// See [`NativeFunction::plain`].
+    Plain(NativeFunctionPointer),
     Closure(Gc<dyn TraceableClosure>),
 }
 
@@ -165,6 +167,18 @@ impl NativeFunction {
     pub fn from_fn_ptr(function: NativeFunctionPointer) -> Self {
         Self {
             inner: Inner::PointerFn(function),
+        }
+    }
+
+    /// Creates a `NativeFunction` from a function that doesn't need to be on record while it runs.
+    ///
+    /// Calls are faster, but the function doesn't show up in the stack of errors, and it can't ask
+    /// the context which function is running.
+    #[inline]
+    #[must_use]
+    pub fn plain(function: NativeFunctionPointer) -> Self {
+        Self {
+            inner: Inner::Plain(function),
         }
     }
 
@@ -306,7 +320,7 @@ impl NativeFunction {
         context: &mut Context,
     ) -> JsResult<JsValue> {
         match self.inner {
-            Inner::PointerFn(f) => f(this, args, context),
+            Inner::PointerFn(f) | Inner::Plain(f) => f(this, args, context),
             Inner::Closure(ref c) => c.call(this, args, context),
         }
     }
@@ -347,6 +361,12 @@ pub(crate) fn native_function_call(
     };
     let _func = context.vm.stack.pop();
     let this = context.vm.stack.pop();
+
+    if let Some(function) = plain_function(obj, context) {
+        let result = function(&this, args, context)?;
+        context.vm.stack.push(result);
+        return Ok(CallValue::Complete);
+    }
 
     // We technically don't need this since native functions don't push any new frames to the
     // vm, but we'll eventually have to combine the native stack with the vm stack.
@@ -390,6 +410,16 @@ pub(crate) fn native_function_call(
     context.vm.stack.push(result?);
 
     Ok(CallValue::Complete)
+}
+
+/// The function to call the short way, if it's one that can be.
+pub(crate) fn plain_function(object: &JsObject, context: &Context) -> Option<NativeFunctionPointer> {
+    let function = object.downcast_ref::<NativeFunctionObject>()?;
+    match function.f.inner {
+        // Errors come from the page that a function belongs to.
+        Inner::Plain(plain) if function.realm.as_ref() == Some(context.realm()) => Some(plain),
+        _ => None,
+    }
 }
 
 /// Construct an instance of this object with the specified arguments.

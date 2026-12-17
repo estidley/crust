@@ -44,7 +44,8 @@ before signing in to anything with this version.
 | `crates/crust` | The Chromium version's app |
 | `crates/blocker` | The ad blocker, which both versions use |
 | `crates/xtask` | Builds and bundles the Chromium version |
-| `native/src` | The all-Rust version's app |
+| `native/src` | The all-Rust version's app (including Chrome-parity settings, menu, local profiles, and pure-Rust QR) |
+| docs/SETTINGS_SPEC.md | Full Chrome-parity settings, 3-dot menu, and local profile specification |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
 | `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, with a compiler added |

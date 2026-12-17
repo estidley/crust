@@ -281,10 +281,16 @@
     const loose = new Set();
     let news = [];
     const addressOf = (element) => resolve(element.getAttribute(element.localName === "link" ? "href" : "src") ?? "");
+    // Pictures that ask other sites for permission are loaded on their own.
+    const asksFor = (element) => element.localName === "img" && element.hasAttribute("crossorigin");
+    const newsOf = (element, all) => {
+        const address = addressOf(element);
+        return (asksFor(element) && all.get(`asks ${address}`)) || (asksFor(element) && !element.isConnected ? undefined : all.get(address));
+    };
     const showNews = () => {
         const fresh = new Map(news.splice(0).map((message) => [message.arrived, message]));
         for (const element of new Set([...document.querySelectorAll("img,link[rel~=stylesheet]"), ...loose])) {
-            const message = fresh.get(addressOf(element));
+            const message = newsOf(element, fresh);
             if (!message) continue;
             loose.delete(element);
             fire(element, message.ok ? "load" : "error");
@@ -298,16 +304,16 @@
     noticed = (element, key) => {
         if (key.startsWith("on")) wireOne(element, key);
         else if (key === "src" && element.localName === "img") {
-            const known = sizes.get(addressOf(element));
+            const known = sizeOf(element);
             if (known) later(() => fire(element, known.ok ? "load" : "error"));
             else if (!element.isConnected && /^(https?|data):/.test(element.src)) {
                 // The engine only loads pictures that are on the page.
                 loose.add(element);
-                tell("picture", { url: element.src });
+                tell("picture", { url: element.src, asks: asksFor(element) });
             }
         }
     };
-    const sizeOf = (element) => sizes.get(addressOf(element));
+    const sizeOf = (element) => newsOf(element, sizes);
     extend(elementProto, {
         get complete() { return !this.getAttribute("src") || Boolean(sizeOf(this)); },
         get naturalWidth() { return sizeOf(this)?.width ?? 0; },

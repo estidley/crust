@@ -1,7 +1,7 @@
 # Its own workspace: it shares the ad blocker with the Chromium version of
 # Crust, and nothing else, so neither can hold the other back.
 [workspace]
-exclude = ["boa"]
+exclude = ["blitz", "boa"]
 
 [package]
 name = "crust-native"
@@ -22,6 +22,7 @@ anyrender = "0.16"
 anyrender_vello = "0.17"
 boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled"] }
 boa_gc = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+color = "0.3"
 cookie_store = { version = "0.22", default-features = false }
 crust-blocker = { path = "../crates/blocker" }
 data-url = "0.3"
@@ -30,14 +31,22 @@ encoding_rs = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+kurbo = "0.13"
 linebender_resource_handle = "0.1"
+parley = { version = "0.14", default-features = false }
+peniko = "0.6"
 # No default TLS: that would bring in a C library. Graviola is Rust.
 reqwest = { version = "0.13", default-features = false, features = ["brotli", "cookies", "deflate", "form", "gzip", "http2", "rustls-no-provider"] }
+resvg = { version = "0.51", default-features = false }
 rustls-graviola = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+style = { package = "stylo", version = "0.26" }
+tiny-skia = "0.12"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+usvg = { version = "0.51", default-features = false }
 # Without its debugging tools it has no C in it. It shares Cranelift with the script engine.
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
@@ -48,6 +57,11 @@ boa_engine = { path = "boa/engine" }
 boa_gc = { path = "boa/gc" }
 boa_parser = { path = "boa/parser" }
 boa_string = { path = "boa/string" }
+
+# The layout engine, with openings for canvases.
+[patch."https://github.com/DioxusLabs/blitz"]
+blitz-dom = { path = "blitz/dom" }
+blitz-vibey-script = { path = "blitz/script" }
 
 [profile.release]
 lto = "thin"

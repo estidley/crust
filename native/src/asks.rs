@@ -296,7 +296,7 @@ pub fn for_scripts(reply: &Reply, page: &Url) -> Value {
 }
 
 /// Whether a site lets scripts from `origin` read its answer.
-fn lets_in(headers: &HeaderMap, origin: &str) -> bool {
+pub fn lets_in(headers: &HeaderMap, origin: &str) -> bool {
     let answer = headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
     answer.is_some_and(|value| value == "*" || value.as_bytes() == origin.as_bytes())
 }

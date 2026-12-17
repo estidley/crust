@@ -72,12 +72,20 @@ page. Shared memory, message channels and shared workers are missing.
 a transaction. `src/web/database.js` has the rules. On a page with 37 checks, only
 the moment at which one event arrives differs from Chromium.
 
+**Canvas.** `src/canvas/` draws with [tiny-skia](https://github.com/linebender/tiny-skia)
+on the processor, and scripts call it directly. `blitz/` holds two parts of Blitz
+with the small openings this needs. On a page with 40 checks, everything that
+differs from Chromium is rounding at edges, plus a few places where Chromium
+doesn't follow the standard. Many small steps are as fast as in Chromium or
+faster, but large shapes aren't, because Chromium leaves those to the graphics
+card.
+
 `src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
 each time.
 
 **What it can't do yet.**
 
-- Shadow DOM, canvas, WebGL, video and sound.
+- Shadow DOM, WebGL, video and sound.
 - Downloads, file uploads, extensions, printing, and questions that pages ask in
   a pop-up window.
 - Remember cookies, `localStorage` and databases after it closes.
@@ -91,14 +99,14 @@ One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 
 | | Chromium version | All-Rust version |
 |---|---|---|
-| Page features that work, of 27 | **27** | 23 |
+| Page features that work, of 27 | **27** | 24 |
 | Script speed test | 57 ms | **56 ms** |
 | Window opens | about 390 ms | **about 110 ms** |
 | Memory, example.com | 121 MB | **111 MB** |
 | Memory, Hacker News | 124 MB | **113 MB** |
 | Memory, the Rust book | 139 MB | **135 MB** |
 | Memory, a GitHub page | **226 MB** | 262 MB |
-| Size on disk | 423 MB | **77 MB** |
+| Size on disk | 423 MB | **82 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in about half a second later. `src/app.rs` does this. Both times are the middle of

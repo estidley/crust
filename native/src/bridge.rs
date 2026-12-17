@@ -1,7 +1,8 @@
 //! Carries messages between a page's scripts and the rest of Crust.
 
-use crate::asks::{Asked, Sent, for_scripts};
-use crate::net::Net;
+use crate::asks::{Asked, Sent, for_scripts, lets_in};
+use crate::canvas::pictures::{self, Album, Loose};
+use crate::net::{Net, Reply, origin_of};
 use crate::worker::{Job, Worker};
 use blitz_traits::net::{Request, Url};
 use image::ImageReader;
@@ -42,7 +43,12 @@ pub enum Wish {
     /// Load a script that another script added.
     Script { id: u64, url: Url },
     /// Load a picture that isn't on the page yet.
-    Picture { url: Url },
+    Picture {
+        url: Url,
+        /// Ask its site whether scripts may read it.
+        #[serde(default)]
+        asks: bool,
+    },
     /// Open a `WebSocket`.
     Socket {
         id: u64,
@@ -83,6 +89,7 @@ pub enum Mail {
 pub struct Postman {
     letters: UnboundedSender<Mail>,
     waker: Arc<Mutex<Option<Waker>>>,
+    pub album: Arc<Album>,
 }
 
 impl Postman {
@@ -90,11 +97,20 @@ impl Postman {
         self.send(Mail::Say(message));
     }
 
-    /// Says that a picture or a style is here, or that it can't be loaded.
-    pub fn arrived(&self, address: &str, body: Option<&[u8]>) {
-        let (width, height) = body.map_or((0, 0), |body| picture_size(body, address));
-        let ok = body.is_some();
-        self.say(json!({ "arrived": address, "ok": ok, "width": width, "height": height }));
+    /// Tells scripts that a picture or a style is here, or that it can't be loaded. The ones
+    /// that are `shown` are on the page. The others are kept for scripts.
+    pub fn news(&self, address: &str, page: &Url, reply: Option<&Reply>, shown: bool) -> Value {
+        let (width, height) = reply.map_or((0, 0), picture_size);
+        // Only pictures have a size. Everything else is fine if it's here.
+        let is_picture = !shown || reply.is_some_and(Reply::is_picture);
+        let ok = reply.is_some() && (width > 0 || !is_picture);
+        if let (true, Some(reply)) = (width > 0, reply) {
+            let body = (!shown).then(|| reply.body.as_ref().into());
+            let own = reply.url.origin() == page.origin() || reply.url.scheme() == "data";
+            let open = lets_in(&reply.headers, &origin_of(page));
+            pictures::keep(self.album.0, address, Loose { body, own, open });
+        }
+        json!({ "arrived": address, "ok": ok, "width": width, "height": height })
     }
 
     pub fn send(&self, mail: Mail) {
@@ -124,6 +140,7 @@ impl Mailbox {
         let postman = Postman {
             letters: sender,
             waker: Arc::default(),
+            album: Arc::new(Album::new()),
         };
         Self {
             postman,
@@ -146,7 +163,7 @@ impl Mailbox {
         match wish {
             Wish::Fetch { id, asked } => self.fetch(net, page, id, asked),
             Wish::Script { id, url } => self.script(net, page, id, url),
-            Wish::Picture { url } => self.picture(net, page, url),
+            Wish::Picture { url, asks } => self.picture(net, page, url, asks),
             Wish::Socket { id, url, protocols } => self.socket(net, page, id, url, protocols),
             Wish::Send { id, what } => self.send(id, what),
             Wish::Worker {
@@ -210,13 +227,22 @@ impl Mailbox {
         });
     }
 
-    fn picture(&self, net: &Arc<Net>, page: &Url, url: Url) {
+    fn picture(&self, net: &Arc<Net>, page: &Url, url: Url, asks: bool) {
         let (net, page, postman) = (Arc::clone(net), page.clone(), self.postman.clone());
         net.clone().start(async move {
-            let reply = net
-                .part(Request::get(url.clone()), Some(page), "image")
-                .await;
-            postman.arrived(url.as_str(), reply.ok().map(|reply| reply.body).as_deref());
+            let request = Request::get(url.clone());
+            let origin = asks.then(|| origin_of(&page));
+            let reply = net.part_for(request, Some(page.clone()), "image", origin);
+            let reply = reply.await.ok().filter(|reply| {
+                let own = reply.url.origin() == page.origin() || reply.url.scheme() == "data";
+                !asks || own || lets_in(&reply.headers, &origin_of(&page))
+            });
+            let address = if asks {
+                format!("asks {url}")
+            } else {
+                url.into()
+            };
+            postman.say(postman.news(&address, &page, reply.as_ref(), false));
         });
     }
 
@@ -243,10 +269,13 @@ impl Mailbox {
 }
 
 /// A picture's own size, or zero if it isn't a picture.
-fn picture_size(body: &[u8], url: &str) -> (u32, u32) {
-    let reader = ImageReader::new(Cursor::new(body)).with_guessed_format();
+fn picture_size(reply: &Reply) -> (u32, u32) {
+    let reader = ImageReader::new(Cursor::new(&reply.body)).with_guessed_format();
     let size = reader.ok().and_then(|reader| reader.into_dimensions().ok());
     // Drawings have no pixels. This is the size they get without another one.
+    let url = reply.url.as_str();
     let drawing = url.contains(".svg") || url.starts_with("data:image/svg");
-    size.unwrap_or(if drawing { (300, 150) } else { (0, 0) })
+    let drawing = drawing || reply.kind.as_ref().is_some_and(|kind| kind.contains("svg"));
+    let size = size.or_else(|| drawing.then(|| pictures::size_of_drawing(&reply.body))?);
+    size.unwrap_or_default()
 }

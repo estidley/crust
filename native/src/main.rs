@@ -5,6 +5,7 @@ mod address;
 mod app;
 mod asks;
 mod bridge;
+mod canvas;
 mod cookies;
 mod database;
 mod memory;

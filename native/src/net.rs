@@ -40,6 +40,11 @@ pub struct Reply {
 }
 
 impl Reply {
+    pub fn is_picture(&self) -> bool {
+        let kind = self.kind.as_deref();
+        kind.is_some_and(|kind| kind.starts_with("image/"))
+    }
+
     fn local(url: Url, kind: Option<String>, body: Vec<u8>) -> Self {
         let headers = HeaderMap::new();
         let body = body.into();
@@ -253,16 +258,27 @@ impl Net {
     /// Loads a part of `page`, such as a script or an image.
     pub async fn part(
         self: &Arc<Self>,
+        request: Request,
+        page: Option<Url>,
+        kind: &'static str,
+    ) -> Result<Reply, Failure> {
+        self.part_for(request, page, kind, None).await
+    }
+
+    /// Like `part`. With `origin`, the other site hears who wants to read its answer.
+    pub async fn part_for(
+        self: &Arc<Self>,
         mut request: Request,
         page: Option<Url>,
         kind: &'static str,
+        origin: Option<String>,
     ) -> Result<Reply, Failure> {
         if let Some(page) = &page {
             self.check(&mut request.url, page, kind)?;
         }
         let same = page.is_some_and(|page| same_site(&page, &request.url));
         let net = Arc::clone(self);
-        let task = async move { net.ask(same, request, None).await?.sound() };
+        let task = async move { net.ask(same, request, origin).await?.sound() };
         self.runtime.spawn(task).await.map_err(Failure::other)?
     }
 
@@ -457,9 +473,12 @@ impl NetProvider for Parts {
             let signal = request.signal.take();
             let address = request.url.to_string();
             let kind = guess_kind(&request.url);
-            let result = net.part(request, page, kind).await;
-            let postman = postman.filter(|_| kind != "font");
-            let body = result.as_ref().ok().map(|reply| reply.body.clone());
+            let result = net.part(request, page.clone(), kind).await;
+            let postman = postman.filter(|_| kind != "font").zip(page);
+            let news = postman.map(|(postman, page)| {
+                let news = postman.news(&address, &page, result.as_ref().ok(), true);
+                (postman, news)
+            });
             if signal.is_some_and(|signal| signal.aborted()) {
                 handler.error(address.clone(), "stopped".to_owned());
             } else {
@@ -469,8 +488,9 @@ impl NetProvider for Parts {
                 }
             }
             net.waker.wake(doc_id);
-            if let Some(postman) = postman {
-                postman.arrived(&address, body.as_deref());
+            // Scripts hear about it last, so that they find it on the page.
+            if let Some((postman, news)) = news {
+                postman.say(news);
             }
         });
     }

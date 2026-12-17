@@ -31,8 +31,29 @@ Use `--only rust` or `--only chromium` to run just one, and `--rust PATH` or
 | `worker` | Workers |
 | `speed` | Five small script tests, in milliseconds |
 
-Let nothing else run while you measure speed, and run it a few times. The first
-start after a build is always slower.
+## Measure
+
+`measure.py` takes the numbers for the README and the design notes, and
+`chart.py` draws them:
+
+```powershell
+python tools/compare/measure.py
+python tools/compare/chart.py
+```
+
+It opens the speed page 15 times in each version, and five pages three times
+each for memory: example.com, Hacker News, the Rust book, a GitHub page, and
+`worker`. The versions take turns. A start before the first round doesn't
+count, because the first start after a build is always slower. Every round goes
+into `docs/measurements.json`, and `chart.py` makes `assets/charts/`.
+
+The window counts as open when it is on the screen with a title. Memory is the
+private memory of all of a version's processes, three seconds after a test page
+reported, or 15 seconds after a site started loading. Sites change, so their
+numbers drift over time.
+
+Let nothing else run while it measures: a build in the background makes every
+time longer. It takes about 15 minutes.
 
 The pages of other people's sites, and the video clips used for testing, aren't
 included.

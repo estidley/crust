@@ -125,32 +125,34 @@ each time.
 
 **How it compares.** Measured on 17 December 2026, on one Windows 11 computer.
 One browser at a time, fresh profiles, the same pages, and a window of 1280 by
-900. The script test is the middle of at least ten rounds, the rest is one to
-three.
+900. Each number is the middle of 15 rounds for time and 3 for
+memory, taken with `tools/compare/measure.py`.
 
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | 27 | 27 |
-| Script speed test | 59 ms | 59 ms |
+| Script speed test | 64 ms | 64 ms |
 | WebGL, 3,000 cubes | **165 frames a second** | 120 |
-| Window opens | about 420 ms | **about 120 ms** |
-| Memory, example.com | 124 MB | **114 MB** |
-| Memory, Hacker News | 127 MB | **116 MB** |
-| Memory, the Rust book | 139 MB | **135 MB** |
-| Memory, a GitHub page | **232 MB** | 304 MB |
-| Memory, a page with workers | **144 MB** | 193 MB |
+| Window opens | 357 ms | **119 ms** |
+| Memory, example.com | 124 MB | **110 MB** |
+| Memory, Hacker News | 134 MB | **119 MB** |
+| Memory, the Rust book | 141 MB | **134 MB** |
+| Memory, a GitHub page | **228 MB** | 271 MB |
+| Memory, a page with workers | **143 MB** | 167 MB |
 | Size on disk | 423 MB | **85 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
-in about half a second later. `src/app.rs` does this. Both times are the middle of
-at least nine starts. While the computer is busy it's closer to 0.2 seconds. The
-first start after a break is slower, at 0.4 seconds for this version and up to 1.3
-seconds for Chromium.
+in later. `src/app.rs` does this. The first page, a local test page, is done after
+962 ms here and 696 ms in Chromium. While the computer is busy the window takes
+closer to 0.2 seconds. The first start after a break is slower, at 0.4 seconds for
+this version and up to 1.3 seconds for Chromium. The first start after a new build
+needs far more memory, about 270 MB on a blank page, because the graphics driver
+compiles its shaders again.
 
 The script test has five parts, and each version wins some. This one is faster at
-long loops (21 ms against 30) and sorting (11 against 18). Chromium is faster at
-building text (7 ms against 14) and changing the page (2 against 11). Single
-rounds took between 54 and 81 ms here, and between 55 and 64 in Chromium. Scripts that
+long loops (22 ms against 31) and sorting (10 against 19). Chromium is faster at
+building text (8 ms against 16) and changing the page (2 against 11). Single
+rounds took between 55 and 78 ms here, and between 60 and 73 in Chromium. Scripts that
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 

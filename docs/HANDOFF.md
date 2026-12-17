@@ -23,10 +23,10 @@ less memory.
 
 | Goal | State |
 |---|---|
-| Script speed | Even: both 59 ms, though rounds differ by 10 ms |
-| Window opens | Reached: about 120 ms |
+| Script speed | Even: both 64 ms in the latest measurement, though rounds differ by 10 ms |
+| Window opens | Reached: 119 ms. The first page is done later than in Chromium, though: 962 ms against 696 |
 | Page features | Reached: 27 of 27 |
-| Memory | Better on simple pages. A GitHub page needs 304 MB, Chromium 232 MB |
+| Memory | Better on simple pages. A GitHub page needs 271 MB, Chromium 228 MB, and a page with workers 167 MB, Chromium 143 MB |
 
 [The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
 list of what doesn't work yet. Read the part about pages sharing one process
@@ -49,6 +49,7 @@ before signing in to anything with this version.
 | `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
+| `native/vello-window` | What draws the window, from AnyRender, with only the shaders Crust uses |
 | `tools/compare` | Opens test pages in both versions and compares them |
 
 `native/` is a workspace of its own, so run its commands from that folder.
@@ -57,7 +58,8 @@ The files in `native/src/web` become one big function, in the order that `WEB` i
 `native/src/page.rs` gives. They share one scope, so every name at the top level
 of a file has to be unique.
 
-`native/boa` and `native/blitz` hold only the parts that Crust changes. The rest
+`native/boa`, `native/blitz` and `native/vello-window` hold only the parts that Crust
+changes. The rest
 comes from the exact versions pinned in `native/Cargo.toml`. Edit the copies in
 place. To move to a newer version, change the pinned version and carry the
 changes over together.
@@ -101,20 +103,26 @@ measure something. Use a release build, and let nothing compile meanwhile.
 
 ### 1. Use less memory on heavy pages
 
-The GitHub page is the one to measure. Styles and pictures take about 45 MB each,
-and scripts add almost nothing.
+The GitHub page is the one to measure: 271 MB here, 228 MB in Chromium. The
+`worker` page needs 167 MB, and 143 MB in Chromium.
 
-Workers are worth a look too. The `worker` page needs 193 MB, and 144 MB in
-Chromium.
+Already done: pictures keep only their file until they are painted, and their
+pixels go two seconds after they leave the screen (`blitz/dom/src/node/raster.rs`).
+The window prepares one kind of smoothing instead of three (`vello-window`).
+Workers collect their garbage when they are idle, and `JSON.parse` doesn't keep
+the names it reads.
 
-On the branch `memory-heavy-pages`, workers collect their garbage while idle, and
-`JSON.parse` no longer keeps the names it reads. Measured against the version
-before, the `worker` page went from 194 MB to 170 MB, and Chromium needed
-142 MB. The GitHub page hardly changed: 279 MB before, 277 MB after, and 238 MB
-in Chromium. Most of the script engine's memory there is compiled code. Every
-function keeps the text it came from, for `Function.prototype.toString`. Keeping
-that text once for each script, instead of once for each function, looks like the
-next saving.
+What's left, largest first:
+
+- **Compiled functions, about 40 MB.** Boa compiles every function when a script
+  loads. Chromium compiles a function the first time it runs. Compiling on first
+  call would save most of it, since pages call few of their functions.
+- **Script text, about 20 MB.** It's kept as UTF-16, two bytes a letter, for
+  `Function.prototype.toString`. Most of it fits in one byte a letter.
+- **Style sheets, about 19 MB.**
+- **The graphics driver, about 60 MB on every page.** Most of a blank page's
+  memory. On a first start after a new build the driver compiles its shaders
+  again, and a blank page needs about 270 MB once.
 
 ### 2. Make more kinds of scripts fast
 
@@ -136,8 +144,9 @@ numbers. Compiling whole functions that use objects would help the most.
 
 ### 3. Compare again
 
-Measure everything once more with a release build, and update the table in the
-design notes, including where Crust loses.
+`tools/compare/measure.py` measures both versions and `chart.py` draws the chart
+in the README. Run both after a change that could make Crust faster or lighter,
+and update the tables in the design notes with the new `docs/measurements.json`.
 
 ### Later
 

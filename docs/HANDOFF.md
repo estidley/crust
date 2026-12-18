@@ -116,12 +116,12 @@ Still needed
 
 - [ ] Check that what Chrome brings works, with a test for each: bookmarks,
       history, downloads, printing, find in page, zoom, PDF files, the settings
-      pages and browser games.
-- [ ] Passwords and autofill.
+      pages and browser games. *Antigravity, branch `chrome-feature-tests`*
+- [ ] Passwords and autofill. *Antigravity, branch `chrome-feature-tests`*
 - [ ] Make Crust the default browser, and start it with Windows.
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
-- [ ] Install extensions from the Chrome Web Store. Test 1Password first.
+- [ ] Install extensions from the Chrome Web Store. Test 1Password first. *Antigravity, branch `chrome-feature-tests` (MV3 runtime + Web Store readiness; 1Password download awaits owner sign-off)*
 - [ ] Put idle tabs to sleep, and free memory when Windows runs low.
 - [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
 - [ ] Crust's toast colors, icon, and `crust://` internal URLs everywhere (alias or migrate built-in `chrome://` pages such as `chrome://settings`, `chrome://gpu`, and `chrome://newtab` alongside `crust://settings` and `crust://shields`).

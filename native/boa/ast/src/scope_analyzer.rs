@@ -1251,6 +1251,30 @@ pub fn analyze_lazy_function(
     Ok(())
 }
 
+/// Analyzes a method of an object literal or a class that is compiled when it is first called, like
+/// [`analyze_lazy_function`]. Its name was analyzed with the code around it, so it is left out.
+///
+/// # Errors
+/// Any scope or binding errors that happened during the analysis.
+pub fn analyze_lazy_method(
+    method: &mut ObjectMethodDefinition,
+    strict: bool,
+    parent: &Scope,
+    interner: &Interner,
+) -> Result<(), &'static str> {
+    if let PropertyName::Computed(name) = &method.name {
+        let start = crate::Spanned::span(name).start();
+        method.name = PropertyName::Literal(Identifier::new(
+            Sym::EMPTY_STRING,
+            crate::Span::new(start, start),
+        ));
+    }
+    collect_bindings(method, strict, false, parent, interner)?;
+    analyze_binding_escapes(method, false, parent.clone(), interner)?;
+    optimize_scope_indices(method, parent);
+    Ok(())
+}
+
 /// Optimize scope indices when scopes only contain local bindings.
 pub(crate) fn optimize_scope_indices<'a, N>(node: &'a mut N, scope: &Scope)
 where

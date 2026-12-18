@@ -21,6 +21,7 @@ use crate::{
 };
 use boa_ast::{
     Expression, LinearPosition, Position, Spanned, StatementList,
+    expression::literal::{ObjectMethodDefinition, PropertyDefinition as Property},
     function::{FormalParameterList, FunctionBody},
     operations::{
         ContainsSymbol, all_private_identifiers_valid, check_labels, contains,
@@ -284,6 +285,42 @@ impl<'a, R: ReadChar> Parser<'a, R> {
             ));
         }
         Ok(function)
+    }
+
+    /// Parses one method of an object literal or a class again, from where it starts in its script,
+    /// to compile it when it is first called. A class method is read like the method of an object
+    /// literal, which is written the same way, so it can't have a private name.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` on any parsing error, or if the text is not a method.
+    pub fn parse_lazy_method(
+        &mut self,
+        start: Position,
+        linear_start: LinearPosition,
+        strict: bool,
+        module: bool,
+        allow_yield: bool,
+        allow_await: bool,
+        interner: &mut Interner,
+    ) -> ParseResult<ObjectMethodDefinition> {
+        self.cursor.set_start(start, linear_start);
+        self.cursor.set_strict(strict);
+        if module {
+            self.cursor.set_module();
+        }
+        let property = expression::PropertyDefinition::new(allow_yield, allow_await)
+            .parse(&mut self.cursor, interner)?;
+        let Property::MethodDefinition(method) = property else {
+            return Err(Error::general("the text is not a method", start));
+        };
+        if let Some(token) = self.cursor.peek(0, interner)? {
+            return Err(Error::general(
+                "the method was followed by more text",
+                token.span().start(),
+            ));
+        }
+        Ok(method)
     }
 
     /// Parses the full input as an [ECMAScript `FormalParameterList`][spec] into the boa AST representation.

@@ -230,7 +230,7 @@ impl ByteCompiler<'_> {
                 ClassElement::MethodDefinition(m) => match m.name() {
                     ClassElementName::PropertyName(PropertyName::Literal(name)) => {
                         let index = self.get_or_insert_name(name.sym());
-                        let method = self.method(m.into(), origin);
+                        let method = self.method(m.into(), origin, true);
 
                         let object_register = if m.is_static() {
                             &class_register
@@ -290,7 +290,7 @@ impl ByteCompiler<'_> {
                         self.compile_expr(name, &key);
                         self.bytecode
                             .emit_to_property_key(key.variable(), key.variable());
-                        let method = self.method(m.into(), origin);
+                        let method = self.method(m.into(), origin, true);
                         let object_register = if m.is_static() {
                             &class_register
                         } else {
@@ -347,7 +347,7 @@ impl ByteCompiler<'_> {
                     }
                     ClassElementName::PrivateName(name) => {
                         let index = self.get_or_insert_private_name(*name);
-                        let method = self.method(m.into(), origin);
+                        let method = self.method(m.into(), origin, false);
                         match (m.is_static(), m.kind()) {
                             (true, MethodDefinitionKind::Get) => {
                                 self.bytecode.emit_set_private_getter(

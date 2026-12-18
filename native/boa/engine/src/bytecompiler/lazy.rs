@@ -20,15 +20,10 @@ use crate::{
 };
 use boa_ast::{
     Expression,
-    expression::{
-        NewTarget, SuperCall,
-        access::{PrivatePropertyAccess, SuperPropertyAccess},
-        operator::binary::BinaryInPrivate,
-    },
-    function::PrivateName,
+    expression::{NewTarget, SuperCall, access::SuperPropertyAccess},
     scope::Scope,
-    scope_analyzer::analyze_lazy_function,
-    visitor::{VisitWith, Visitor, VisitorMut},
+    scope_analyzer::{analyze_lazy_function, analyze_lazy_method},
+    visitor::{VisitWith, Visitor},
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source};
@@ -51,6 +46,20 @@ pub(crate) struct LazyFunction {
     source_path: SourcePath,
     /// How its script was analyzed and optimized.
     origin: Origin,
+    /// Whether it is the method of an object literal or a class.
+    method: bool,
+}
+
+/// What kind of function is to wait.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Later {
+    /// A function, found as an expression or a declaration.
+    Function(NodeKind),
+    /// The method of an object literal or a class, which is strict or not like the code around it.
+    Method {
+        strict: bool,
+        origin: Option<Origin>,
+    },
 }
 
 /// How the scope analysis and the optimizer went through the script a function is in, which a
@@ -110,9 +119,13 @@ pub(crate) struct Lazy {
     eager: Option<Gc<CodeBlock>>,
 }
 
-/// Finds what a function can't be parsed on its own for: `super`, `new.target` and private names
-/// refer to the classes and functions around it.
-struct Surroundings;
+/// Finds what a function can't be read on its own for: `super` and `new.target` refer to the
+/// functions around it, except that a method has a `super` of its own. Private names are only
+/// checked against the classes around them when the whole script is read, and are compiled by
+/// their name, so they don't matter.
+struct Surroundings {
+    method: bool,
+}
 
 impl<'ast> Visitor<'ast> for Surroundings {
     type BreakTy = ();
@@ -121,18 +134,13 @@ impl<'ast> Visitor<'ast> for Surroundings {
         ControlFlow::Break(())
     }
     fn visit_super_property_access(&mut self, _: &'ast SuperPropertyAccess) -> ControlFlow<()> {
-        ControlFlow::Break(())
+        if self.method {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
     }
     fn visit_new_target(&mut self, _: &'ast NewTarget) -> ControlFlow<()> {
-        ControlFlow::Break(())
-    }
-    fn visit_private_name(&mut self, _: &'ast PrivateName) -> ControlFlow<()> {
-        ControlFlow::Break(())
-    }
-    fn visit_private_property_access(&mut self, _: &'ast PrivatePropertyAccess) -> ControlFlow<()> {
-        ControlFlow::Break(())
-    }
-    fn visit_binary_in_private(&mut self, _: &'ast BinaryInPrivate) -> ControlFlow<()> {
         ControlFlow::Break(())
     }
 }
@@ -152,15 +160,19 @@ impl ByteCompiler<'_> {
         &mut self,
         function: &FunctionSpec<'_>,
         name: &JsString,
-        kind: NodeKind,
+        later: Later,
     ) -> Option<Gc<CodeBlock>> {
         let span = function.linear_span?;
-        let origin = self.origin?.inner(kind);
+        let (origin, strict, method) = match later {
+            Later::Function(kind) => (self.origin?.inner(kind), self.strict(), false),
+            Later::Method { strict, origin } => (origin?, strict, true),
+        };
         if self.in_with || function.contains_direct_eval || self.source_text().is_empty() {
             return None;
         }
-        if function.parameters.visit_with(&mut Surroundings).is_break()
-            || function.body.visit_with(&mut Surroundings).is_break()
+        let mut surroundings = Surroundings { method };
+        if function.parameters.visit_with(&mut surroundings).is_break()
+            || function.body.visit_with(&mut surroundings).is_break()
         {
             return None;
         }
@@ -175,26 +187,28 @@ impl ByteCompiler<'_> {
             variable_scope: self.variable_scope.clone(),
             lexical_scope: self.lexical_scope.clone(),
             binding_identifier: function.name_scope.is_some(),
-            strict: self.strict(),
+            strict,
             allow_yield: self.is_generator(),
             allow_await: self.is_async(),
             source_path: self.source_path.clone(),
             origin,
+            method,
         };
-        let eager = CHECK
-            .with(|check| *check)
-            .then(|| self.compile_function_now(*function, name.clone(), Some(origin)));
+        let eager = CHECK.with(|check| *check).then(|| {
+            if method {
+                self.compile_method_now(*function, name.clone(), strict, Some(origin))
+            } else {
+                self.compile_function_now(*function, name.clone(), Some(origin))
+            }
+        });
         let kind = function.kind;
         let mut flags = CodeBlockFlags::empty();
-        flags.set(
-            CodeBlockFlags::STRICT,
-            self.strict() || function.body.strict(),
-        );
+        flags.set(CodeBlockFlags::STRICT, strict || function.body.strict());
         flags.set(CodeBlockFlags::IS_ASYNC, kind.is_async());
         flags.set(CodeBlockFlags::IS_GENERATOR, kind.is_generator());
         flags.set(
             CodeBlockFlags::HAS_PROTOTYPE_PROPERTY,
-            !kind.is_arrow() && !kind.is_async() && !kind.is_generator(),
+            !method && !kind.is_arrow() && !kind.is_async() && !kind.is_generator(),
         );
         let code = Gc::new(CodeBlock::waiting(
             name.clone(),
@@ -295,6 +309,56 @@ fn compile(code: &CodeBlock, context: &mut Context) -> Result<Gc<CodeBlock>, Str
         .ok_or("the function is outside its script")?;
     let mut parser = Parser::new(Source::from_utf16(&text));
     parser.set_identifier(context.next_parser_identifier());
+    if lazy.method {
+        let mut method = parser
+            .parse_lazy_method(
+                start,
+                span.start(),
+                lazy.strict,
+                lazy.origin.module,
+                lazy.allow_yield,
+                lazy.allow_await,
+                context.interner_mut(),
+            )
+            .map_err(|error| error.to_string())?;
+        analyze_lazy_method(
+            &mut method,
+            lazy.origin.strict,
+            &lazy.parent,
+            context.interner(),
+        )?;
+        optimize(&mut method, lazy.origin.optimized, context);
+        let function = FunctionSpec::from(&method);
+        if function.linear_span != Some(span) {
+            return Err("the method's text ends somewhere else".into());
+        }
+        let FunctionSpec {
+            kind,
+            parameters,
+            body,
+            scopes,
+            contains_direct_eval,
+            ..
+        } = function;
+        return Ok(FunctionCompiler::new(spanned.clone())
+            .name(code.name().clone())
+            .generator(kind.is_generator())
+            .r#async(kind.is_async())
+            .strict(lazy.strict)
+            .arrow(kind.is_arrow())
+            .method(true)
+            .source_path(lazy.source_path.clone())
+            .origin(Some(lazy.origin))
+            .compile(
+                parameters,
+                body,
+                lazy.variable_scope.clone(),
+                lazy.lexical_scope.clone(),
+                scopes,
+                contains_direct_eval,
+                context.interner_mut(),
+            ));
+    }
     let mut expression = parser
         .parse_lazy_function(
             start,
@@ -346,21 +410,25 @@ fn compile(code: &CodeBlock, context: &mut Context) -> Result<Gc<CodeBlock>, Str
         ))
 }
 
-/// Optimizes a function read again as the optimizer of its script did.
-fn optimize(expression: &mut Expression, optimized: Optimized, context: &mut Context) {
+/// Optimizes a function read again as the optimizer of its script did. Where only expressions
+/// were optimized, dead code stays: the optimizer takes it out of the statements it reaches only.
+fn optimize<N>(node: &mut N, optimized: Optimized, context: &mut Context)
+where
+    N: VisitWith,
+{
     let (options, statements) = match optimized {
         Optimized::No => return,
         Optimized::Expressions(options) => (options, false),
         Optimized::Statements(options) => (options, true),
     };
     let before = context.optimizer_options();
-    context.set_optimizer_options(options);
-    let mut optimizer = Optimizer::new(context);
-    let _ = if statements {
-        expression.visit_with_mut(&mut optimizer)
+    context.set_optimizer_options(if statements {
+        options
     } else {
-        optimizer.visit_expression_mut(expression)
-    };
+        options.difference(OptimizerOptions::DEAD_CODE_ELIMINATION)
+    });
+    let mut optimizer = Optimizer::new(context);
+    let _ = node.visit_with_mut(&mut optimizer);
     context.set_optimizer_options(before);
 }
 

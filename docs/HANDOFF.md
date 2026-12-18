@@ -35,7 +35,120 @@ before signing in to anything with this version.
 ## Branches
 
 - `main` builds, and its tests pass. Everything finished is here.
-- Unfinished work gets a branch of its own. There is none right now.
+- Unfinished work gets a branch of its own, and a pull request when it's ready
+  to look at. [The checklist](#the-checklist) says which branch holds what.
+
+## The checklist
+
+This is the plan for making Crust a complete browser that does what Chrome
+does, and the record of who did what. Every agent working on Crust (Claude,
+Grok, or anyone else) keeps it current, so that we all know where things stand:
+
+- **Update it in the same commit or pull request as the work.** Tick the box
+  once the work is on `main` and tested. Put your name after the item, and the
+  branch or pull request while it's open.
+- **Add what you did, even if it isn't on the list.** Grok: please check the
+  items with your name below, correct them, and add anything of yours that's
+  missing.
+- **Change the plan when it's wrong.** Move, split, reword or remove items, and
+  say why in the commit message.
+- **Before you start an item,** check that nobody has it open, and look for open
+  branches that change the same files.
+
+The Chromium version gets most of what Chrome does from Chromium itself, so its
+list is mostly settings and finishing. The all-Rust version has to build all of it.
+
+### The Chromium version: the everyday browser
+
+Started
+
+- [x] A Rust app on CEF, with Chrome's own window, tabs and settings pages. *Claude*
+- [x] The ad blocker on every request, with a starter list, and hiding of the
+      empty boxes that blocked ads leave. *Claude*
+- [x] AI features, news feeds, shopping helpers and other extras turned off. *Claude*
+- [x] Protected video: Widevine works, and ordinary YouTube videos play. Tested on
+      17 December 2026. *Claude*
+- [ ] Turn off Chromium's background services and reporting. *Grok, PR #1, open*
+- [ ] A Shields-style panel and settings for the ad blocker. *Grok, PR #6, open*
+
+Still needed
+
+- [ ] H.264 and AAC video, which YouTube's films and many other sites need.
+      Needs Crust's own CEF build with these formats, and their licenses checked.
+- [ ] Check that what Chrome brings works, with a test for each: bookmarks,
+      history, downloads, printing, find in page, zoom, PDF files, the settings
+      pages and browser games.
+- [ ] Passwords and autofill.
+- [ ] Make Crust the default browser, and start it with Windows.
+- [ ] Hardware acceleration on or off, in the settings.
+- [ ] Keep filter lists up to date. Ask before shipping lists made by others.
+- [ ] Turn the ad blocker off for one site.
+- [ ] Install extensions from the Chrome Web Store. Test 1Password first.
+- [ ] Put idle tabs to sleep, and free memory when Windows runs low.
+- [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
+- [ ] Crust's toast colors and icon everywhere.
+- [ ] Split screen.
+- [ ] An installer, automatic updates and signed releases.
+- [ ] Follow CEF's security updates closely.
+- [ ] Sync, last, and only if wanted.
+
+### The all-Rust version: the experiment
+
+The goal: as fast and as correct as the Chromium version, a window in 0.1 seconds,
+and less memory.
+
+- [x] Script speed even with Chromium: 56 ms against 58. *Claude*
+- [x] The window opens in 97 ms. *Claude*
+- [x] 27 of 27 page features, 46 of 46 behaviors. *Claude*
+- [x] Less memory than Chromium on simple pages. *Claude*
+- [x] Workers collect their garbage when idle, and `JSON.parse` keeps no names. *Grok, PR #2*
+- [x] Functions compiled on their first call, and script text kept in one byte a
+      letter where it can be. *Claude*
+- [ ] Methods compiled on their first call. *Claude, branch `lazy-methods`*
+- [ ] A GitHub page with as little memory as Chromium: 238 MB against 227. *Claude*
+- [ ] A page with workers with as little memory as Chromium: 162 MB against 142.
+      Each worker costs about 6 MB, for a document of its own and the web shim.
+- [ ] Faster scripts that use objects: calling methods and making objects take
+      100 to 200 times longer than in Chromium. See [below](#2-make-more-kinds-of-scripts-fast).
+- [ ] Less script memory on the GitHub page. *Grok, PR #5, open.* It now
+      conflicts with `main`, which keeps script text in one byte a letter too. Keep
+      what still helps after rebasing, or close it.
+
+Browser features that work
+
+- [x] Tabs, back and forward, the address bar with search, bookmarks, history,
+      reopening closed tabs, ad blocking, forms and links. *Claude*
+- [x] WebAssembly, workers, IndexedDB, canvas, WebGL 1 and 2, shadow DOM, and video
+      that Windows can play. *Claude*
+- [ ] Settings, the menu, local profiles and keyboard shortcuts. *Grok, PR #3, open*
+- [ ] A Shields-style panel and settings for the ad blocker. *Grok, PR #4, open*
+
+Still needed for a complete browser, most important first
+
+- [ ] Each page in a process of its own, so that a crash or a hang only takes its
+      tab. Needed before anyone signs in to anything with this version.
+- [ ] Follow each site's content security policy, and keep pages in a sandbox.
+- [ ] Keep cookies, `localStorage` and IndexedDB after closing, and keep a cache
+      of pages and pictures on disk.
+- [ ] Downloads, file uploads, printing, find in page, zoom, PDF files and
+      viewing a page's source.
+- [ ] Questions that pages ask in a pop-up window (`alert`, `confirm`, `prompt`),
+      and asking before a site may use the camera, the location and so on.
+- [ ] Video that scripts put together (MediaSource), which YouTube needs.
+- [ ] Protected video. Widevine is licensed by Google, so this may not be possible.
+- [ ] Sound from scripts (Web Audio), which games and music sites need.
+- [ ] Web Crypto (`crypto.subtle`), which many sign-ins need.
+- [ ] Service workers, working offline, and notifications.
+- [ ] Shared memory, message channels, `BroadcastChannel` and shared workers.
+- [ ] Camera, microphone and video calls (WebRTC).
+- [ ] Fullscreen, picture-in-picture, game controllers and pointer lock.
+- [ ] WebGPU, compressed textures, and WebGL on drivers without OpenGL ES 3.
+- [ ] Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`.
+- [ ] `import.meta.url` in modules (`blitz/script/src/runtime/modules.rs`).
+- [ ] Extensions.
+- [ ] Passwords and autofill.
+- [ ] Developer tools.
+- [ ] Screen readers, and spell checking.
 
 ## Find your way around
 
@@ -117,12 +230,9 @@ scripts takes one byte a letter where it can
 What's left, largest first:
 
 - **Style sheets, about 19 MB.**
-- **Methods, about 4 MB.** The methods of classes and object literals are still
-  compiled when their script loads. They need the same placeholder as functions,
-  read again with their class or object around them. Run with `CRUST_LAZY_CHECK=1`
-  afterwards: it compiles each function both ways and prints any difference.
-- **Workers.** Each worker has a script engine of its own, which is most of the
-  difference on the `worker` page.
+- **Workers, about 6 MB each.** About 2 MB go to a page document of its own, which
+  a worker doesn't need, and 2 to 4 MB to running the web shim, most of which is
+  for pages, not workers. Collecting garbage afterwards frees nothing.
 - **The graphics driver, about 60 MB on every page.** Most of a blank page's
   memory. On a first start after a new build the driver compiles its shaders
   again, and a blank page needs about 270 MB once.
@@ -153,14 +263,6 @@ numbers. Compiling whole functions that use objects would help the most.
 `tools/compare/measure.py` measures both versions and `chart.py` draws the chart
 in the README. Run both after a change that could make Crust faster or lighter,
 and update the tables in the design notes with the new `docs/measurements.json`.
-
-### Later
-
-- Video that scripts put together (MediaSource), which YouTube needs.
-- Keep cookies, `localStorage` and databases after closing.
-- Run pages in processes of their own. The all-Rust version can't replace the
-  Chromium version without this.
-- For the Chromium version, the next steps on [the roadmap](DESIGN.md#roadmap).
 
 ## How we work
 

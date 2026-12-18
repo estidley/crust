@@ -26,6 +26,42 @@ T("strict and sloppy this", () => { function s() { "use strict"; return (functio
 T("function in a block", () => { function blk() { { function inner() { return 1 } } return inner() } return blk() === 1 });
 T("sort with a waiting comparator", () => [3, 1, 2].sort((a, b) => a - b).join() === "1,2,3" && [3, 1, 2].sort((a, b) => a < b ? 1 : -1).join() === "3,2,1");
 T("method text", () => ({ m(a) { return a } }).m.toString() === "m(a) { return a }");
+// Methods of objects and classes wait too.
+const key = "made";
+const box = {
+  n: 2,
+  get twice() { return this.n * 2 },
+  set twice(v) { this.n = v / 2 },
+  [key + "Up"](a = this.n) { return a + 1 },
+  async later() { await null; return this.n },
+  *count() { yield this.n; yield this.n + 1 },
+  plain() { return typeof this },
+};
+T("getter and setter", () => { box.twice = 10; const g = Object.getOwnPropertyDescriptor(box, "twice").get; return box.twice === 10 && g.name === "get twice" && g.toString() === "get twice() { return this.n * 2 }" });
+T("computed method name", () => box.madeUp() === 6 && box.madeUp.name === "madeUp" && box.madeUp.toString().startsWith("[key + \"Up\"]"));
+T("async method", async () => await box.later() === 5);
+T("generator method", () => [...box.count()].join() === "5,6");
+T("method has no prototype", () => !("prototype" in box.plain) && box.plain() === "object");
+class Base { hi() { return "base" } static make() { return new this() } }
+class Kid extends Base {
+  #secret = 7;
+  static #made = 0;
+  hi() { return "kid of " + super.hi() }
+  get secret() { return this.#secret }
+  has(o) { return #secret in o }
+  static count() { return ++Kid.#made }
+  arrow() { return (() => super.hi() + this.#secret)() }
+  #hidden() { return "hidden " + this.#secret }
+  show() { return this.#hidden() }
+}
+T("class method with super", () => new Kid().hi() === "kid of base");
+T("private field in a method", () => { const k = new Kid(); return k.secret === 7 && k.has(k) && !k.has({}) });
+T("static methods", () => Kid.count() === 1 && Kid.count() === 2 && Kid.make() instanceof Kid);
+T("arrow with super in a method", () => new Kid().arrow() === "base7");
+T("private method", () => new Kid().show() === "hidden 7");
+T("class method text", () => Kid.prototype.hi.toString() === 'hi() { return "kid of " + super.hi() }' && Kid.count.toString().startsWith("count()"));
+T("class methods are strict", () => { class S { m() { return this } } return S.prototype.m.call(undefined) === undefined });
+T("object method in sloppy code", () => ({ m() { return this } }).m.call(undefined) === globalThis);
 T("function made twice shares its code", () => { const make = () => (x) => x * 3; const a = make(), b = make(); return a(2) === 6 && b(3) === 9 && a !== b });
 T("line and column of an error", () => {
   function eager() { new.target;  throw new Error("x") }

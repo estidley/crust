@@ -188,8 +188,10 @@ function starts as a small placeholder that knows where its text is. Its first c
 reads that text again, works out its names in the scopes it was found in,
 simplifies it the way its script was simplified, and compiles it
 (`boa/engine/src/bytecompiler/lazy.rs`). A script with a direct `eval` anywhere is
-compiled whole, as before, because `eval` can reach every name around it. So are
-the methods of classes and object literals, for now. With `CRUST_LAZY_CHECK=1`, each
+compiled whole, as before, because `eval` can reach every name around it. Methods
+of classes and object literals wait too, read again as the method of an object
+literal, which is written the same way. Private methods can't be read that way, so
+they are compiled with their class. With `CRUST_LAZY_CHECK=1`, each
 function is compiled both ways on its first call, and any difference in the code is
 printed. On the GitHub page, 1,904 functions came out the same. The `lazy` test page
 checks the rest: function text, names, errors, `this`, `super`, private names and

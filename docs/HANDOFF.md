@@ -4,7 +4,7 @@ Start here to pick up work on Crust. It says where things stand, how to work on
 them, and what comes next. [The design notes](DESIGN.md) explain why things are
 the way they are.
 
-*Last updated 17 December 2026.*
+*Last updated 18 December 2026.*
 
 ## Where things stand
 
@@ -102,19 +102,23 @@ Started
 - [x] AI features, news feeds, shopping helpers and other extras turned off. *Claude*
 - [x] Protected video: Widevine works, and ordinary YouTube videos play. Tested on
       17 December 2026. *Claude*
-- [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`)*
+- [x] Hardware acceleration on or off, in the settings (`chrome://settings/system`
+      toggle + Relaunch handling in `crates/crust/src/relaunch.rs`, verified end-to-end
+      with `tools/check_hardware_acceleration.py`). *Antigravity, PR #7*
+- [x] H.264 and AAC video, plus HEVC, MP3, MPEG-TS MSE, hardware video decode,
+      automatic first-launch Widevine, and Windows 11 hardware-secure PlayReady SL3000
+      via Crust's own CEF `158.0.7` build (`tools/build_cef.py`, `tools/check_media_codecs.py`,
+      `docs/MEDIA_CODECS.md`, licenses reviewed). *Antigravity, PR #8*
+- [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`; note `--disable-component-update` blocks fresh-profile Widevine CDM downloads)*
 - [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
 
 Still needed
 
-- [ ] H.264 and AAC video, which YouTube's films and many other sites need.
-      Needs Crust's own CEF build with these formats, and their licenses checked. *Antigravity, PR #8 (`proprietary-codecs`, open; custom CEF `158.0.7` built and verified with H.264, AAC, MP3, HEVC, MPEG-TS MSE, hardware decode, automatic first-launch Widevine, and Windows 11 hardware-secure PlayReady SL3000; see `docs/MEDIA_CODECS.md`)*
 - [ ] Check that what Chrome brings works, with a test for each: bookmarks,
       history, downloads, printing, find in page, zoom, PDF files, the settings
       pages and browser games.
 - [ ] Passwords and autofill.
 - [ ] Make Crust the default browser, and start it with Windows.
-- [ ] Hardware acceleration on or off, in the settings (`chrome://settings/system` toggle + Relaunch handling in `crates/crust/src/relaunch.rs`, verified end-to-end with `tools/check_hardware_acceleration.py`). *Antigravity, PR #7 (`hardware-acceleration`, open; tested, ready to merge)*
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first.

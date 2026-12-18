@@ -23,11 +23,15 @@ keeps its own code in Rust.
 
 Known costs of CEF:
 
-- The ready-made builds leave out the H.264 and AAC formats that many video
-  sites use. Crust will need its own CEF build before release. Protected video
-  works: Chromium fetches Widevine by itself, and a Widevine test stream plays.
-  But YouTube's films ask for H.264 and AAC, so YouTube says the browser can't
-  play them. Ordinary YouTube videos come in VP9 or AV1, and play.
+- The ready-made CEF builds leave out the H.264, AAC, HEVC, and Dolby formats
+  that many video sites use. `tools/build_cef.py` builds Crust's own CEF with
+  those codecs and Windows 11 PlayReady SL3000 enabled (see
+  [docs/MEDIA_CODECS.md](MEDIA_CODECS.md) for build steps, DRM details, and
+  licenses to check before shipping public binaries). Chromium fetches Widevine
+  automatically on first launch, though Windows streaming services that require
+  Google's Widevine Verified Media Path (VMP) signatures still require a
+  commercial Widevine signing agreement unless they negotiate Windows 11
+  PlayReady SL3000 instead.
 - Security fixes arrive after CEF picks up each Chromium release, so Crust has
   to follow CEF updates closely.
 
@@ -100,7 +104,7 @@ on every computer.
 
 **Video and sound.** `src/media/` uses the player that's part of Windows, which
 follows the same rules as a browser's. Anything that Windows can decode plays,
-including H.264, which the Chromium version can't play. The graphics card decodes
+including H.264, which stock CEF builds leave out. The graphics card decodes
 and shrinks each frame to the size it's shown at, so a 4K video with 60 frames a
 second plays without dropping any. Sites that send video in pieces from a script,
 such as YouTube, don't work yet, and neither does protected video.

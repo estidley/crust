@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 mod app;
+mod cdm;
 mod defaults;
 mod filter;
 mod profile;

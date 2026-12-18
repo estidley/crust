@@ -108,7 +108,7 @@ Started
 Still needed
 
 - [ ] H.264 and AAC video, which YouTube's films and many other sites need.
-      Needs Crust's own CEF build with these formats, and their licenses checked.
+      Needs Crust's own CEF build with these formats, and their licenses checked. *Antigravity, PR #8 (`proprietary-codecs`, open; custom CEF `158.0.7` built and verified with H.264, AAC, MP3, HEVC, MPEG-TS MSE, hardware decode, automatic first-launch Widevine, and Windows 11 hardware-secure PlayReady SL3000; see `docs/MEDIA_CODECS.md`)*
 - [ ] Check that what Chrome brings works, with a test for each: bookmarks,
       history, downloads, printing, find in page, zoom, PDF files, the settings
       pages and browser games.
@@ -120,7 +120,7 @@ Still needed
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first.
 - [ ] Put idle tabs to sleep, and free memory when Windows runs low.
 - [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
-- [ ] Crust's toast colors and icon everywhere.
+- [ ] Crust's toast colors, icon, and `crust://` internal URLs everywhere (alias or migrate built-in `chrome://` pages such as `chrome://settings`, `chrome://gpu`, and `chrome://newtab` alongside `crust://settings` and `crust://shields`).
 - [ ] Split screen.
 - [ ] An installer, automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.

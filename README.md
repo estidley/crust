@@ -74,8 +74,11 @@ cargo xtask bundle --release
 ```
 
 The first build downloads Chromium's engine (about 170 MB). Set `CEF_PATH` to a
-folder to keep it there and reuse it. Crust ends up in
-`target/bundle/release/crust.exe`. Run the tests with `cargo test --workspace`.
+folder to keep it there and reuse it. To include H.264, AAC, HEVC, Dolby audio,
+and Windows 11 PlayReady SL3000, build Crust's own CEF with
+`tools/build_cef.py` (see [docs/MEDIA_CODECS.md](docs/MEDIA_CODECS.md)). Crust
+ends up in `target/bundle/release/crust.exe`. Run the tests with
+`cargo test --workspace`.
 
 The all-Rust version builds on its own:
 

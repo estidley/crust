@@ -127,10 +127,10 @@ Still needed
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
-- [ ] Put idle tabs to sleep, and free memory when Windows runs low.
+- [ ] Put idle tabs to sleep, and free memory when Windows runs low. *Antigravity, branch `memory-split-and-urls`*
 - [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
-- [ ] Crust's toast colors, icon, and `crust://` internal URLs everywhere (alias or migrate built-in `chrome://` pages such as `chrome://settings`, `chrome://gpu`, and `chrome://newtab` alongside `crust://settings` and `crust://shields`).
-- [ ] Split screen.
+- [ ] Crust's toast colors, icon, and `crust://` internal URLs everywhere (alias or migrate built-in `chrome://` pages such as `chrome://settings`, `chrome://gpu`, and `chrome://newtab` alongside `crust://settings` and `crust://shields`). *Antigravity, branch `memory-split-and-urls`*
+- [ ] Split screen. *Antigravity, branch `memory-split-and-urls`*
 - [ ] An installer, automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.
 - [ ] Sync, last, and only if wanted.

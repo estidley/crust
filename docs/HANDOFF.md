@@ -137,12 +137,12 @@ Started
       honest comparison table in `docs/DESIGN.md`; Opera auto-detected when
       installed). *Antigravity, PR #12*
 - [x] Turn off Chromium's background services and reporting (7 privacy switches + 4 disabled Chromium features in `crates/crust/src/app.rs` and 14 privacy prefs in `crates/crust/src/defaults.rs`, preserving fresh-profile Widevine CDM installation and local autofill/spellcheck, verified with `tools/check_privacy_defaults.py` and `tools/check_media_codecs.py`). *Grok & Antigravity, PR #1*
-- [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
+- [x] A Shields-style panel and settings for the ad blocker (dark-mode-aware floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, `crust://shields`, per-site UP/DOWN, host-level HTTPS upgrade with HTTP fallback, native script & cookie blocking controls, canvas + Web Audio + timer fingerprinting protection, interactive element picker, custom filters, and shared policy in `crates/blocker`, verified end-to-end with `tools/check_cef_shields.py`). *Grok & Antigravity, PR #6*
+- [x] Turn the ad blocker off for one site (per-site Shields UP/DOWN toggle persisted in `Shields.json`, verified with `tools/check_cef_shields.py`). *Grok & Antigravity, PR #6*
 
 Still needed
 
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
-- [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
 - [ ] An installer, automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.

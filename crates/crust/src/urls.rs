@@ -1,7 +1,7 @@
 //! Maps `crust://` internal addresses to Chromium's built-in pages.
 //!
-//! Leaves `crust://shields` unmapped so dedicated Crust internal handlers (such
-//! as the Shields panel in PR #6) keep ownership of their routes.
+//! Leaves `crust://shields` and `crust://settings#shields` unmapped so
+//! `pages::CrustScheme` serves Crust's own Shields panel and settings pages.
 
 use cef::*;
 
@@ -35,16 +35,18 @@ const CHROME_HOSTS: &[&str] = &[
 ];
 
 /// Registers `crust://` as a standard Chromium scheme so the address bar treats
-/// `crust://settings`, `crust://gpu`, etc. as URLs rather than web searches.
+/// `crust://settings`, `crust://shields`, `crust://gpu`, etc. as URLs rather
+/// than web searches.
 pub fn register_scheme(registrar: &mut SchemeRegistrar) {
     let options = SchemeOptions::STANDARD.get_raw()
         | SchemeOptions::SECURE.get_raw()
-        | SchemeOptions::CORS_ENABLED.get_raw();
+        | SchemeOptions::CORS_ENABLED.get_raw()
+        | SchemeOptions::FETCH_ENABLED.get_raw();
     registrar.add_custom_scheme(Some(&CefString::from("crust")), options);
 }
 
 /// Resolves a `crust://` URL to its target `chrome://` URL, or returns `None`
-/// for non-`crust://` URLs and routes reserved for Crust's own pages.
+/// for non-`crust://` URLs and routes owned by `pages::CrustScheme`.
 pub fn resolve(raw: &str) -> Option<String> {
     let rest = raw
         .strip_prefix("crust://")
@@ -58,9 +60,10 @@ pub fn resolve(raw: &str) -> Option<String> {
         "performance" => Some(format!("chrome://settings/performance{suffix}")),
         "passwords" => Some(format!("chrome://password-manager/passwords{suffix}")),
         "shields" => None,
-        // Keep `crust://settings#shields` available for dedicated Shields handlers.
+        // Keep `crust://settings#shields` owned by Crust's Shields settings handler.
         "settings"
-            if suffix.eq_ignore_ascii_case("#shields") || suffix.starts_with("/#shields") =>
+            if suffix.eq_ignore_ascii_case("#shields")
+                || suffix.eq_ignore_ascii_case("/#shields") =>
         {
             None
         }

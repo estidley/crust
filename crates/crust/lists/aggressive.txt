@@ -1,0 +1,32 @@
+! Title: Crust Aggressive Blocking Rules
+! Stricter first-party and third-party ad, telemetry, and beacon rules.
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||google-analytics.com^
+||googletagmanager.com^
+||pagead2.googlesyndication.com^
+||adnxs.com^
+||amazon-adsystem.com^
+||criteo.com^
+||outbrain.com^
+||taboola.com^
+||scorecardresearch.com^
+||quantserve.com^
+||hotjar.com^
+||clarity.ms^
+||segment.io^
+||mixpanel.com^
+||amplitude.com^
+/adserver/
+/ads/banner
+/analytics.js
+/gtag/js
+/fbevents.js
+##.ad-slot
+##.ad-banner
+##.ad-container
+##.advertisement
+##.sponsored-content
+##[data-ad-slot]
+##[data-testid="ad"]

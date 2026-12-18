@@ -109,19 +109,21 @@ Started
       automatic first-launch Widevine, and Windows 11 hardware-secure PlayReady SL3000
       via Crust's own CEF `158.0.7` build (`tools/build_cef.py`, `tools/check_media_codecs.py`,
       `docs/MEDIA_CODECS.md`, licenses reviewed). *Antigravity, PR #8*
+- [x] Check that what Chrome brings works, with a test for each: bookmarks,
+      history, downloads, printing, find in page, zoom, PDF files, the settings
+      pages (with AI hidden), and browser games (`tools/check_chrome_features.py`). *Antigravity, PR #9*
+- [x] Passwords and autofill (`chrome://password-manager/passwords`,
+      `chrome://settings/addresses`, `chrome://settings/payments`, `Login Data`
+      and `Web Data` persistence verified with `tools/check_passwords_autofill.py`). *Antigravity, PR #9*
 - [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`; note `--disable-component-update` blocks fresh-profile Widevine CDM downloads)*
 - [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
 
 Still needed
 
-- [ ] Check that what Chrome brings works, with a test for each: bookmarks,
-      history, downloads, printing, find in page, zoom, PDF files, the settings
-      pages and browser games. *Antigravity, branch `chrome-feature-tests`*
-- [ ] Passwords and autofill. *Antigravity, branch `chrome-feature-tests`*
 - [ ] Make Crust the default browser, and start it with Windows.
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
-- [ ] Install extensions from the Chrome Web Store. Test 1Password first. *Antigravity, branch `chrome-feature-tests` (MV3 runtime + Web Store readiness; 1Password download awaits owner sign-off)*
+- [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
 - [ ] Put idle tabs to sleep, and free memory when Windows runs low.
 - [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
 - [ ] Crust's toast colors, icon, and `crust://` internal URLs everywhere (alias or migrate built-in `chrome://` pages such as `chrome://settings`, `chrome://gpu`, and `chrome://newtab` alongside `crust://settings` and `crust://shields`).

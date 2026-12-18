@@ -48,9 +48,7 @@ things stand:
 - **Update it in the same commit or pull request as the work.** Tick the box
   once the work is on `main` and tested. Put your name after the item, and the
   branch or pull request while it's open.
-- **Add what you did, even if it isn't on the list.** Grok: please check the
-  items with your name below, correct them, and add anything of yours that's
-  missing.
+- **Add what you did, even if it isn't on the list.**
 - **Change the plan when it's wrong.** Move, split, reword or remove items, and
   say why in the commit message.
 - **Before you start an item,** check that nobody has it open, and look for open
@@ -104,8 +102,8 @@ Started
 - [x] AI features, news feeds, shopping helpers and other extras turned off. *Claude*
 - [x] Protected video: Widevine works, and ordinary YouTube videos play. Tested on
       17 December 2026. *Claude*
-- [ ] Turn off Chromium's background services and reporting. *Grok, PR #1, open*
-- [ ] A Shields-style panel and settings for the ad blocker. *Grok, PR #6, open*
+- [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`)*
+- [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
 
 Still needed
 
@@ -118,7 +116,7 @@ Still needed
 - [ ] Make Crust the default browser, and start it with Windows.
 - [ ] Hardware acceleration on or off, in the settings.
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
-- [ ] Turn the ad blocker off for one site.
+- [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first.
 - [ ] Put idle tabs to sleep, and free memory when Windows runs low.
 - [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
@@ -146,9 +144,7 @@ and less memory.
       Each worker costs about 6 MB, for a document of its own and the web shim.
 - [ ] Faster scripts that use objects: calling methods and making objects take
       100 to 200 times longer than in Chromium. See [below](#2-make-more-kinds-of-scripts-fast).
-- [ ] Less script memory on the GitHub page. *Grok, PR #5, open.* It now
-      conflicts with `main`, which keeps script text in one byte a letter too. Keep
-      what still helps after rebasing, or close it.
+- [ ] Less script memory on the GitHub page. *Grok, PR #5 (`share-source-text`, open).* Overlaps with `main`'s 1-byte source text; remaining non-overlapping pieces are `Module::is_unlinked()` / `BlitzModuleLoader::drop_unlinked()` cleanup on rejected `eval_module` and shared worker `FontContext`. Cherry-pick those if wanted, or close PR #5.
 
 Browser features that work
 
@@ -156,8 +152,8 @@ Browser features that work
       reopening closed tabs, ad blocking, forms and links. *Claude*
 - [x] WebAssembly, workers, IndexedDB, canvas, WebGL 1 and 2, shadow DOM, and video
       that Windows can play. *Claude*
-- [ ] Settings, the menu, local profiles and keyboard shortcuts. *Grok, PR #3, open*
-- [ ] A Shields-style panel and settings for the ad blocker. *Grok, PR #4, open*
+- [ ] Settings (`crust://settings`), `crust://extensions`, 3-dot menu, local profiles, themes, avatars, search engines, QR modal, keyboard shortcuts, and `docs/SETTINGS_SPEC.md`. *Grok, PR #3 (`settings-and-menu`, open; base branch for PR #4 — rebase and merge before PR #4)*
+- [ ] A Shields-style panel and settings for the ad blocker (toast SVG toolbar button + badge, Shields pop-down, per-site UP/DOWN, HTTPS upgrade, script/cookie/fingerprinting controls, Rust-side DOM element picker, global Shields settings in `crust://settings#shields`). *Grok, PR #4 (`adblock-shields`, stacked on `settings-and-menu`; smoke-launched on Ars Technica, needs manual click-through before merge; audio/font farbling labeled un-enforced)*
 
 Still needed for a complete browser, most important first
 

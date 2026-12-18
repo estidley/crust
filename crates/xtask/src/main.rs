@@ -89,6 +89,7 @@ fn bundle(release: bool) -> Result<PathBuf> {
         folder.join("vk_swiftshader_icd.json"),
     )?;
     write_launcher(&built.join("bootstrap.exe"), &folder.join("crust.exe"))?;
+    grant_appcontainer_read(&folder)?;
     Ok(folder)
 }
 
@@ -171,4 +172,89 @@ fn write_launcher(launcher: &Path, crust: &Path) -> Result<()> {
     image.set_resource_directory(resources)?;
     image.write_file(crust)?;
     Ok(())
+}
+
+/// Grants Windows AppContainer and LPAC utility processes read+execute access
+/// to the bundle folder.
+///
+/// Chromium runs `MediaFoundationService` (used for hardware-secure PlayReady
+/// SL3000 and protected Media Foundation playback) inside an AppContainer
+/// sandbox. Installations under `C:\Program Files` inherit these rights from
+/// Windows, whereas local bundle directories do not.
+#[cfg(windows)]
+fn grant_appcontainer_read(folder: &Path) -> Result<()> {
+    let output = Command::new("icacls")
+        .arg(folder)
+        .args([
+            "/grant",
+            "*S-1-15-2-1:(OI)(CI)(RX)",
+            "/grant",
+            "*S-1-15-2-2:(OI)(CI)(RX)",
+            "/T",
+            "/Q",
+        ])
+        .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "icacls failed to grant AppContainer read access on {}: {}",
+            folder.display(),
+            stderr.trim()
+        )
+        .into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn grant_appcontainer_read(_folder: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn grant_appcontainer_read_applies_rx_aces() {
+        let pid = std::process::id();
+        let dir = env::temp_dir().join(format!("crust-xtask-acl-test-{pid}"));
+        let sddl_file = env::temp_dir().join(format!("crust-xtask-acl-test-{pid}.sddl"));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&sddl_file);
+        fs::create_dir_all(&dir).expect("create temp test dir");
+        fs::write(dir.join("probe.txt"), b"ok").expect("write probe file");
+
+        grant_appcontainer_read(&dir).expect("grant_appcontainer_read should succeed");
+
+        let out = Command::new("icacls")
+            .arg(&dir)
+            .arg("/save")
+            .arg(&sddl_file)
+            .arg("/Q")
+            .output()
+            .expect("export ACLs with icacls /save");
+        assert!(out.status.success());
+
+        // `icacls /save` writes locale-independent UTF-16LE SDDL strings where
+        // `AC` is S-1-15-2-1 (All Application Packages) and `S-1-15-2-2` is
+        // All Restricted Application Packages.
+        let raw = fs::read(&sddl_file).expect("read exported SDDL");
+        let utf16: Vec<u16> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
+            .collect();
+        let sddl = String::from_utf16_lossy(&utf16);
+        assert!(
+            sddl.contains(";;;AC)") && sddl.contains(";;;S-1-15-2-2)"),
+            "expected AppContainer (AC) and Restricted AppContainer (S-1-15-2-2) ACEs, got:\n{sddl}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&sddl_file);
+    }
 }

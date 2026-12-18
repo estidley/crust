@@ -120,7 +120,7 @@ Still needed
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first.
 - [ ] Put idle tabs to sleep, and free memory when Windows runs low.
 - [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
-- [ ] Crust's toast colors and icon everywhere.
+- [ ] Crust's toast colors, icon, and `crust://` internal URLs everywhere (alias or migrate built-in `chrome://` pages such as `chrome://settings`, `chrome://gpu`, and `chrome://newtab` alongside `crust://settings` and `crust://shields`).
 - [ ] Split screen.
 - [ ] An installer, automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.

@@ -1,6 +1,6 @@
 //! How Crust starts, opens windows and filters requests, as CEF callbacks.
 
-use crate::{defaults, filter};
+use crate::{cdm, defaults, filter};
 use cef::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -43,6 +43,7 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             filter::prepare();
+            cdm::ensure_widevine();
             let profile = request_context_cef_create_context_shared(
                 request_context_get_global_context().as_mut(),
                 Some(&mut CrustContext::new()),

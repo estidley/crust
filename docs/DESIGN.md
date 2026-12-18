@@ -248,6 +248,32 @@ Each step has to work, with tests, before the next one starts.
 6. **Finish.** Split screen, installer, automatic updates, signed releases.
 7. **Sync.** Last, and optional.
 
+## Comparison with Chrome and Edge
+
+Measured on 18 December 2026 on one Windows 11 computer with
+`tools/compare/compare_browsers.py` (one browser at a time, fresh profiles,
+1280 by 900 window, 5 speed/FPS rounds and 3 memory/idle-CPU rounds per site,
+warm-up excluded; Opera was not installed on this machine and is measured
+automatically when present). Every round is in
+[docs/browser_comparison.json](browser_comparison.json).
+
+| Metric | Crust (Chromium) | Google Chrome | Microsoft Edge |
+|---|---:|---:|---:|
+| Window opens | **292 ms** | 297 ms | 387 ms |
+| First page is done | **582 ms** | 625 ms | 819 ms |
+| Script test | **59 ms** | **59 ms** | 64 ms |
+| Animation frame rate | 145.7 fps | **147.3 fps** | 142.0 fps |
+| example.com | **124 MB** (**0.03% CPU**) | 193 MB (1.32% CPU) | 262 MB (3.12% CPU) |
+| Hacker News | **129 MB** (**0.23% CPU**) | 198 MB (1.24% CPU) | 256 MB (1.91% CPU) |
+| The Rust book | **143 MB** (**0.17% CPU**) | 213 MB (1.31% CPU) | 277 MB (2.41% CPU) |
+| A GitHub page | **229 MB** (**0.00% CPU**) | 297 MB (1.37% CPU) | 379 MB (5.06% CPU) |
+| A page with workers | **144 MB** (0.16% CPU) | 211 MB (**0.05% CPU**) | 253 MB (0.21% CPU) |
+
+Crust uses 67–70 MB less private memory than Chrome and 109–150 MB less than
+Edge on every measured page. Chrome is slightly ahead on the 2D animation frame
+rate test (147.3 vs. 145.7 fps) and idle CPU on the worker page (0.05% vs.
+0.16%).
+
 ## Rules for speed claims
 
 Compare browsers one at a time, with fresh profiles, the same pages and the same

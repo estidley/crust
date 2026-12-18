@@ -58,3 +58,16 @@ time longer. It takes about 15 minutes.
 
 The pages of other people's sites, and the video clips used for testing, aren't
 included.
+
+## Compare against Chrome, Edge, and Opera
+
+`compare_browsers.py` compares Crust against whichever of Chrome, Edge, and
+Opera are installed (or paths passed via `--chrome`, `--edge`, `--opera`),
+measuring start time, script speed, animation frame rate, private memory, and
+idle CPU:
+
+```powershell
+python tools/compare/compare_browsers.py --rounds 5 --memory-rounds 3
+```
+
+Results are written to `docs/browser_comparison.json`.

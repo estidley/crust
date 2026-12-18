@@ -38,6 +38,7 @@ const WEB: &str = concat!(
     include_str!("web/shadow.js"),
     include_str!("web/requests.js"),
     include_str!("web/browser.js"),
+    include_str!("web/crypto.js"),
     include_str!("web/wasm.js"),
     include_str!("web/worker.js"),
     include_str!("web/database.js"),
@@ -259,15 +260,16 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         page: Some(url.clone()),
         postman: Some(mailbox.postman.clone()),
     };
+    let shell: Arc<dyn ShellProvider> = Arc::new(PageShell {
+        window: shell,
+        asked: AtomicU64::new(0),
+    });
     let config = DocumentConfig {
         viewport: Some(view),
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),
         navigation_provider: Some(Arc::new(links)),
-        shell_provider: Some(Arc::new(PageShell {
-            window: shell,
-            asked: AtomicU64::new(0),
-        })),
+        shell_provider: Some(Arc::clone(&shell)),
         html_parser_provider: Some(Arc::new(HtmlProvider)),
         font_ctx: Some(fonts),
         ua_stylesheets: vec![
@@ -320,12 +322,26 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
     };
     let mut script = script.with_fetcher(scripts);
     let fp_seed = farble_seed_for(&site);
+    let fp_block = match crate::shields::host_key(&url) {
+        Some(host) => {
+            let explicit_fp = net
+                .shields
+                .settings()
+                .site_overrides
+                .get(&host)
+                .and_then(|o| o.block_fingerprinting)
+                == Some(true);
+            policy.should_block_fingerprinting()
+                && (!crate::shields::is_local_host(&host) || explicit_fp)
+        }
+        None => false,
+    };
     let about = json!({
         "saved": serde_json::from_str::<Value>(&saved).unwrap_or_default(),
         "web": is_web(&url),
         "site": is_web(&url).then_some(&site),
         "album": mailbox.postman.album.0,
-        "fpBlock": policy.should_block_fingerprinting(),
+        "fpBlock": fp_block,
         "fpSeed": fp_seed,
         "allowCookies": policy.should_allow_script_cookies(),
     });
@@ -336,6 +352,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
 
     let mut page = Page {
         script,
+        shell,
         net,
         picker,
         highlighted: None,
@@ -411,6 +428,7 @@ fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
 /// A page with its scripts, and Crust listening to what they do.
 struct Page {
     script: ScriptDocument,
+    shell: Arc<dyn ShellProvider>,
     net: Arc<Net>,
     picker: Arc<Picker>,
     highlighted: Option<NodeId>,
@@ -511,6 +529,14 @@ impl Page {
             for error in errors {
                 eprintln!("{}: {error}", self.site);
             }
+        }
+    }
+
+    /// What puts the page in its tab gives it the window's own shell, which knows no rounds.
+    fn keep_shell(&mut self) {
+        let mut document = self.script.inner_mut();
+        if !Arc::ptr_eq(&document.shell_provider, &self.shell) {
+            document.set_shell_provider(Arc::clone(&self.shell));
         }
     }
 
@@ -641,6 +667,8 @@ impl Document for Page {
                 .add_user_agent_stylesheet(UserAgentStylesheet::parse(&css));
             changed = true;
         }
+        self.keep_shell();
+        blitz_dom::node::forget_unused_pixels();
         let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
         if ran {
             self.after_scripts();

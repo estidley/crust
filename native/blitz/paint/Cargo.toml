@@ -1,0 +1,35 @@
+# Part of Blitz, https://github.com/DioxusLabs/blitz, with changes for Crust.
+[package]
+name = "blitz-paint"
+description = "Paint a Blitz Document using anyrender"
+version = "0.3.0-beta.7"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dioxuslabs/blitz"
+edition = "2024"
+rust-version = "1.96.0"
+publish = false
+
+[features]
+default = ["svg"]
+tracing = ["dep:tracing"]
+svg = ["dep:anyrender_svg", "blitz-dom/svg"]
+custom-widget = ["blitz-dom/custom-widget"]
+font-embolden = []
+apple-font-embolden = []
+scrollbars = ["blitz-dom/scrollbars"]
+
+[dependencies]
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+anyrender = "0.16.0"
+anyrender_svg = { version = "0.17.0", default-features = false, optional = true, features = ["image_format_png", "image_format_gif", "image_format_jpeg", "image_format_webp"] }
+style = { version = "0.26.0", package = "stylo" }
+taffy = { version = "0.17", default-features = false, features = ["std", "flexbox", "flexbox_balance", "grid", "grid_lanes", "block_layout", "content_size", "calc", "detailed_layout_info"] }
+parley = { version = "0.14", default-features = false, features = ["std", "bytemuck"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
+color = "0.3"
+peniko = "0.6.0"
+kurbo = "0.13.1"
+bytemuck = "1"
+smallvec = "1"
+tracing = { version = "0.1.40", optional = true }

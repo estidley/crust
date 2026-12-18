@@ -137,6 +137,11 @@ where
         self.buffered_lexer.set_strict(strict);
     }
 
+    /// Reads text that starts at `pos` and `linear_start` in its script.
+    pub(super) fn set_start(&mut self, pos: boa_ast::Position, linear_start: LinearPosition) {
+        self.buffered_lexer.set_start(pos, linear_start);
+    }
+
     /// Returns if the cursor is currently in an arrow function declaration.
     pub(super) const fn arrow(&self) -> bool {
         self.arrow

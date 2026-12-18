@@ -2,39 +2,65 @@
   <img src="assets/brand/crust-desktop.png" alt="A slice of toast, the Crust icon" width="128">
 </p>
 
-# Crust
+<h1 align="center">Crust</h1>
 
-A fast, light web browser for Windows, written in Rust on top of Chromium's engine.
+<p align="center">A fast, light web browser for Windows, written in Rust.</p>
 
-Crust aims to feel instantly familiar: tabs on top, one toolbar, everything
-where you expect it. Ads and trackers are blocked from the start, idle tabs give
-their memory back, and there are no AI features and no tracking.
+Crust should feel familiar from the first minute: tabs on top, one toolbar, and
+everything where Chrome has it. It blocks ads and has no AI features and no
+usage reporting.
 
 > **Status: early development.** Crust opens, with tabs, extensions, settings
-> and ad blocking working. It isn't ready for everyday use and there is nothing
+> and ad blocking working. It isn't ready for everyday use, and there is nothing
 > to download yet. See the [roadmap](docs/DESIGN.md#roadmap).
+
+## Two versions
+
+| | Chromium version | All-Rust version |
+|---|---|---|
+| Folder | `crates/` | `native/` |
+| Page engine | Chromium, through the [Chromium Embedded Framework](https://github.com/chromiumembedded/cef) | [Blitz](https://github.com/DioxusLabs/blitz) and [Boa](https://github.com/boa-dev/boa), with changes |
+| Meant for | Everyday use, once it's finished | Finding out how far Rust alone can go |
+
+Both share the ad blocker, which uses Brave's
+[adblock-rust](https://github.com/brave/adblock-rust). Crust comes with a small
+starter list, and takes more lists from its profile folder.
+
+## How they compare
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/charts/measurements-dark.svg">
+  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 285 ms, all-Rust version 100 ms. First page is done: 604 ms and 838 ms. Script test: 57 ms and 56 ms. Memory: example.com 122 and 109 MB; Hacker News 128 and 113 MB; The Rust book 140 and 130 MB; A GitHub page 224 and 230 MB; A page with workers 142 and 157 MB.">
+</picture>
+
+Measured on 17 December 2026 on one Windows 11 computer, with release builds, fresh
+profiles and a window of 1280 by 900. The browsers took turns, one at a time.
+Each number is the middle of 15 rounds for time, and of 3
+for memory. Memory is what Crust's processes use on their own.
+[`tools/compare`](tools/compare/README.md) takes the measurements and draws this
+chart, and [`docs/measurements.json`](docs/measurements.json) has every round.
+
+The all-Rust version's window opens three times as fast, in Crust's colors, but
+Chromium still finishes the first page sooner. The script test is five short
+tests, and it shows
+the best case: apps that mostly use objects and classes, and 3D scenes with
+thousands of shapes, still run faster in Chromium. The all-Rust version also
+can't do everything yet. It has no sandbox, can't play YouTube's videos, and
+forgets cookies when it closes. [The design notes](docs/DESIGN.md#the-all-rust-version)
+list what's missing.
 
 ## Goals
 
-- **Light.** Use less memory than other Chromium browsers with the same tabs
-  open, and do nothing in the background that you didn't ask for.
-- **Familiar.** A clean Chrome-style window, with tabs, bookmarks, split screen
+- **Light.** Less memory than other Chromium browsers with the same tabs open,
+  idle tabs that give their memory back, and nothing running in the background
+  that you didn't ask for.
+- **Familiar.** A clean Chrome-style window with tabs, bookmarks, split screen
   and the usual settings.
-- **Compatible.** Real sites, browser games, and Chrome extensions, including
+- **Compatible.** Real sites, browser games and Chrome extensions, including
   password managers.
-- **Private.** Built-in ad and tracker blocking. No usage reporting.
-- **Measured.** Speed and memory claims come from repeatable tests, not guesses.
-
-## How it works
-
-| Part | Built with |
-|---|---|
-| Browser app, ad blocking and features specific to Crust | Rust |
-| Web engine | Chromium, through the [Chromium Embedded Framework](https://github.com/chromiumembedded/cef) |
-| Filter engine | Brave's [adblock-rust](https://github.com/brave/adblock-rust) |
-
-[The design notes](docs/DESIGN.md) explain why, and what comes next. Working on
-Crust? Start with [the handoff guide](docs/HANDOFF.md).
+- **Private.** Ads and trackers blocked, and no usage reporting.
+- **Measured.** Speed and memory claims come from tests anyone can repeat,
+  including the results where Crust loses.
 
 ## Build
 
@@ -48,17 +74,13 @@ cargo xtask bundle --release
 ```
 
 The first build downloads Chromium's engine (about 170 MB). Set `CEF_PATH` to a
-folder to keep it there and reuse it. Crust ends up in
-`target/bundle/release/crust.exe`.
+folder to keep it there and reuse it. To include H.264, AAC, HEVC, Dolby audio,
+and Windows 11 PlayReady SL3000, build Crust's own CEF with
+`tools/build_cef.py` (see [docs/MEDIA_CODECS.md](docs/MEDIA_CODECS.md)). Crust
+ends up in `target/bundle/release/crust.exe`. Run the tests with
+`cargo test --workspace`.
 
-Run the tests with `cargo test --workspace`.
-
-### The all-Rust experiment
-
-`native/` is a separate, experimental Crust without Chromium: the page engine is
-Rust too. It opens faster and runs the script speed test as quickly, but some
-features that pages use are missing. [The design notes](docs/DESIGN.md#the-all-rust-version) have the details
-and measurements.
+The all-Rust version builds on its own:
 
 ```powershell
 cd native
@@ -71,10 +93,14 @@ Try the ad blocker with any filter list:
 cargo run --package crust-blocker --example check -- easylist.txt https://example.com/ad.js https://example.org
 ```
 
+[The design notes](docs/DESIGN.md) explain the choices and what comes next.
+Working on Crust? Start with [the handoff guide](docs/HANDOFF.md).
+
 ## Credits
 
 Crust builds on [Chromium](https://www.chromium.org), CEF and adblock-rust. The
 all-Rust version builds on [Blitz](https://github.com/DioxusLabs/blitz),
-[Boa](https://github.com/boa-dev/boa), [Stylo](https://github.com/servo/stylo) and
-[Wasmtime](https://wasmtime.dev), and includes changed copies of parts of Blitz
-and Boa. Each is under its own license. Crust is not affiliated with Google.
+[Boa](https://github.com/boa-dev/boa), [Stylo](https://github.com/servo/stylo),
+[Vello](https://github.com/linebender/vello) and [Wasmtime](https://wasmtime.dev),
+and includes changed copies of parts of Blitz, AnyRender and Boa. Each is under
+its own license. Crust is not affiliated with Google.

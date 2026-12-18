@@ -28,6 +28,7 @@ mod expression;
 mod function;
 mod generator;
 mod jump_control;
+mod lazy;
 mod module;
 mod register;
 mod statement;
@@ -88,6 +89,9 @@ pub(crate) use declarations::{
 };
 pub(crate) use function::FunctionCompiler;
 pub(crate) use jump_control::JumpControlInfo;
+#[doc(hidden)]
+pub use lazy::lazy_check_result;
+pub(crate) use lazy::{Later, Lazy, Optimized, Origin, compile_waiting};
 pub(crate) use register::*;
 
 pub(crate) trait ToJsString {
@@ -564,6 +568,10 @@ pub struct ByteCompiler<'ctx> {
 
     #[cfg(feature = "annex-b")]
     pub(crate) annex_b_function_names: Vec<Sym>,
+
+    /// How the script of the code being compiled was analyzed and optimized, if known. Functions
+    /// inside wait for their first call to be compiled only when it is.
+    pub(crate) origin: Option<Origin>,
 }
 
 pub(crate) enum BindingKind {
@@ -647,6 +655,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
 
         Self {
+            origin: None,
             function_name: name,
             length: 0,
             bytecode: BytecodeEmitter::new(),
@@ -2429,15 +2438,36 @@ impl<'ctx> ByteCompiler<'ctx> {
 
     /// Compiles a function AST Node into bytecode, and returns its index into
     /// the `functions` array.
-    pub(crate) fn function(&mut self, function: FunctionSpec<'_>) -> u32 {
+    pub(crate) fn function(&mut self, function: FunctionSpec<'_>, kind: NodeKind) -> u32 {
+        let name = if let Some(name) = function.name {
+            name.sym().to_js_string(self.interner())
+        } else {
+            js_string!()
+        };
+
+        let code = match self.compile_later(&function, &name, Later::Function(kind)) {
+            Some(code) => code,
+            None => {
+                let origin = self.origin.map(|origin| origin.inner(kind));
+                self.compile_function_now(function, name, origin)
+            }
+        };
+        self.push_function_to_constants(code)
+    }
+
+    /// Compiles a function AST Node into bytecode now.
+    pub(crate) fn compile_function_now(
+        &mut self,
+        function: FunctionSpec<'_>,
+        name: JsString,
+        origin: Option<Origin>,
+    ) -> Gc<CodeBlock> {
         let (generator, r#async, arrow) = (
             function.kind.is_generator(),
             function.kind.is_async(),
             function.kind.is_arrow(),
         );
-
         let FunctionSpec {
-            name,
             parameters,
             body,
             scopes,
@@ -2446,15 +2476,9 @@ impl<'ctx> ByteCompiler<'ctx> {
             ..
         } = function;
 
-        let name = if let Some(name) = name {
-            Some(name.sym().to_js_string(self.interner()))
-        } else {
-            Some(js_string!())
-        };
-
         let spanned_source_text = SpannedSourceText::new(self.source_text(), linear_span);
 
-        let code = FunctionCompiler::new(spanned_source_text)
+        FunctionCompiler::new(spanned_source_text)
             .name(name)
             .generator(generator)
             .r#async(r#async)
@@ -2463,6 +2487,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             .in_with(self.in_with)
             .name_scope(name_scope.cloned())
             .source_path(self.source_path.clone())
+            .origin(origin)
             .compile(
                 parameters,
                 body,
@@ -2471,9 +2496,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 scopes,
                 function.contains_direct_eval,
                 self.interner,
-            );
-
-        self.push_function_to_constants(code)
+            )
     }
 
     /// Compiles a function AST Node into bytecode, setting its corresponding binding or
@@ -2485,7 +2508,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         dst: &Register,
     ) {
         let name = function.name;
-        let index = self.function(function);
+        let index = self.function(function, node_kind);
         self.emit_get_function(dst, index);
         match node_kind {
             NodeKind::Declaration => {
@@ -2506,53 +2529,20 @@ impl<'ctx> ByteCompiler<'ctx> {
         function: FunctionSpec<'_>,
         kind: MethodKind,
     ) -> Register {
-        let (generator, r#async, arrow) = (
-            function.kind.is_generator(),
-            function.kind.is_async(),
-            function.kind.is_arrow(),
-        );
-        let FunctionSpec {
-            name,
-            parameters,
-            body,
-            scopes,
-            name_scope,
-            linear_span,
-            ..
-        } = function;
-
-        let name = if let Some(name) = name {
+        let name = if let Some(name) = function.name {
             let name = name.sym().to_js_string(self.interner());
             match kind {
-                MethodKind::Ordinary => Some(name),
-                MethodKind::Get => Some(js_string!(js_str!("get "), &name)),
-                MethodKind::Set => Some(js_string!(js_str!("set "), &name)),
+                MethodKind::Ordinary => name,
+                MethodKind::Get => js_string!(js_str!("get "), &name),
+                MethodKind::Set => js_string!(js_str!("set "), &name),
             }
         } else {
-            Some(js_string!())
+            js_string!()
         };
 
-        let spanned_source_text = SpannedSourceText::new(self.source_text(), linear_span);
-
-        let code = FunctionCompiler::new(spanned_source_text)
-            .name(name)
-            .generator(generator)
-            .r#async(r#async)
-            .strict(self.strict())
-            .arrow(arrow)
-            .method(true)
-            .in_with(self.in_with)
-            .name_scope(name_scope.cloned())
-            .source_path(self.source_path.clone())
-            .compile(
-                parameters,
-                body,
-                self.variable_scope.clone(),
-                self.lexical_scope.clone(),
-                scopes,
-                function.contains_direct_eval,
-                self.interner,
-            );
+        let origin = self.origin.map(|origin| origin.inner(NodeKind::Expression));
+        let strict = self.strict();
+        let code = self.method_code(function, name, strict, origin, true);
 
         let index = self.push_function_to_constants(code);
         let dst = self.register_allocator.alloc();
@@ -2561,53 +2551,83 @@ impl<'ctx> ByteCompiler<'ctx> {
     }
 
     /// Compile a class method AST Node into bytecode.
-    fn method(&mut self, function: FunctionSpec<'_>) -> Register {
-        let (generator, r#async, arrow) = (
-            function.kind.is_generator(),
-            function.kind.is_async(),
-            function.kind.is_arrow(),
-        );
+    /// `can_wait` is false for a private method, which can't be read on its own again.
+    fn method(
+        &mut self,
+        function: FunctionSpec<'_>,
+        origin: Option<Origin>,
+        can_wait: bool,
+    ) -> Register {
+        let name = if let Some(name) = function.name {
+            name.sym().to_js_string(self.interner())
+        } else {
+            js_string!()
+        };
+        let code = self.method_code(function, name, true, origin, can_wait);
+
+        let index = self.push_function_to_constants(code);
+        let dst = self.register_allocator.alloc();
+        self.emit_get_function(&dst, index);
+        dst
+    }
+
+    /// The code of a method: one that waits for its first call, if it can, or its code now.
+    fn method_code(
+        &mut self,
+        function: FunctionSpec<'_>,
+        name: JsString,
+        strict: bool,
+        origin: Option<Origin>,
+        can_wait: bool,
+    ) -> Gc<CodeBlock> {
+        if can_wait
+            && let Some(code) =
+                self.compile_later(&function, &name, Later::Method { strict, origin })
+        {
+            return code;
+        }
+        self.compile_method_now(function, name, strict, origin)
+    }
+
+    /// Compiles a method now.
+    pub(crate) fn compile_method_now(
+        &mut self,
+        function: FunctionSpec<'_>,
+        name: JsString,
+        strict: bool,
+        origin: Option<Origin>,
+    ) -> Gc<CodeBlock> {
         let FunctionSpec {
-            name,
+            kind,
             parameters,
             body,
             scopes,
+            name_scope,
             linear_span,
+            contains_direct_eval,
             ..
         } = function;
-
-        let name = if let Some(name) = name {
-            Some(name.sym().to_js_string(self.interner()))
-        } else {
-            Some(js_string!())
-        };
-
         let spanned_source_text = SpannedSourceText::new(self.source_text(), linear_span);
-
-        let code = FunctionCompiler::new(spanned_source_text)
-            .name(name)
-            .generator(generator)
-            .r#async(r#async)
-            .strict(true)
-            .arrow(arrow)
+        FunctionCompiler::new(spanned_source_text)
+            .name(Some(name))
+            .generator(kind.is_generator())
+            .r#async(kind.is_async())
+            .strict(strict)
+            .arrow(kind.is_arrow())
             .method(true)
             .in_with(self.in_with)
-            .name_scope(function.name_scope.cloned())
+            .name_scope(name_scope.cloned())
             .source_path(self.source_path.clone())
+            .origin(origin)
             .compile(
                 parameters,
                 body,
                 self.variable_scope.clone(),
                 self.lexical_scope.clone(),
                 scopes,
-                function.contains_direct_eval,
+                contains_direct_eval,
                 self.interner,
-            );
-
-        let index = self.push_function_to_constants(code);
-        let dst = self.register_allocator.alloc();
-        self.emit_get_function(&dst, index);
-        dst
+            )
     }
 
     fn call(&mut self, callable: Callable<'_>, dst: CallResultDest<'_>) {
@@ -2794,6 +2814,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             calls: Cell::new(0),
             has_loops: Cell::new(false),
             compiled: RefCell::default(),
+            lazy: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }

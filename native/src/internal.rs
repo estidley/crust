@@ -1773,3 +1773,210 @@ pub fn escape(text: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::address;
+
+    #[test]
+    fn internal_pages_and_actions_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "crust-internal-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(Some(&dir));
+        let shelves = Shelves::open(Some(&dir));
+        let shields = Shields::open(Some(&dir), None);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        rt.block_on(async {
+            for page in [
+                SETTINGS,
+                EXTENSIONS,
+                HISTORY,
+                BOOKMARKS,
+                DOWNLOADS,
+                TASK_MANAGER,
+                NEW_TAB,
+            ] {
+                let reply = handle(&address::own(page), &store, &shelves, &shields, 3).await;
+                assert!(!reply.html.is_empty(), "{page} rendered empty HTML");
+                assert!(!reply.chrome_changed);
+            }
+
+            let settings_html = handle(&address::own(SETTINGS), &store, &shelves, &shields, 5)
+                .await
+                .html;
+            for heading in [
+                "You and Crust",
+                "Autofill and passwords",
+                "Privacy and security",
+                "Shields",
+                "Performance",
+                "Appearance",
+                "Search engine",
+                "Default browser",
+                "On startup",
+                "Languages",
+                "Downloads",
+                "Accessibility",
+                "System",
+                "Reset settings",
+                "About Crust",
+            ] {
+                assert!(
+                    settings_html.contains(heading),
+                    "crust:settings missing section {heading}"
+                );
+            }
+
+            let created = handle(
+                &Url::parse("crust:action?op=profile_create&name=Work&ret=crust:settings").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            assert!(created.chrome_changed);
+            assert_eq!(store.active_profile().name, "Work");
+
+            let _ = handle(
+                &Url::parse("crust:action?op=appearance_save&show_bookmarks_bar=1&vertical_tabs=1&default_zoom=125&font_size=Large&ret=crust:settings").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            let app = store.settings().appearance;
+            assert!(app.show_bookmarks_bar && app.vertical_tabs && app.default_zoom == 125);
+
+            // Shields global defaults, custom filter rules, and per-site override cleanup
+            let _ = handle(
+                &Url::parse("crust:action?op=shields_defaults_save&enabled=1&ad_block=aggressive&upgrade_https=1&cookie_block=all&block_fingerprinting=1&ret=crust:settings#shields").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            let d = shields.settings().defaults;
+            assert_eq!(d.ad_block, AdBlockLevel::Aggressive);
+            assert_eq!(d.cookie_block, CookieBlockLevel::All);
+
+            let _ = handle(
+                &Url::parse("crust:action?op=shields_custom_save&rules=%7C%7Cads.example%5E&ret=crust:settings#shields").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            assert!(shields.settings().custom_filters.iter().any(|r| r == "||ads.example^"));
+
+            shields.update(|sh| {
+                sh.update_site("news.example", |o| o.enabled = Some(false));
+                sh.add_site_cosmetic_filter("news.example", "#banner");
+            });
+            let _ = handle(
+                &Url::parse("crust:action?op=shields_site_remove&host=news.example&ret=crust:settings#shields").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            let _ = handle(
+                &Url::parse("crust:action?op=shields_cosmetic_clear&host=news.example&ret=crust:settings#shields").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            assert!(!shields.settings().site_overrides.contains_key("news.example"));
+            assert!(shields.settings().site_cosmetic_filters_for("news.example").is_empty());
+
+            let _ = handle(
+                &Url::parse("crust:action?op=ext_add&name=MyHelper&description=Local+test&shortcut=Alt+M&ret=crust:extensions").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            let ext_id = store
+                .settings()
+                .extensions
+                .iter()
+                .find(|e| e.name == "MyHelper")
+                .expect("added extension")
+                .id
+                .clone();
+            let _ = handle(
+                &Url::parse(&format!(
+                    "crust:action?op=ext_toggle&id={ext_id}&ret=crust:extensions"
+                ))
+                .unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            let _ = handle(
+                &Url::parse(&format!(
+                    "crust:action?op=ext_pin&id={ext_id}&ret=crust:extensions"
+                ))
+                .unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            let ext = store
+                .settings()
+                .extensions
+                .into_iter()
+                .find(|e| e.id == ext_id)
+                .unwrap();
+            assert!(!ext.enabled && ext.pinned);
+
+            // Reset without confirm keeps changes; with confirm resets defaults.
+            let no_confirm = handle(
+                &Url::parse("crust:action?op=reset_settings&ret=crust:settings").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            assert!(!no_confirm.chrome_changed);
+            assert!(store.settings().appearance.vertical_tabs);
+
+            let confirmed = handle(
+                &Url::parse("crust:action?op=reset_settings&confirm=1&ret=crust:settings").unwrap(),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            assert!(confirmed.chrome_changed);
+            assert!(!store.settings().appearance.vertical_tabs);
+        });
+
+        assert!(dir.join("settings.json").is_file());
+        assert!(dir.join("profiles.json").is_file());
+        assert!(dir.join("shields.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

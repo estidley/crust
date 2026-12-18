@@ -13,7 +13,7 @@ use reqwest::header::{ACCEPT_ENCODING, CONTENT_TYPE, HeaderMap, LOCATION, ORIGIN
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use std::{fmt, fs, io};
@@ -127,6 +127,16 @@ pub struct Net {
     early: Mutex<Option<Early>>,
     /// What sites saved with `localStorage`, until Crust closes.
     storage: Mutex<HashMap<String, String>>,
+    /// Hosts (`host` or `host:port`) whose HTTPS upgrade failed and fell back to HTTP.
+    no_upgrade_hosts: Mutex<HashSet<String>>,
+}
+
+fn upgrade_host_key(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
 }
 
 impl Net {
@@ -175,6 +185,7 @@ impl Net {
             sites: Mutex::default(),
             early: Mutex::default(),
             storage: Mutex::default(),
+            no_upgrade_hosts: Mutex::default(),
         })
     }
 
@@ -255,18 +266,37 @@ impl Net {
             let client = if allow_cookies { &net.open } else { &net.guest };
             let origin = from.as_ref().map(origin_of);
 
-            if policy.should_upgrade_https(&request.url) {
+            let host_key = upgrade_host_key(&request.url);
+            let skip_upgrade = host_key.as_ref().is_some_and(|k| {
+                net.no_upgrade_hosts
+                    .lock()
+                    .expect("no panics while held")
+                    .contains(k)
+            });
+            if !skip_upgrade && policy.should_upgrade_https(&request.url) {
                 let mut upgraded_url = request.url.clone();
                 if upgraded_url.set_scheme("https").is_ok() {
                     let mut upgraded_req = Request::get(upgraded_url.clone());
                     upgraded_req.method = request.method.clone();
                     upgraded_req.headers = request.headers.clone();
                     upgraded_req.content_type = request.content_type.clone();
-                    if matches!(request.body, Body::Empty)
-                        && let Ok(reply) = net.send(client, upgraded_req, origin.clone()).await
-                    {
-                        net.shields.begin_page(&reply.url);
-                        return reply.worth_showing();
+                    if matches!(request.body, Body::Empty) {
+                        if let Ok(reply) = net.send(client, upgraded_req, origin.clone()).await {
+                            if let Some(k) = &host_key {
+                                net.no_upgrade_hosts
+                                    .lock()
+                                    .expect("no panics while held")
+                                    .remove(k);
+                            }
+                            net.shields.begin_page(&reply.url);
+                            return reply.worth_showing();
+                        }
+                        if let Some(k) = host_key {
+                            net.no_upgrade_hosts
+                                .lock()
+                                .expect("no panics while held")
+                                .insert(k);
+                        }
                     }
                 }
             }
@@ -327,8 +357,17 @@ impl Net {
             "data" => return Ok(()),
             "file" if page.scheme() == "file" => return Ok(()),
             "http"
-                if policy.should_upgrade_https(url)
-                    || (page.scheme() == "https" && policy.upgrade_https) =>
+                if (policy.should_upgrade_https(url)
+                    || (page.scheme() == "https"
+                        && policy.upgrade_https
+                        && !crate::shields::is_local_host(url.host_str().unwrap_or_default())))
+                    && upgrade_host_key(url).is_none_or(|k| {
+                        !self
+                            .no_upgrade_hosts
+                            .lock()
+                            .expect("no panics while held")
+                            .contains(&k)
+                    }) =>
             {
                 let _ = url.set_scheme("https");
             }
@@ -625,15 +664,6 @@ impl Scripts {
     }
 }
 
-/// Tells a module its own address, which the engine doesn't.
-fn know_place(code: String, url: &Url) -> String {
-    if code.contains("import.meta.url") {
-        code.replace("import.meta.url", &format!("{:?}", url.as_str()))
-    } else {
-        code
-    }
-}
-
 /// A module that only passes on another one, so both names give the same module.
 fn stand_in(to: &Url, code: &str) -> String {
     let default = code.contains("export default") || code.contains("as default");
@@ -652,7 +682,7 @@ impl ScriptFetcher for Scripts {
         // Scripts can be big, and each one runs only once.
         if let Some(code) = self.ready.borrow_mut().remove(url) {
             self.current.replace(url.to_string());
-            return Ok(know_place(code, url));
+            return Ok(code);
         }
         if let Some(to) = self.named(url) {
             return Ok(stand_in(to, &self.fetch(to)?));
@@ -666,7 +696,7 @@ impl ScriptFetcher for Scripts {
             let _ = sender.send(net.module(wanted, &page).await);
         });
         match receiver.recv_timeout(SCRIPT_WAIT) {
-            Ok(Ok(reply)) => Ok(know_place(reply.text(), url)),
+            Ok(Ok(reply)) => Ok(reply.text()),
             Ok(Err(Failure::Status(404))) => Err(FetchError::Io(io::ErrorKind::NotFound.into())),
             Ok(Err(Failure::NotAllowed | Failure::Blocked)) => {
                 Err(FetchError::Forbidden(url.clone()))

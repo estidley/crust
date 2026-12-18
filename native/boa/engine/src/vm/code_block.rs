@@ -8,6 +8,7 @@ use crate::{
         OrdinaryObject,
         function::{OrdinaryFunction, ThisMode},
     },
+    bytecompiler::Lazy,
     object::JsObject,
 };
 use bitflags::bitflags;
@@ -186,6 +187,9 @@ pub struct CodeBlock {
     #[unsafe_ignore_trace]
     pub(crate) compiled: RefCell<Weak<jit::Compiled>>,
 
+    /// For a function that is compiled when it's first called, what it needs for that.
+    pub(crate) lazy: Option<Gc<Lazy>>,
+
     #[cfg(feature = "trace")]
     #[unsafe_ignore_trace]
     pub(crate) traced: Cell<bool>,
@@ -234,6 +238,7 @@ impl CodeBlock {
             calls: Cell::new(0),
             has_loops: Cell::new(false),
             compiled: RefCell::default(),
+            lazy: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }
@@ -386,6 +391,48 @@ impl CodeBlock {
 
     pub(crate) fn source_info(&self) -> &SourceInfo {
         &self.source_info
+    }
+
+    /// A function that is compiled when it's first called. It has no code until then.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn waiting(
+        name: JsString,
+        flags: CodeBlockFlags,
+        length: u32,
+        parameter_length: u32,
+        this_mode: ThisMode,
+        source_path: SourcePath,
+        spanned_source_text: SpannedSourceText,
+        lazy: Lazy,
+    ) -> Self {
+        Self {
+            flags: Cell::new(flags),
+            length,
+            parameter_length,
+            register_count: 0,
+            this_mode,
+            mapped_arguments_binding_indices: ThinVec::new(),
+            bytecode: Bytecode::default(),
+            constants: ThinVec::new(),
+            bindings: Box::default(),
+            handlers: ThinVec::new(),
+            ic: Box::default(),
+            source_info: SourceInfo::new(
+                SourceMap::new(Box::default(), source_path),
+                name,
+                spanned_source_text,
+            ),
+            global_lexs: Box::default(),
+            global_fns: Box::default(),
+            global_vars: Box::default(),
+            debug_id: Self::get_next_codeblock_id(),
+            calls: Cell::new(0),
+            has_loops: Cell::new(false),
+            compiled: RefCell::default(),
+            lazy: Some(Gc::new(lazy)),
+            #[cfg(feature = "trace")]
+            traced: Cell::new(false),
+        }
     }
 
     pub(crate) fn get_next_codeblock_id() -> u64 {

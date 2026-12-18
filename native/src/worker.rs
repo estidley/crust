@@ -19,6 +19,8 @@ use tokio::runtime::Handle;
 const STACK: usize = 32 << 20;
 /// Workers are there for long work, so they get far more than a page.
 const MOST_LOOPS: u64 = 1 << 40;
+/// How much a worker may allocate before it collects its garbage when it has nothing to do.
+const IDLE_GARBAGE: usize = 1 << 20;
 
 /// What a page asks for.
 pub struct Job {
@@ -170,6 +172,9 @@ fn run(
         let ran =
             deliver(&mut mailbox, &mut script) | script.poll(Some(Context::from_waker(&waker)));
         if !ran {
+            // Without this, what the last piece of work left behind stays until the next piece
+            // of work allocates enough, which may never come.
+            boa_gc::collect_when_idle(IDLE_GARBAGE);
             thread::park();
         }
     }

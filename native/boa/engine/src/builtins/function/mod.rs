@@ -883,7 +883,7 @@ impl BuiltInFunctionObject {
 
         let code = function.codeblock();
         if let Some(code_points) = code.source_info().text_spanned().to_code_points() {
-            return Ok(JsString::from(code_points).into());
+            return Ok(JsString::from(&*code_points).into());
         }
 
         Ok(js_string!(
@@ -991,9 +991,16 @@ pub(crate) fn function_call(
 ) -> JsResult<CallValue> {
     context.check_runtime_limits()?;
 
-    let function = function_object
+    let mut function = function_object
         .downcast_ref::<OrdinaryFunction>()
         .js_expect("not a function")?;
+    if function.code.lazy.is_some() {
+        drop(function);
+        crate::bytecompiler::compile_waiting(function_object, context)?;
+        function = function_object
+            .downcast_ref::<OrdinaryFunction>()
+            .js_expect("not a function")?;
+    }
     let realm = function.realm().clone();
 
     if function.code.is_class_constructor() {
@@ -1115,9 +1122,16 @@ fn function_construct(
 ) -> JsResult<CallValue> {
     context.check_runtime_limits()?;
 
-    let function = this_function_object
+    let mut function = this_function_object
         .downcast_ref::<OrdinaryFunction>()
         .js_expect("not a function")?;
+    if function.code.lazy.is_some() {
+        drop(function);
+        crate::bytecompiler::compile_waiting(this_function_object, context)?;
+        function = this_function_object
+            .downcast_ref::<OrdinaryFunction>()
+            .js_expect("not a function")?;
+    }
     let realm = function.realm().clone();
 
     debug_assert!(

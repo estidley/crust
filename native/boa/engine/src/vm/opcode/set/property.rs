@@ -11,6 +11,32 @@ use crate::{
 };
 use boa_macros::js_str;
 
+/// Writes a property of an object whose shape was seen here before, unless that runs a setter.
+pub(crate) fn write_known_property(
+    value: &JsValue,
+    object: &JsValue,
+    cache: usize,
+    context: &Context,
+) -> Option<()> {
+    let object = object.object_ref()?;
+    let cache = &context.vm.frame().code_block.ic[cache];
+    let mut borrowed = object.borrow_mut();
+    let Some(slot) = cache.slot(borrowed.shape()) else {
+        drop(borrowed);
+        return cache.add(&object, value).then_some(());
+    };
+    if slot.attributes.is_accessor_descriptor()
+        || slot.attributes.contains(SlotAttributes::PROTOTYPE)
+    {
+        return None;
+    }
+    let place = &mut borrowed.properties_mut().storage[slot.index as usize];
+    let old = std::mem::replace(place, value.clone());
+    drop(borrowed);
+    drop(old);
+    Some(())
+}
+
 fn set_by_name(
     value: RegisterOperand,
     value_object: &JsValue,
@@ -114,7 +140,14 @@ impl SetPropertyByName {
         (value, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let object = context.vm.get_register(object.into()).clone();
+        let (new, object) = (
+            context.vm.get_register(value.into()),
+            context.vm.get_register(object.into()),
+        );
+        if write_known_property(new, object, index.into(), context).is_some() {
+            return Ok(());
+        }
+        let object = object.clone();
         set_by_name(value, &object, &object, index, context)
     }
 }

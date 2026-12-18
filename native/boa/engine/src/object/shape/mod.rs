@@ -14,7 +14,7 @@ use std::fmt::Debug;
 
 use boa_gc::{Finalize, Trace};
 
-use crate::property::PropertyKey;
+use crate::{JsObject, JsValue, property::PropertyKey};
 
 use self::{
     shared_shape::{TransitionKey, WeakSharedShape},
@@ -181,6 +181,15 @@ impl Shape {
         match &self.inner {
             Inner::Shared(shape) => shape.prototype(),
             Inner::Unique(shape) => shape.prototype(),
+        }
+    }
+
+    /// Reads what the prototype keeps at a place.
+    pub(crate) fn inherited(&self, index: usize) -> Option<JsValue> {
+        let read = |prototype: &JsObject| prototype.borrow().properties().storage[index].clone();
+        match &self.inner {
+            Inner::Shared(shape) => shape.prototype_ref().map(read),
+            Inner::Unique(shape) => shape.prototype().as_ref().map(read),
         }
     }
 

@@ -5,7 +5,12 @@
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{ToPrimitive, Zero};
-use std::{ops::Sub, sync::LazyLock};
+use std::{
+    marker::PhantomData,
+    mem::ManuallyDrop,
+    ops::{Deref, Sub},
+    sync::LazyLock,
+};
 
 use boa_gc::{Finalize, Trace};
 #[doc(inline)]
@@ -102,6 +107,21 @@ pub use boa_macros::js_object;
 /// );
 /// ```
 pub use boa_macros::js_value;
+
+/// An object that a value refers to, without counting another reference to it.
+pub(crate) struct ObjectRef<'value> {
+    object: ManuallyDrop<JsObject>,
+    value: PhantomData<&'value JsValue>,
+}
+
+impl Deref for ObjectRef<'_> {
+    type Target = JsObject;
+
+    #[inline(always)]
+    fn deref(&self) -> &JsObject {
+        &self.object
+    }
+}
 
 /// A generic JavaScript value. This can be any ECMAScript language valid value.
 ///
@@ -321,6 +341,16 @@ impl JsValue {
     #[must_use]
     pub fn as_object(&self) -> Option<JsObject> {
         self.0.as_object()
+    }
+
+    /// Like `as_object`, but doesn't count another reference, which takes longer than looking at
+    /// the object does.
+    #[inline(always)]
+    pub(crate) fn object_ref(&self) -> Option<ObjectRef<'_>> {
+        self.0.object_ref().map(|object| ObjectRef {
+            object,
+            value: PhantomData,
+        })
     }
 
     /// Consumes the value and return the inner object if it was an object.

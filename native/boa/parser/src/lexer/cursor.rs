@@ -13,6 +13,8 @@ pub(super) struct Cursor<R> {
     strict: bool,
     peeked: [Option<u32>; 4],
     source_collector: SourceText,
+    /// Where the text starts in its script, for a function that is read again on its own.
+    linear_start: usize,
 }
 
 impl<R> Cursor<R> {
@@ -31,12 +33,20 @@ impl<R> Cursor<R> {
     /// Gets the current linear position of the cursor in the source code.
     #[inline]
     pub(super) fn linear_pos(&self) -> LinearPosition {
-        self.source_collector.cur_linear_position()
+        LinearPosition::new(self.linear_start + self.source_collector.cur_linear_position().pos())
+    }
+
+    /// Reads text that starts at `pos` and `linear_start` in its script.
+    pub(super) fn set_start(&mut self, pos: Position, linear_start: LinearPosition) {
+        self.pos = pos;
+        self.linear_start = linear_start.pos();
     }
 
     pub(super) fn take_source(&mut self) -> SourceText {
         let replace_with = SourceText::with_capacity(0);
-        std::mem::replace(&mut self.source_collector, replace_with)
+        // The text grew by doubling, so up to half of it is unused room. A copy is exactly as
+        // large as the text, and scripts keep it for as long as their functions live.
+        std::mem::replace(&mut self.source_collector, replace_with).clone()
     }
 
     /// Advances the position to the next column.
@@ -84,6 +94,7 @@ impl<R: ReadChar> Cursor<R> {
             module: false,
             peeked: [None; 4],
             source_collector: SourceText::default(),
+            linear_start: 0,
         }
     }
 

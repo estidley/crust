@@ -2718,6 +2718,9 @@ impl Array {
         let len = obj.length_of_array_like(context)?;
 
         // 4. Let SortCompare be a new Abstract Closure with parameters (x, y) that captures comparefn and performs the following steps when called:
+        if let Some(comparefn) = &comparefn {
+            crate::bytecompiler::compile_waiting(comparefn, context)?;
+        }
         if let Some(order) = comparefn.as_ref().and_then(jit::numeric_order)
             && fast::sort_numbers(&obj, len, order)
         {

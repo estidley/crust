@@ -570,15 +570,6 @@ impl Scripts {
     }
 }
 
-/// Tells a module its own address, which the engine doesn't.
-fn know_place(code: String, url: &Url) -> String {
-    if code.contains("import.meta.url") {
-        code.replace("import.meta.url", &format!("{:?}", url.as_str()))
-    } else {
-        code
-    }
-}
-
 /// A module that only passes on another one, so both names give the same module.
 fn stand_in(to: &Url, code: &str) -> String {
     let default = code.contains("export default") || code.contains("as default");
@@ -597,7 +588,7 @@ impl ScriptFetcher for Scripts {
         // Scripts can be big, and each one runs only once.
         if let Some(code) = self.ready.borrow_mut().remove(url) {
             self.current.replace(url.to_string());
-            return Ok(know_place(code, url));
+            return Ok(code);
         }
         if let Some(to) = self.named(url) {
             return Ok(stand_in(to, &self.fetch(to)?));
@@ -611,7 +602,7 @@ impl ScriptFetcher for Scripts {
             let _ = sender.send(net.module(wanted, &page).await);
         });
         match receiver.recv_timeout(SCRIPT_WAIT) {
-            Ok(Ok(reply)) => Ok(know_place(reply.text(), url)),
+            Ok(Ok(reply)) => Ok(reply.text()),
             Ok(Err(Failure::Status(404))) => Err(FetchError::Io(io::ErrorKind::NotFound.into())),
             Ok(Err(Failure::NotAllowed | Failure::Blocked)) => {
                 Err(FetchError::Forbidden(url.clone()))

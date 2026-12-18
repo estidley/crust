@@ -1,0 +1,24 @@
+# Part of AnyRender, https://github.com/DioxusLabs/anyrender, with changes for Crust.
+[package]
+name = "anyrender_vello"
+version = "0.17.0"
+description = "Vello backend for anyrender"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/DioxusLabs/anyrender"
+edition = "2024"
+publish = false
+
+[features]
+log_frame_times = ["debug_timer/enable"]
+
+[dependencies]
+anyrender = "0.16.0"
+debug_timer = "0.1.1"
+futures-channel = "0.3"
+kurbo = "0.13.1"
+peniko = "0.6"
+pollster = "1.0"
+rustc-hash = "2"
+vello = { version = "0.12.1", features = ["wgpu"] }
+wgpu = "30"
+wgpu_context = "0.11.0"

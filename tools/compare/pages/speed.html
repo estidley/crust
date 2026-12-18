@@ -1,5 +1,5 @@
 <!doctype html><title>working</title><body><pre id=o style="font-size:30px;white-space:pre-wrap"></pre><div id=b></div><script>
-var now=function(){return Date.now()},R={};
+var now=function(){return performance.now()},R={};
 function time(n,f){var t=now();f();R[n]=Math.round((now()-t)*10)/10}
 time("fib",function(){function f(n){return n<2?n:f(n-1)+f(n-2)}f(27)});
 time("loop",function(){var x=0;for(var i=0;i<10000000;i++)x=(x+i*3)%1000003;window.x=x});

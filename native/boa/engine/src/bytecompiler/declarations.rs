@@ -525,6 +525,7 @@ impl ByteCompiler<'_> {
             let spanned_source_text = SpannedSourceText::new(self.source_text(), func_span);
 
             let code = FunctionCompiler::new(spanned_source_text)
+                .origin(self.origin)
                 .name(name.sym().to_js_string(self.interner()))
                 .generator(generator)
                 .r#async(r#async)
@@ -803,6 +804,7 @@ impl ByteCompiler<'_> {
             let spanned_source_text = SpannedSourceText::new(self.source_text(), func_span);
 
             let code = FunctionCompiler::new(spanned_source_text)
+                .origin(self.origin)
                 .name(name.sym().to_js_string(self.interner()))
                 .generator(generator)
                 .r#async(r#async)

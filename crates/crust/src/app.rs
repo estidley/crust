@@ -1,18 +1,23 @@
 //! How Crust starts, opens windows and filters requests, as CEF callbacks.
 
-use crate::{defaults, filter};
+use crate::{cdm, defaults, filter, urls};
 use cef::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 const NEW_TAB: &str = "chrome://newtab/";
 /// Chromium's number for its "New tab" command (`IDC_NEW_TAB`).
 const NEW_TAB_COMMAND: i32 = 34014;
+/// Chromium's number for its "New split view with current tab" command (`IDC_NEW_SPLIT_TAB`).
+const NEW_SPLIT_TAB_COMMAND: i32 = 34057;
 
 /// Open tabs across all windows. Crust exits with the last one.
 static OPEN_TABS: AtomicUsize = AtomicUsize::new(0);
+
+/// When `--split` is passed with two URLs, open the second tab in Split View.
+static OPEN_NEXT_SPLIT: AtomicBool = AtomicBool::new(false);
 
 /// Addresses from the command line that still need a tab.
 static WAITING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
@@ -31,11 +36,11 @@ pub fn release() {
 /// the background. Each is one Chromium already knows. See `defaults.rs` for
 /// the matching settings.
 const PRIVATE_SWITCHES: &[&str] = &[
-    // Scheduled work that isn't needed to show a page: component updates,
-    // Safe Browsing list updates, variations and other periodic requests.
+    // Scheduled work that isn't needed to show a page: periodic component polls,
+    // Safe Browsing list updates, variations and other background requests.
+    // (`--disable-component-update` is intentionally omitted so on-demand
+    // Widevine CDM installation in `cdm.rs` still works on fresh profiles.)
     "disable-background-networking",
-    // Downloads of Chromium components, such as the Safe Browsing lists.
-    "disable-component-update",
     // Reports about failed requests to the sites that asked for them.
     "disable-domain-reliability",
     // Crash dumps.
@@ -96,6 +101,12 @@ wrap_app! {
             }
         }
 
+        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
+            if let Some(registrar) = registrar {
+                urls::register_scheme(registrar);
+            }
+        }
+
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(CrustProcess::new())
         }
@@ -108,17 +119,21 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             filter::prepare();
+            cdm::ensure_widevine();
             let profile = request_context_cef_create_context_shared(
                 request_context_get_global_context().as_mut(),
                 Some(&mut CrustContext::new()),
             );
             PROFILE.set(profile);
 
+            let split_mode = std::env::args().skip(1).any(|arg| arg == "--split");
             let mut pages: VecDeque<_> = std::env::args()
                 .skip(1)
                 .filter(|arg| !arg.starts_with('-'))
+                .map(|url| urls::resolve(&url).unwrap_or(url))
                 .collect();
             let first = pages.pop_front().unwrap_or_else(|| NEW_TAB.to_owned());
+            OPEN_NEXT_SPLIT.store(split_mode && !pages.is_empty(), Ordering::Relaxed);
             *WAITING.lock().unwrap_or_else(PoisonError::into_inner) = pages;
             open_window(&first);
         }
@@ -196,20 +211,29 @@ fn open_waiting(browser: &Browser, first: bool) {
         frame.load_url(Some(&CefString::from(url.as_str())));
     }
     if !waiting.is_empty() {
+        let command = if OPEN_NEXT_SPLIT.swap(false, Ordering::Relaxed) {
+            NEW_SPLIT_TAB_COMMAND
+        } else {
+            NEW_TAB_COMMAND
+        };
         // The window isn't ready for commands until this callback has returned.
-        post_task(ThreadId::UI, Some(&mut OpenTab::new(browser.clone())));
+        post_task(
+            ThreadId::UI,
+            Some(&mut OpenTab::new(browser.clone(), command)),
+        );
     }
 }
 
 wrap_task! {
     struct OpenTab {
         browser: Browser,
+        command: i32,
     }
 
     impl Task {
         fn execute(&self) {
             if let Some(host) = self.browser.host() {
-                host.execute_chrome_command(NEW_TAB_COMMAND, WindowOpenDisposition::CURRENT_TAB);
+                host.execute_chrome_command(self.command, WindowOpenDisposition::CURRENT_TAB);
             }
         }
     }
@@ -238,6 +262,24 @@ wrap_request_handler! {
     struct CrustRequests;
 
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: i32,
+            _is_redirect: i32,
+        ) -> i32 {
+            if let (Some(frame), Some(request)) = (frame, request) {
+                let url = CefString::from(&request.url()).to_string();
+                if let Some(target) = urls::resolve(&url) {
+                    frame.load_url(Some(&CefString::from(target.as_str())));
+                    return 1;
+                }
+            }
+            0
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,

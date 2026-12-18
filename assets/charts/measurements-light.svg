@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 486" width="760" height="486" role="img" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>Both versions of Crust, measured on 2026-12-17</title>
+<rect x="170" y="4" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="188" y="14" fill="#1f2328" font-size="14">Chromium version</text>
+<rect x="330" y="4" width="12" height="12" rx="3" fill="#c86e31"/>
+<text x="348" y="14" fill="#1f2328" font-size="14">All-Rust version</text>
+<text x="760" y="14" fill="#59636e" font-size="14" text-anchor="end">Shorter is better</text>
+<text x="0" y="46" fill="#1f2328" font-size="16" font-weight="600">Time</text>
+<text x="158" y="88.0" fill="#59636e" font-size="14" text-anchor="end">Window opens</text>
+<path fill="#257de0" d="M170 68h166.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-166.0z"/>
+<text x="348" y="80" fill="#1f2328" font-size="13">285 ms</text>
+<path fill="#c86e31" d="M170 84h55.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-55.7z"/>
+<text x="238" y="96" fill="#1f2328" font-size="13">100 ms</text>
+<text x="158" y="134.0" fill="#59636e" font-size="14" text-anchor="end">First page is done</text>
+<path fill="#257de0" d="M170 114h356.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-356.4z"/>
+<text x="538" y="126" fill="#1f2328" font-size="13">604 ms</text>
+<path fill="#c86e31" d="M170 130h496.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-496.0z"/>
+<text x="678" y="142" fill="#1f2328" font-size="13">838 ms</text>
+<text x="158" y="180.0" fill="#59636e" font-size="14" text-anchor="end">Script test</text>
+<path fill="#257de0" d="M170 160h30.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-30.0z"/>
+<text x="212" y="172" fill="#1f2328" font-size="13">57 ms</text>
+<path fill="#c86e31" d="M170 176h29.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-29.4z"/>
+<text x="211" y="188" fill="#1f2328" font-size="13">56 ms</text>
+<path stroke="#d1d9e0" d="M169.5 60V198"/>
+<text x="0" y="234" fill="#1f2328" font-size="16" font-weight="600">Memory</text>
+<text x="158" y="276.0" fill="#59636e" font-size="14" text-anchor="end">example.com</text>
+<path fill="#257de0" d="M170 256h261.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-261.2z"/>
+<text x="443" y="268" fill="#1f2328" font-size="13">122 MB</text>
+<path fill="#c86e31" d="M170 272h233.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-233.0z"/>
+<text x="415" y="284" fill="#1f2328" font-size="13">109 MB</text>
+<text x="158" y="322.0" fill="#59636e" font-size="14" text-anchor="end">Hacker News</text>
+<path fill="#257de0" d="M170 302h274.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-274.3z"/>
+<text x="456" y="314" fill="#1f2328" font-size="13">128 MB</text>
+<path fill="#c86e31" d="M170 318h241.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-241.7z"/>
+<text x="424" y="330" fill="#1f2328" font-size="13">113 MB</text>
+<text x="158" y="368.0" fill="#59636e" font-size="14" text-anchor="end">The Rust book</text>
+<path fill="#257de0" d="M170 348h300.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-300.3z"/>
+<text x="482" y="360" fill="#1f2328" font-size="13">140 MB</text>
+<path fill="#c86e31" d="M170 364h278.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-278.6z"/>
+<text x="461" y="376" fill="#1f2328" font-size="13">130 MB</text>
+<text x="158" y="414.0" fill="#59636e" font-size="14" text-anchor="end">A GitHub page</text>
+<path fill="#257de0" d="M170 394h483.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-483.0z"/>
+<text x="665" y="406" fill="#1f2328" font-size="13">224 MB</text>
+<path fill="#c86e31" d="M170 410h496.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-496.0z"/>
+<text x="678" y="422" fill="#1f2328" font-size="13">230 MB</text>
+<text x="158" y="460.0" fill="#59636e" font-size="14" text-anchor="end">A page with workers</text>
+<path fill="#257de0" d="M170 440h304.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-304.7z"/>
+<text x="487" y="452" fill="#1f2328" font-size="13">142 MB</text>
+<path fill="#c86e31" d="M170 456h337.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-337.3z"/>
+<text x="519" y="468" fill="#1f2328" font-size="13">157 MB</text>
+<path stroke="#d1d9e0" d="M169.5 248V478"/>
+</svg>

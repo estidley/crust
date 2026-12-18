@@ -36,6 +36,7 @@ const WEB: &str = concat!(
     include_str!("web/shadow.js"),
     include_str!("web/requests.js"),
     include_str!("web/browser.js"),
+    include_str!("web/crypto.js"),
     include_str!("web/wasm.js"),
     include_str!("web/worker.js"),
     include_str!("web/database.js"),
@@ -203,15 +204,16 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         page: Some(url.clone()),
         postman: Some(mailbox.postman.clone()),
     };
+    let shell: Arc<dyn ShellProvider> = Arc::new(PageShell {
+        window: shell,
+        asked: AtomicU64::new(0),
+    });
     let config = DocumentConfig {
         viewport: Some(view),
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),
         navigation_provider: Some(Arc::new(links)),
-        shell_provider: Some(Arc::new(PageShell {
-            window: shell,
-            asked: AtomicU64::new(0),
-        })),
+        shell_provider: Some(Arc::clone(&shell)),
         html_parser_provider: Some(Arc::new(HtmlProvider)),
         font_ctx: Some(fonts),
         ua_stylesheets: vec![
@@ -256,6 +258,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
 
     let mut page = Page {
         script,
+        shell,
         net,
         site,
         url: url.clone(),
@@ -329,6 +332,7 @@ fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
 /// A page with its scripts, and Crust listening to what they do.
 struct Page {
     script: ScriptDocument,
+    shell: Arc<dyn ShellProvider>,
     net: Arc<Net>,
     site: String,
     url: Url,
@@ -430,6 +434,14 @@ impl Page {
         }
     }
 
+    /// What puts the page in its tab gives it the window's own shell, which knows no rounds.
+    fn keep_shell(&mut self) {
+        let mut document = self.script.inner_mut();
+        if !Arc::ptr_eq(&document.shell_provider, &self.shell) {
+            document.set_shell_provider(Arc::clone(&self.shell));
+        }
+    }
+
     fn after_scripts(&mut self) {
         self.grant_wishes();
         self.report_errors();
@@ -469,6 +481,8 @@ impl Document for Page {
         if let Some(context) = &context {
             self.mailbox.wake_with(context.waker());
         }
+        self.keep_shell();
+        blitz_dom::node::forget_unused_pixels();
         let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
         if ran {
             self.after_scripts();

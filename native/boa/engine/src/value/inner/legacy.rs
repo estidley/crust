@@ -247,6 +247,16 @@ impl EnumBasedValue {
         }
     }
 
+    /// Returns the object without counting another reference. It is only good while this value is.
+    #[inline(always)]
+    pub(crate) fn object_ref(&self) -> Option<std::mem::ManuallyDrop<JsObject>> {
+        match self {
+            // SAFETY: It is never dropped, so nothing is counted twice.
+            Self::Object(value) => Some(std::mem::ManuallyDrop::new(unsafe { std::ptr::read(value) })),
+            _ => None,
+        }
+    }
+
     /// Returns the value as a boxed `[JsSymbol]`.
     #[must_use]
     #[inline]

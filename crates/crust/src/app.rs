@@ -32,10 +32,75 @@ pub fn release() {
     PROFILE.take();
 }
 
+/// Chromium switches that keep it from contacting Google or other services in
+/// the background. Each is one Chromium already knows. See `defaults.rs` for
+/// the matching settings.
+const PRIVATE_SWITCHES: &[&str] = &[
+    // Scheduled work that isn't needed to show a page: periodic component polls,
+    // Safe Browsing list updates, variations and other background requests.
+    // (`--disable-component-update` is intentionally omitted so on-demand
+    // Widevine CDM installation in `cdm.rs` still works on fresh profiles.)
+    "disable-background-networking",
+    // Reports about failed requests to the sites that asked for them.
+    "disable-domain-reliability",
+    // Crash dumps.
+    "disable-breakpad",
+    // Usage statistics are still counted, but never uploaded.
+    "metrics-recording-only",
+    // The extra requests that `<a ping>` links send when clicked.
+    "no-pings",
+    // Signing in to Chrome and syncing with Google.
+    "disable-sync",
+    // Sample extensions that Chrome installs on its own the first time.
+    "disable-default-apps",
+];
+
+/// Chromium features turned off with `--disable-features`.
+const PRIVATE_FEATURES: &[&str] = &[
+    // Downloads of hints from Google's optimization guide.
+    "OptimizationHints",
+    // Queries to Google's autofill server. Autofill from saved data still works.
+    "AutofillServerCommunication",
+    // Cast: looks for Chromecast devices on the local network.
+    "MediaRouter",
+    // Queries to Google's time server.
+    "NetworkTimeServiceQuerying",
+];
+
+/// Adds Crust's privacy switches to `command_line`. Features that the user or
+/// a test already turned off with `--disable-features` stay off.
+fn add_private_switches(command_line: &CommandLine) {
+    for name in PRIVATE_SWITCHES {
+        command_line.append_switch(Some(&CefString::from(*name)));
+    }
+    let name = CefString::from("disable-features");
+    let given = CefString::from(&command_line.switch_value(Some(&name))).to_string();
+    let mut features: Vec<&str> = given.split(',').filter(|f| !f.is_empty()).collect();
+    for feature in PRIVATE_FEATURES {
+        if !features.contains(feature) {
+            features.push(feature);
+        }
+    }
+    let value = CefString::from(features.join(",").as_str());
+    command_line.append_switch_with_value(Some(&name), Some(&value));
+}
+
 wrap_app! {
     pub struct CrustApp;
 
     impl App {
+        // Runs in the browser process and in every child process, before
+        // Chromium reads the command line.
+        fn on_before_command_line_processing(
+            &self,
+            _process_type: Option<&CefString>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            if let Some(command_line) = command_line {
+                add_private_switches(command_line);
+            }
+        }
+
         fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
             if let Some(registrar) = registrar {
                 urls::register_scheme(registrar);

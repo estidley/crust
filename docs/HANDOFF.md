@@ -136,7 +136,7 @@ Started
       (`tools/compare/compare_browsers.py`, `docs/browser_comparison.json`, and
       honest comparison table in `docs/DESIGN.md`; Opera auto-detected when
       installed). *Antigravity, PR #12*
-- [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`; note `--disable-component-update` blocks fresh-profile Widevine CDM downloads)*
+- [x] Turn off Chromium's background services and reporting (7 privacy switches + 4 disabled Chromium features in `crates/crust/src/app.rs` and 14 privacy prefs in `crates/crust/src/defaults.rs`, preserving fresh-profile Widevine CDM installation and local autofill/spellcheck, verified with `tools/check_privacy_defaults.py` and `tools/check_media_codecs.py`). *Grok & Antigravity, PR #1*
 - [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
 
 Still needed

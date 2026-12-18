@@ -228,6 +228,32 @@ Someone coming from Chrome should find every control without searching.
 CEF's Chrome style provides this window, so the work is trimming it, not
 redrawing it.
 
+## Privacy
+
+Crust is private by default. The Chromium version turns off Chromium's
+background services and the features that tell Google what you do, without
+taking away local features such as spell checking and autofill from saved data.
+
+- **Command-line switches** (`crates/crust/src/app.rs`): `--disable-background-networking`,
+  `--disable-domain-reliability`, `--disable-breakpad`,
+  `--metrics-recording-only`, `--no-pings`, `--disable-sync` and
+  `--disable-default-apps` (periodic component polling is stopped by
+  `--disable-background-networking`, while `--disable-component-update` is
+  omitted so on-demand Widevine CDM installation still works on fresh profiles).
+  It also turns off the `OptimizationHints`, `AutofillServerCommunication`,
+  `MediaRouter` and `NetworkTimeServiceQuerying` features, while keeping any
+  features that `--disable-features` already named.
+- **Settings** (`crates/crust/src/defaults.rs`): Google Safe Browsing and its
+  reports, suggestions on error pages, search suggestions, Google's spelling
+  service, sites asking whether you can pay, Google's ad topics, ad auctions and
+  ad measurement, sending feedback, URL-keyed data collection, looking for Cast
+  devices, and loading pages ahead of time. "Do Not Track" is sent.
+
+Like the settings that turn off AI features, these are set again on every
+start, so turning one back on in Settings lasts only until Crust is closed.
+Turning off Safe Browsing also turns off its warnings about dangerous sites and
+downloads.
+
 ## Roadmap
 
 Each step has to work, with tests, before the next one starts.

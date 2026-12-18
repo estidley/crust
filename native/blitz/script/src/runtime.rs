@@ -7,14 +7,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use blitz_dom::BaseDocument;
-use boa_engine::{Context, Finalize, JsResult, Source, Trace};
+use boa_engine::{Context, Finalize, JsResult, JsValue, NativeFunction, Source, Trace, js_string};
 use boa_runtime::Console;
 use boa_runtime::console::{ConsoleState, Logger};
 use url::Url;
 
 use crate::fetch::ScriptFetcher;
 use crate::state::{DomCtx, ReadyState};
-use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS};
+use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS, GEOMETRY_LATER_JS};
 use events::report_js_error;
 use modules::BlitzModuleLoader;
 
@@ -56,6 +56,12 @@ pub(crate) struct ScriptRuntime {
     pub context: Context,
     pub ctx: DomCtx,
     module_loader: Rc<BlitzModuleLoader>,
+}
+
+/// Makes the geometry interfaces, the first time a script asks for one.
+fn load_geometry(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    context.eval(Source::from_bytes(GEOMETRY_JS))?;
+    Ok(JsValue::undefined())
 }
 
 impl ScriptRuntime {
@@ -112,6 +118,13 @@ impl ScriptRuntime {
         crate::dom::init_protos(&ctx, &mut context);
 
         bootstrap::register_globals(&ctx, base_url, &mut context);
+        context
+            .register_global_callable(
+                js_string!("__blitz_load_geometry"),
+                0,
+                NativeFunction::from_fn_ptr(load_geometry),
+            )
+            .expect("failed to register the geometry loader");
 
         let mut runtime = Self {
             context,
@@ -121,7 +134,7 @@ impl ScriptRuntime {
 
         // Install JavaScript APIs after the native bindings.
         runtime.eval_internal(BOOTSTRAP_JS, "<blitz-bootstrap>");
-        runtime.eval_internal(GEOMETRY_JS, "<blitz-geometry>");
+        runtime.eval_internal(GEOMETRY_LATER_JS, "<blitz-geometry>");
 
         runtime
     }

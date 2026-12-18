@@ -1244,7 +1244,10 @@
                 : replaced;
         return restoreGeometry(cloned, new Map());
     };
-    exposeGlobal("structuredClone", structuredClone);
+    // Made later than the rest, it leaves a `structuredClone` the page set alone.
+    const later = globalThis.__blitz_geometry_later;
+    const startupClone = later ? later.startupClone : nativeStructuredClone;
+    if (globalThis.structuredClone === startupClone) exposeGlobal("structuredClone", structuredClone);
 
     // === MessageChannel / MessagePort ===
     //
@@ -1325,11 +1328,15 @@
 
     // `Element.getBoundingClientRect()` / `getClientRects()`: wrap the plain
     // rect objects produced by the natives in `DOMRect` / `DOMRectList`
-    if (document.documentElement) {
+    const toDomRect = (r) => makeRect(DOMRect, r.x, r.y, r.width, r.height);
+    const toDomRects = (rects) => makeRectList(rects.map(toDomRect));
+    if (later) {
+        // Made on first use: the methods were wrapped before, and need only these.
+        later.made = { toDomRect, toDomRects };
+    } else if (typeof document !== "undefined" && document.documentElement) {
         const elementProto = Object.getPrototypeOf(document.documentElement);
         const nativeBoundingRect = elementProto.getBoundingClientRect;
         const nativeClientRects = elementProto.getClientRects;
-        const toDomRect = (r) => makeRect(DOMRect, r.x, r.y, r.width, r.height);
         Object.defineProperties(elementProto, {
             getBoundingClientRect: {
                 value: function getBoundingClientRect() {
@@ -1340,7 +1347,7 @@
             },
             getClientRects: {
                 value: function getClientRects() {
-                    return makeRectList(nativeClientRects.call(this).map(toDomRect));
+                    return toDomRects(nativeClientRects.call(this));
                 },
                 writable: true,
                 configurable: true,

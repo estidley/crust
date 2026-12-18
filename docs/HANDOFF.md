@@ -190,7 +190,7 @@ Browser features that work
       (`native/blitz/script/src/runtime/modules.rs`, 7/7 parity with Chromium on
       `tools/compare/pages/import_meta.html` + unit test). *Antigravity, PR #13*
 - [x] Settings (`crust://settings`), `crust://extensions`, 3-dot menu, local profiles, themes, avatars, search engines, QR modal, keyboard shortcuts, and `docs/SETTINGS_SPEC.md` (verified with unit tests across `settings`, `qr`, `address`, and `internal` plus `compare.py` parity checks). *Grok & Antigravity, PR #3*
-- [ ] A Shields-style panel and settings for the ad blocker (toast SVG toolbar button + badge, Shields pop-down, per-site UP/DOWN, HTTPS upgrade, script/cookie/fingerprinting controls, Rust-side DOM element picker, global Shields settings in `crust://settings#shields`). *Grok, PR #4 (`adblock-shields`, stacked on `settings-and-menu`; smoke-launched on Ars Technica, needs manual click-through before merge; audio/font farbling labeled un-enforced)*
+- [x] A Shields-style panel and settings for the ad blocker (toast SVG toolbar button + badge, Shields pop-down, per-site UP/DOWN, host-level HTTPS upgrade with HTTP fallback, script/cookie/fingerprinting controls with localhost default exemption, Rust-side DOM element picker, global Shields settings in `crust://settings#shields`, verified with unit tests and `compare.py` parity checks). *Grok & Antigravity, PR #4*
 
 Still needed for a complete browser, most important first
 
@@ -221,7 +221,7 @@ Still needed for a complete browser, most important first
 | `crates/crust` | The Chromium version's app |
 | `crates/blocker` | The ad blocker, which both versions use |
 | `crates/xtask` | Builds and bundles the Chromium version |
-| `native/src` | The all-Rust version's app (including Chrome-parity settings, menu, local profiles, and pure-Rust QR) |
+| `native/src` | The all-Rust version's app (including Chrome-parity settings, menu, local profiles, pure-Rust QR, and Brave-style Crust Shields in `shields.rs`) |
 | docs/SETTINGS_SPEC.md | Full Chrome-parity settings, 3-dot menu, and local profile specification |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
 | `native/src/canvas` | Canvas drawing and WebGL |

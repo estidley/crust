@@ -115,7 +115,26 @@ A **Search settings** input sits at the top of `crust://settings` and filters se
 - No "Report an unsafe site"
 - No cloud-only Live Translate or Cloud Captions
 
+## Crust Shields (Brave-Style Ad & Tracker Blocker)
+
+Implemented in the all-Rust `native/` browser on top of the shared `crates/blocker` (`adblock-rust`) engine:
+
+- **Toolbar toast icon & live badge:** Original toast SVG (`assets/toolbar/toast.svg`) placed next to the address bar with a live per-tab blocked-request badge (toggleable via click or `Alt+Shift+S`).
+- **Shields pop-down panel:**
+  - Per-site **Shields UP / DOWN** toggle (persisted in `Shields.json`, reloads page).
+  - Live blocked-request count with an expandable details list (URL, resource kind, reason).
+  - **Trackers & ads blocking:** Aggressive / Standard / Disabled.
+  - **Upgrade connections to HTTPS** toggle (attempts HTTPS first on web navigations with automatic HTTP fallback, upgrades HTTP subresources; skips localhost).
+  - **Block scripts** toggle (stops external script fetching and page JS execution; logs blocked scripts).
+  - **Block cookies:** Cross-site (default) / Block all / Allow all (enforced in both HTTP clients and `document.cookie` / `navigator.cookieEnabled`).
+  - **Block fingerprinting** toggle (enforces Canvas 2D readback farbling on `getImageData`/`toDataURL`/`toBlob`, 2 ms `performance.now()` coarsening, and standardized `navigator`/`screen`; AudioContext and font enumeration farbling are not yet enforced and are labeled accordingly).
+  - **Block element** interactive picker: hover-highlights DOM elements on the page (works even when page scripts are blocked), clicks to generate an editable `host##selector` cosmetic rule, persists it per site, and hides matching elements immediately; includes **Clear blocked elements** for the current site.
+  - Direct link to **Global Shields settings** (`crust://settings#shields`).
+- **Global Shields settings (`crust://settings#shields`):** Global privacy-first defaults (Shields on, Standard blocking, HTTPS upgrade on, cross-site cookies blocked, fingerprinting protection on, zero telemetry/phone-home), toggleable bundled filter lists (`starter.txt`, `trackers.txt`, `annoyances.txt` plus automatic `aggressive.txt` in Aggressive mode and optional profile `Filter Lists/*.txt`), custom filter rule editor, and per-site exception / blocked-element management.
+
 ## Follow-Up PR Roadmap
+
+- **CEF Shields Panel:** Bring the same toast toolbar icon, Shields pop-down panel, element picker, and global Shields settings to the Chromium (`crates/crust`) build.
 
 - **Pure-Rust Cast / mDNS:** Local network discovery (mDNS/DNS-SD) and media casting in Rust.
 - **Automatic Updater:** Download, verify, and swap release binaries from GitHub Releases on a regular schedule.

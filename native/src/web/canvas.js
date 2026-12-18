@@ -300,7 +300,19 @@
             if (width * height > 2 ** 28) throw new RangeError("That's too much at once");
             const bytes = draw.read(this, x, y, width, height);
             if (!bytes) throw new DOMException("The canvas has pictures of another site", "SecurityError");
-            return new ImageData(new Uint8ClampedArray(bytes), width);
+            const pixels = new Uint8ClampedArray(bytes);
+            // Shields: tiny per-site, per-session noise so canvas readback can't fingerprint.
+            if (fpBlock && pixels.length >= 4) {
+                let h = (fpSeed ^ width ^ (height << 16)) >>> 0;
+                const step = Math.max(4, Math.floor(pixels.length / 64) & ~3);
+                for (let i = 0; i + 3 < pixels.length; i += step) {
+                    if (pixels[i + 3] === 0) continue;
+                    h = (Math.imul(h, 1664525) + 1013904223) >>> 0;
+                    const ch = i + (h % 3);
+                    pixels[ch] = Math.max(0, Math.min(255, pixels[ch] + ((h & 8) ? 1 : -1)));
+                }
+            }
+            return new ImageData(pixels, width);
         },
         putImageData(image, x, y, left = 0, top = 0, width = image.width, height = image.height) {
             if (!(image instanceof ImageData)) throw new TypeError("This is no ImageData");
@@ -380,6 +392,22 @@
         if (file === null) throw unreadable();
         return file && { type: file[0], letters: toLetters(new Uint8Array(file[1])) };
     };
+    /** With Shields fingerprinting protection, exports go through noised pixels too. */
+    const noisyCopy = (canvas) => {
+        const context = contexts.get(canvas);
+        const [width, height] = sizeOfCanvas(canvas);
+        if (!context || typeof context.getImageData !== "function" || !width || !height) return canvas;
+        try {
+            const image = context.getImageData(0, 0, width, height);
+            const copy = document.createElement("canvas");
+            copy.width = width;
+            copy.height = height;
+            copy.getContext("2d").putImageData(image, 0, 0);
+            return copy;
+        } catch {
+            return canvas;
+        }
+    };
     const asBlob = ({ type, letters }) => {
         const blob = new Blob([], { type });
         contents.set(blob, letters);
@@ -388,11 +416,11 @@
     if (!worker) extend(elementProto, {
         getContext(kind, options) { return this.localName === "canvas" ? contextOf(this, String(kind), options) : null; },
         toDataURL(kind = "image/png", quality) {
-            const file = fileOf(this, kind, quality);
+            const file = fpBlock ? fileOf(noisyCopy(this), kind, quality) : fileOf(this, kind, quality);
             return file ? `data:${file.type};base64,${btoa(file.letters)}` : "data:,";
         },
         toBlob(done, kind = "image/png", quality) {
-            const file = fileOf(this, kind, quality);
+            const file = fpBlock ? fileOf(noisyCopy(this), kind, quality) : fileOf(this, kind, quality);
             later(() => done(file ? asBlob(file) : null));
         },
     });

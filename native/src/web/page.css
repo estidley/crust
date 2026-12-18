@@ -5,3 +5,5 @@ select option[crust-chosen], select[multiple] option, select[crust-open] option,
 select[crust-open] option { padding: 4px 0; }
 select[crust-open] option[crust-chosen], select[multiple] option[crust-chosen] { background: #ffd58b; }
 select optgroup { display: contents; }
+/* Crust Shields element-picker hover highlight. */
+[data-crust-pick="1"] { outline: 2px solid #d87839 !important; outline-offset: -2px !important; background-color: rgba(216, 120, 57, 0.18) !important; }

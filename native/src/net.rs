@@ -3,18 +3,17 @@
 use crate::asks::latin1;
 use crate::bridge::Postman;
 use crate::cookies::Cookies;
+use crate::page::{Order, Orders};
+use crate::shields::Shields;
 use blitz_traits::net::{Body, Bytes, Method, NetHandler, NetProvider, NetWaker, Request, Url};
 use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ScriptFetcher};
-use crust_blocker::Blocker;
 use data_url::DataUrl;
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_TYPE, HeaderMap, LOCATION, ORIGIN, RANGE};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode};
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use std::{fmt, fs, io};
@@ -22,8 +21,6 @@ use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-/// A short list that ships with Crust, so the first start is already protected.
-const STARTER_LIST: &str = include_str!("../../crates/crust/lists/starter.txt");
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Crust/0.1";
 const PER_SITE: usize = 8;
 /// Scripts stop the window while they wait, so they can't wait long.
@@ -113,39 +110,42 @@ pub struct Net {
     open: Client,
     /// For what a page loads from its own site. Stops where another site starts.
     own: Client,
+    /// For cross-site requests when Shields explicitly allows all cookies.
+    cross_cookies: Client,
     /// For everything else. Never has cookies, so nobody can follow you from
     /// site to site with them.
     guest: Client,
     /// For `WebSocket`s, which need an older kind of connection.
     pub line: Client,
     pub cookies: Arc<Cookies>,
+    pub shields: Arc<Shields>,
     runtime: Handle,
     waker: Arc<dyn NetWaker>,
-    blocker: Blocker,
-    stopped: AtomicUsize,
+    orders: Mutex<Option<Orders>>,
     sites: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// The first page, which starts loading before the window is there.
     early: Mutex<Option<Early>>,
     /// What sites saved with `localStorage`, until Crust closes.
     storage: Mutex<HashMap<String, String>>,
+    /// Hosts (`host` or `host:port`) whose HTTPS upgrade failed and fell back to HTTP.
+    no_upgrade_hosts: Mutex<HashSet<String>>,
+}
+
+fn upgrade_host_key(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
 }
 
 impl Net {
-    pub fn new(runtime: Handle, waker: Arc<dyn NetWaker>, lists: Option<&Path>) -> Arc<Self> {
+    pub fn new(runtime: Handle, waker: Arc<dyn NetWaker>, shields: Arc<Shields>) -> Arc<Self> {
         let client = || {
             Client::builder()
                 .user_agent(USER_AGENT)
                 .connect_timeout(Duration::from_secs(15))
         };
-        let mut filters = vec![STARTER_LIST.to_owned()];
-        if let Some(files) = lists.and_then(|folder| fs::read_dir(folder).ok()) {
-            let texts = files
-                .flatten()
-                .map(|file| file.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
-                .filter_map(|path| fs::read_to_string(path).ok());
-            filters.extend(texts);
-        }
         let cookies = Arc::new(Cookies::default());
         let stay = Policy::custom(|step| {
             let before = step.previous();
@@ -167,6 +167,10 @@ impl Net {
                 .redirect(stay)
                 .build()
                 .expect("TLS is set up"),
+            cross_cookies: client()
+                .cookie_provider(Arc::clone(&cookies))
+                .build()
+                .expect("TLS is set up"),
             guest: client().build().expect("TLS is set up"),
             line: client()
                 .http1_only()
@@ -174,14 +178,26 @@ impl Net {
                 .build()
                 .expect("TLS is set up"),
             cookies,
+            shields,
             runtime,
             waker,
-            blocker: Blocker::new(filters.iter().map(String::as_str)),
-            stopped: AtomicUsize::new(0),
+            orders: Mutex::default(),
             sites: Mutex::default(),
             early: Mutex::default(),
             storage: Mutex::default(),
+            no_upgrade_hosts: Mutex::default(),
         })
+    }
+
+    /// Registers the window's order channel so live blocked-count updates wake the chrome.
+    pub fn set_orders(&self, orders: Orders) {
+        *self.orders.lock().expect("no panics while held") = Some(orders);
+    }
+
+    pub fn notify_blocked(&self) {
+        if let Some(orders) = self.orders.lock().expect("no panics while held").as_ref() {
+            let _ = orders.0.send((0, Order::RefreshChrome));
+        }
     }
 
     /// Does something without holding up the window.
@@ -191,7 +207,7 @@ impl Net {
 
     /// How many requests the ad blocker has stopped since Crust started.
     pub fn stopped(&self) -> usize {
-        self.stopped.load(Ordering::Relaxed)
+        self.shields.total_blocked()
     }
 
     /// What a site's scripts saved, as JSON.
@@ -213,12 +229,7 @@ impl Net {
         if !is_web(page) {
             return String::new();
         }
-        // One rule each, so a selector the engine doesn't know can't cancel the rest.
-        self.blocker
-            .hidden_elements(page.as_str())
-            .iter()
-            .map(|selector| format!("{selector}{{display:none!important}}\n"))
-            .collect()
+        self.shields.hiding_rules(page)
     }
 
     /// Starts loading a page that will be opened in a moment.
@@ -243,14 +254,58 @@ impl Net {
         let sends = request.method != Method::GET;
         let from = from.filter(|_| sends);
         let task = async move {
+            if is_web(&request.url) {
+                net.shields.begin_page(&request.url);
+            }
+            let policy = net.shields.effective_for_url(&request.url);
             // Another site may link here, but it may not act with your cookies.
             let other = from
                 .as_ref()
                 .is_some_and(|from| !same_site(from, &request.url));
-            let client = if other { &net.guest } else { &net.open };
-            net.send(client, request, from.as_ref().map(origin_of))
-                .await?
-                .worth_showing()
+            let allow_cookies = policy.should_send_cookies(!other);
+            let client = if allow_cookies { &net.open } else { &net.guest };
+            let origin = from.as_ref().map(origin_of);
+
+            let host_key = upgrade_host_key(&request.url);
+            let skip_upgrade = host_key.as_ref().is_some_and(|k| {
+                net.no_upgrade_hosts
+                    .lock()
+                    .expect("no panics while held")
+                    .contains(k)
+            });
+            if !skip_upgrade && policy.should_upgrade_https(&request.url) {
+                let mut upgraded_url = request.url.clone();
+                if upgraded_url.set_scheme("https").is_ok() {
+                    let mut upgraded_req = Request::get(upgraded_url.clone());
+                    upgraded_req.method = request.method.clone();
+                    upgraded_req.headers = request.headers.clone();
+                    upgraded_req.content_type = request.content_type.clone();
+                    if matches!(request.body, Body::Empty) {
+                        if let Ok(reply) = net.send(client, upgraded_req, origin.clone()).await {
+                            if let Some(k) = &host_key {
+                                net.no_upgrade_hosts
+                                    .lock()
+                                    .expect("no panics while held")
+                                    .remove(k);
+                            }
+                            net.shields.begin_page(&reply.url);
+                            return reply.worth_showing();
+                        }
+                        if let Some(k) = host_key {
+                            net.no_upgrade_hosts
+                                .lock()
+                                .expect("no panics while held")
+                                .insert(k);
+                        }
+                    }
+                }
+            }
+
+            let reply = net.send(client, request, origin).await?;
+            if is_web(&reply.url) {
+                net.shields.begin_page(&reply.url);
+            }
+            reply.worth_showing()
         };
         self.runtime.spawn(task).await.map_err(Failure::other)?
     }
@@ -276,18 +331,44 @@ impl Net {
         if let Some(page) = &page {
             self.check(&mut request.url, page, kind)?;
         }
-        let same = page.is_some_and(|page| same_site(&page, &request.url));
+        let same = page
+            .as_ref()
+            .is_some_and(|page| same_site(page, &request.url));
+        let allow_cookies = page
+            .as_ref()
+            .map(|p| self.shields.effective_for_url(p).should_send_cookies(same))
+            .unwrap_or(same);
         let net = Arc::clone(self);
-        let task = async move { net.ask(same, request, origin).await?.sound() };
+        let task = async move {
+            let reply = if allow_cookies && !same {
+                net.send(&net.cross_cookies, request, origin).await?
+            } else {
+                net.ask(allow_cookies && same, request, origin).await?
+            };
+            reply.sound()
+        };
         self.runtime.spawn(task).await.map_err(Failure::other)?
     }
 
     /// Applies the rules every part of a page has to follow.
     pub fn check(&self, url: &mut Url, page: &Url, kind: &str) -> Result<(), Failure> {
+        let policy = self.shields.effective_for_url(page);
         match url.scheme() {
             "data" => return Ok(()),
             "file" if page.scheme() == "file" => return Ok(()),
-            "http" if page.scheme() == "https" => {
+            "http"
+                if (policy.should_upgrade_https(url)
+                    || (page.scheme() == "https"
+                        && policy.upgrade_https
+                        && !crate::shields::is_local_host(url.host_str().unwrap_or_default())))
+                    && upgrade_host_key(url).is_none_or(|k| {
+                        !self
+                            .no_upgrade_hosts
+                            .lock()
+                            .expect("no panics while held")
+                            .contains(&k)
+                    }) =>
+            {
                 let _ = url.set_scheme("https");
             }
             "http" | "https" => {}
@@ -295,11 +376,11 @@ impl Net {
         }
         if is_web(page)
             && self
-                .blocker
-                .blocks(url.as_str(), page.as_str(), kind)
-                .unwrap_or(false)
+                .shields
+                .check_request(url, page, kind, same_site(page, url))
+                .is_some()
         {
-            self.stopped.fetch_add(1, Ordering::Relaxed);
+            self.notify_blocked();
             return Err(Failure::Blocked);
         }
         Ok(())
@@ -553,10 +634,23 @@ impl Scripts {
     fn answer(&self, question: &Url) -> String {
         let mut values = question.query_pairs().map(|(_, value)| value.into_owned());
         let cookies = &self.net.cookies;
+        let allow_cookies = self
+            .net
+            .shields
+            .effective_for_url(&self.page)
+            .should_allow_script_cookies();
         match (question.path(), values.next()) {
-            ("cookie", None) => cookies.for_scripts(&self.page),
+            ("cookie", None) => {
+                if allow_cookies {
+                    cookies.for_scripts(&self.page)
+                } else {
+                    String::new()
+                }
+            }
             ("cookie", Some(text)) => {
-                cookies.set_by_script(&text, &self.page);
+                if allow_cookies {
+                    cookies.set_by_script(&text, &self.page);
+                }
                 String::new()
             }
             ("current", _) => self.current.borrow().clone(),

@@ -174,6 +174,21 @@ Browser features that work
       reopening closed tabs, ad blocking, forms and links. *Claude*
 - [x] WebAssembly, workers, IndexedDB, canvas, WebGL 1 and 2, shadow DOM, and video
       that Windows can play. *Claude*
+- [x] Questions that pages ask in a pop-up window (`alert`, `confirm`, `prompt`),
+      and asking before a site may use permissions (`navigator.permissions`,
+      `Notification.requestPermission`) via native Win32 dialogs
+      (`native/src/dialogs.rs`, verified with unit tests and
+      `tools/compare/pages/dialogs.html`). *Antigravity, PR #13*
+- [x] Web Crypto (`crypto.subtle`) in pure Rust via Graviola and `sha1`
+      (SHA-1/256/384/512, HMAC, AES-GCM, HKDF, PBKDF2, ECDSA P-256/P-384,
+      Ed25519, ECDH P-256/P-384/X25519, `wrapKey`/`unwrapKey`; 10/10 parity
+      with Chromium on `tools/compare/pages/crypto.html` + NIST/RFC unit tests). *Antigravity, PR #13*
+- [x] Copies of shadow trees (`clonable`, `serializable` / `getHTML`) and
+      `delegatesFocus` (`native/src/web/shadow.js`, verified against Chromium in
+      `tools/compare/pages/shadow.html`). *Antigravity, PR #13*
+- [x] `import.meta.url` and `import.meta.resolve` in ES modules
+      (`native/blitz/script/src/runtime/modules.rs`, 7/7 parity with Chromium on
+      `tools/compare/pages/import_meta.html` + unit test). *Antigravity, PR #13*
 - [ ] Settings (`crust://settings`), `crust://extensions`, 3-dot menu, local profiles, themes, avatars, search engines, QR modal, keyboard shortcuts, and `docs/SETTINGS_SPEC.md`. *Grok, PR #3 (`settings-and-menu`, open; base branch for PR #4 — rebase and merge before PR #4)*
 - [ ] A Shields-style panel and settings for the ad blocker (toast SVG toolbar button + badge, Shields pop-down, per-site UP/DOWN, HTTPS upgrade, script/cookie/fingerprinting controls, Rust-side DOM element picker, global Shields settings in `crust://settings#shields`). *Grok, PR #4 (`adblock-shields`, stacked on `settings-and-menu`; smoke-launched on Ars Technica, needs manual click-through before merge; audio/font farbling labeled un-enforced)*
 
@@ -186,19 +201,14 @@ Still needed for a complete browser, most important first
       of pages and pictures on disk.
 - [ ] Downloads, file uploads, printing, find in page, zoom, PDF files and
       viewing a page's source.
-- [ ] Questions that pages ask in a pop-up window (`alert`, `confirm`, `prompt`),
-      and asking before a site may use the camera, the location and so on. *Antigravity, branch `native-web-apis`*
 - [ ] Video that scripts put together (MediaSource), which YouTube needs.
 - [ ] Protected video. Widevine is licensed by Google, so this may not be possible.
 - [ ] Sound from scripts (Web Audio), which games and music sites need.
-- [ ] Web Crypto (`crypto.subtle`), which many sign-ins need. *Antigravity, branch `native-web-apis`*
 - [ ] Service workers, working offline, and notifications.
 - [ ] Shared memory, message channels, `BroadcastChannel` and shared workers.
 - [ ] Camera, microphone and video calls (WebRTC).
 - [ ] Fullscreen, picture-in-picture, game controllers and pointer lock.
 - [ ] WebGPU, compressed textures, and WebGL on drivers without OpenGL ES 3.
-- [ ] Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`. *Antigravity, branch `native-web-apis`*
-- [ ] `import.meta.url` in modules (`blitz/script/src/runtime/modules.rs`). *Antigravity, branch `native-web-apis`*
 - [ ] Extensions.
 - [ ] Passwords and autofill.
 - [ ] Developer tools.
@@ -291,9 +301,6 @@ What's left, largest first:
   memory. On a first start after a new build the driver compiles its shaders
   again, and a blank page needs about 270 MB once.
 
-A smaller gap found on the way: `import.meta.url` is empty in modules here
-(`blitz/script/src/runtime/modules.rs`).
-
 ### 2. Make more kinds of scripts fast
 
 The speed test is as fast as in Chromium, but it only covers five things. Others
@@ -334,7 +341,7 @@ personal details, local paths, keys and private notes out of files and commit
 messages, because the history becomes public too.
 
 - [x] No keys, personal paths or private email addresses in the history, as of
-      17 December 2026. Check again right before the switch.
+      18 December 2026. Check again right before the switch.
 - [x] The changed copies of Boa and Blitz keep their license files.
 - [ ] Choose a license for Crust and add it as `LICENSE`. Until then, nobody else
       may use the code.

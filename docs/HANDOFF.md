@@ -108,7 +108,7 @@ Started
 Still needed
 
 - [ ] H.264 and AAC video, which YouTube's films and many other sites need.
-      Needs Crust's own CEF build with these formats, and their licenses checked.
+      Needs Crust's own CEF build with these formats, and their licenses checked. *Antigravity, branch `proprietary-codecs`*
 - [ ] Check that what Chrome brings works, with a test for each: bookmarks,
       history, downloads, printing, find in page, zoom, PDF files, the settings
       pages and browser games.

@@ -1,0 +1,92 @@
+<!doctype html><html><head><title>lazy</title></head><body><pre id=o></pre>
+<script>
+// Functions here mostly wait for their first call to be compiled. Some text first that is not
+// Latin-1, so that the script is kept as UTF-8: "héllo ☃ 😀".
+var R = [], P = [];
+function T(n, f) { P.push(Promise.resolve().then(f).then(function (v) { R.push((v === true ? "ok   " : "FAIL ") + n + (v === true ? "" : " -> " + JSON.stringify(v))) }, function (e) { R.push("FAIL " + n + " !! " + (e && e.message || e)) })) }
+const add = (a, b) => a + b;
+const snowman = "☃ 😀", after = function (x) { return x + snowman.length; };
+T("text of a function never called", () => add.toString() === "(a, b) => a + b");
+T("text after other characters", () => after.toString() === "function (x) { return x + snowman.length; }");
+T("text ending in a template", () => { const t = n => `n=${n}`; return t(2) === "n=2" && t.toString() === "n => `n=${n}`" });
+T("text ending in a regular expression", () => { const r = () => /a+$/; return r().test("caa") && r.toString() === "() => /a+$/" });
+T("length and name", () => ((a, b, ...c) => 0).length === 2 && (function named(x) {}).name === "named");
+T("named function calls itself", () => { const fact = function me(n) { return n < 2 ? 1 : n * me(n - 1) }; return fact(5) === 120 && typeof me === "undefined" });
+T("closures share a binding", () => { function outer() { let x = 1; return [() => ++x, () => x] } const [inc, get] = outer(); inc(); inc(); return get() === 3 });
+T("const caught by an inner function", () => { const follow = (o) => { const was = o.add; o.add = function () { return was() + 1 } }; const ob = { add: () => 1 }; follow(ob); return ob.add() === 2 });
+T("default refers to a parameter", () => { const dp = (a, b = () => a) => b(); return dp(4) === 4 });
+T("generator", () => { function* g() { const five = () => 5; yield five(); yield* [2, 3] } return [...g()].join() === "5,2,3" });
+T("async function", async () => { async function af() { await null; const inner = async () => 7; return await inner() } return await af() === 7 });
+T("tagged template keeps its object", () => { function tag(s) { return s } const one = () => tag`a${1}b`, two = () => tag`a${1}b`; return one() === one() && one() !== two() && one().raw[0] === "a" });
+T("this in an arrow", () => { const o = { v: 9, m() { return (() => this.v)() } }; return o.m() === 9 });
+T("private name in an arrow", () => { class C { #p = 2; get() { const h = () => this.#p; return h() } } return new C().get() === 2 });
+T("super in an arrow", () => { class A { f() { return 1 } } class B extends A { f() { return (() => super.f() + 1)() } } return new B().f() === 2 });
+T("arguments", () => { function n() { return (function () { return arguments.length })(1, 2, 3) } function o(a) { return (() => arguments[0])() } return n() === 3 && o(5) === 5 });
+T("strict and sloppy this", () => { function s() { "use strict"; return (function () { return this })() } function l() { return (function () { return this })() } return s() === undefined && l() === globalThis });
+T("function in a block", () => { function blk() { { function inner() { return 1 } } return inner() } return blk() === 1 });
+T("sort with a waiting comparator", () => [3, 1, 2].sort((a, b) => a - b).join() === "1,2,3" && [3, 1, 2].sort((a, b) => a < b ? 1 : -1).join() === "3,2,1");
+T("method text", () => ({ m(a) { return a } }).m.toString() === "m(a) { return a }");
+// Methods of objects and classes wait too.
+const key = "made";
+const box = {
+  n: 2,
+  get twice() { return this.n * 2 },
+  set twice(v) { this.n = v / 2 },
+  [key + "Up"](a = this.n) { return a + 1 },
+  async later() { await null; return this.n },
+  *count() { yield this.n; yield this.n + 1 },
+  plain() { return typeof this },
+};
+T("getter and setter", () => { box.twice = 10; const g = Object.getOwnPropertyDescriptor(box, "twice").get; return box.twice === 10 && g.name === "get twice" && g.toString() === "get twice() { return this.n * 2 }" });
+T("computed method name", () => box.madeUp() === 6 && box.madeUp.name === "madeUp" && box.madeUp.toString().startsWith("[key + \"Up\"]"));
+T("async method", async () => await box.later() === 5);
+T("generator method", () => [...box.count()].join() === "5,6");
+T("method has no prototype", () => !("prototype" in box.plain) && box.plain() === "object");
+class Base { hi() { return "base" } static make() { return new this() } }
+class Kid extends Base {
+  #secret = 7;
+  static #made = 0;
+  hi() { return "kid of " + super.hi() }
+  get secret() { return this.#secret }
+  has(o) { return #secret in o }
+  static count() { return ++Kid.#made }
+  arrow() { return (() => super.hi() + this.#secret)() }
+  #hidden() { return "hidden " + this.#secret }
+  show() { return this.#hidden() }
+}
+T("class method with super", () => new Kid().hi() === "kid of base");
+T("private field in a method", () => { const k = new Kid(); return k.secret === 7 && k.has(k) && !k.has({}) });
+T("static methods", () => Kid.count() === 1 && Kid.count() === 2 && Kid.make() instanceof Kid);
+T("arrow with super in a method", () => new Kid().arrow() === "base7");
+T("private method", () => new Kid().show() === "hidden 7");
+T("class method text", () => Kid.prototype.hi.toString() === 'hi() { return "kid of " + super.hi() }' && Kid.count.toString().startsWith("count()"));
+T("class methods are strict", () => { class S { m() { return this } } return S.prototype.m.call(undefined) === undefined });
+T("object method in sloppy code", () => ({ m() { return this } }).m.call(undefined) === globalThis);
+T("function made twice shares its code", () => { const make = () => (x) => x * 3; const a = make(), b = make(); return a(2) === 6 && b(3) === 9 && a !== b });
+T("line and column of an error", () => {
+  function eager() { new.target;  throw new Error("x") }
+  const later = () => {         throw new Error("x") };
+  const at = f => { try { f() } catch (e) { return /:(\d+):(\d+)/.exec(e.stack) } };
+  const a = at(eager), b = at(later);
+  // Both lines start with two spaces; the arrow comes after "const later = ".
+  const ca = 3 + eager.toString().indexOf("new Error"), cb = 3 + "const later = ".length + later.toString().indexOf("new Error");
+  return !!a && !!b && +b[1] === +a[1] + 1 && +a[2] === ca && +b[2] === cb || [a && a.slice(1), b && b.slice(1), ca, cb];
+});
+</script>
+<script>
+// A script with a direct eval keeps all its functions compiled up front.
+T("direct eval", () => { function ev() { var q = 3; return (() => eval("q + 1"))() } return ev() === 4 });
+T("eval beside a function", () => { function e() { eval("") } const f = (x) => { try { return x() } catch (y) { return y } }; return f(() => 3) === 3 });
+T("Function constructor", () => new Function("a", "return (() => a * 2)()")(4) === 8);
+T("syntax error inside a new function", () => { try { new Function("return () => { let let = 1 }"); return "no error" } catch (e) { return e instanceof SyntaxError } });
+</script>
+<script type="module">
+// Modules run after the other scripts. Their functions are read again as module code.
+function where() { return typeof import.meta }
+const waits = async () => { await null; return 1 };
+T("import.meta in a module function", () => where() === "object");
+T("async arrow in a module", async () => await waits() === 1);
+</script>
+<script type="module">
+Promise.all(P).then(() => { R.sort(); let bad = R.filter(x => x[0] === "F"); o.textContent = R.join("\n"); fetch("/report?" + encodeURIComponent((R.length - bad.length) + " of " + R.length + " | " + bad.join(" ; "))) });
+</script></body></html>

@@ -1,10 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use selectors::context::QuirksMode;
 use std::sync::atomic::Ordering as Ao;
-use std::{
-    io::Cursor,
-    sync::{Arc, Mutex, atomic::AtomicUsize, mpsc::Sender},
-};
+use std::sync::{Arc, Mutex, atomic::AtomicUsize, mpsc::Sender};
 use style::{
     font_face::{FontFaceSourceFormat, FontFaceSourceFormatKeyword, Source, SourceList},
     media_queries::MediaList,
@@ -27,7 +24,7 @@ use url::Url;
 
 use crate::text::FaceDescriptors;
 pub use crate::text::FontFaceOverrides;
-use crate::{document::DocumentEvent, util::ImageType};
+use crate::{document::DocumentEvent, node::RasterImageData, util::ImageType};
 
 pub(crate) fn stamped_request(url: Url, signal: Option<&AbortSignal>) -> Request {
     let mut req = Request::get(url);
@@ -47,7 +44,7 @@ pub(crate) fn stylesheet_request(mut request: Request) -> Request {
 
 #[derive(Clone, Debug)]
 pub enum Resource {
-    Image(ImageType, u32, u32, Arc<Vec<u8>>),
+    Image(ImageType, RasterImageData),
     #[cfg(feature = "svg")]
     Svg(ImageType, crate::node::SvgImageData),
     Css(DocumentStyleSheet),
@@ -591,22 +588,8 @@ impl NetHandler for ResourceHandler<ImageHandler> {
 
 impl ImageHandler {
     fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
-        let image_err = match image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .expect("IO errors impossible with Cursor")
-            .decode()
-        {
-            Ok(image) => {
-                let width = image.width();
-                let height = image.height();
-                let raw_rgba8_data = image.into_rgba8().into_raw();
-                return Ok(Resource::Image(
-                    self.kind,
-                    width,
-                    height,
-                    Arc::new(raw_rgba8_data),
-                ));
-            }
+        let image_err = match RasterImageData::new(bytes.clone()) {
+            Ok(image) => return Ok(Resource::Image(self.kind, image)),
             Err(e) => e.to_string(),
         };
 

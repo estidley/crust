@@ -29,7 +29,7 @@ use crate::{
     Context, JsArgs, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue,
     NativeFunction, SpannedSourceText,
     builtins::{Promise, promise::PromiseCapability},
-    bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, ToJsString},
+    bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, NodeKind, ToJsString},
     environments::{DeclarativeEnvironment, EnvironmentStack},
     job::NativeAsyncJob,
     js_string,
@@ -1658,6 +1658,15 @@ impl SourceTextModule {
             spanned_source_text,
             self.code.path.clone().into(),
         );
+        // Modules are analyzed as strict code, and not optimized. A direct `eval` changes how the
+        // functions around it are analyzed, so with one, functions are all compiled now.
+        if !contains(source.items(), ContainsSymbol::DirectEval) {
+            compiler.origin = Some(crate::bytecompiler::Origin {
+                strict: true,
+                module: true,
+                optimized: crate::bytecompiler::Optimized::No,
+            });
+        }
 
         compiler.async_handler = self.code.has_tla.then(|| compiler.push_handler());
 
@@ -1818,7 +1827,7 @@ impl SourceTextModule {
             // are correctly resolved to the outer functions instead of as global bindings.
             let functions = functions
                 .into_iter()
-                .map(|(spec, locator)| (compiler.function(spec), locator))
+                .map(|(spec, locator)| (compiler.function(spec, NodeKind::Declaration), locator))
                 .collect::<Vec<_>>();
 
             compiler.compile_module_item_list(source.items());

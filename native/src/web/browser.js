@@ -174,16 +174,46 @@
     if (missing("onload")) globalThis.onload = null;
 
     // --- The browser ---------------------------------------------------------
+    const nativeDialog = tools?.dialog;
+    const permOrigin = here.origin && here.origin !== "null" ? here.origin : here.href;
     add("navigator", {
         userAgent: agent, appVersion: agent.replace("Mozilla/", ""), appName: "Netscape", appCodeName: "Mozilla", product: "Gecko",
         productSub: "20030107", vendor: "", platform: "Win32", language: "en-US", languages: ["en-US", "en"], onLine: true,
         cookieEnabled: web, hardwareConcurrency: 4, maxTouchPoints: 0, webdriver: false, doNotTrack: "1", plugins: [], mimeTypes: [],
         pdfViewerEnabled: false, globalPrivacyControl: true, javaEnabled: () => false,
+        permissions: {
+            async query(descriptor) {
+                const name = String(descriptor?.name ?? "");
+                if (!name) throw new TypeError("Permission descriptor requires a name");
+                const state = nativeDialog ? nativeDialog.queryPermission(permOrigin, name) : "prompt";
+                return Object.assign(new EventTarget(), { name, state, onchange: null });
+            },
+        },
         sendBeacon(url, body) {
             fetch(url, { method: "POST", body, mode: "no-cors" });
             return true;
         },
     });
+    if (missing("Notification")) {
+        class Notification extends EventTarget {
+            static get permission() {
+                const s = nativeDialog ? nativeDialog.queryPermission(permOrigin, "notifications") : "prompt";
+                return s === "prompt" ? "default" : s;
+            }
+            static async requestPermission(cb) {
+                const s = nativeDialog ? nativeDialog.requestPermission(permOrigin, "notifications") : "denied";
+                if (typeof cb === "function") cb(s);
+                return s;
+            }
+            constructor(title, options = {}) {
+                super();
+                this.title = String(title ?? "");
+                this.body = String(options?.body ?? "");
+            }
+            close() {}
+        }
+        add("Notification", Notification);
+    }
     add("screen", {
         get width() { return innerWidth; }, get height() { return innerHeight; }, get availWidth() { return innerWidth; },
         get availHeight() { return innerHeight; }, colorDepth: 24, pixelDepth: 24, orientation: { type: "landscape-primary", angle: 0 },
@@ -197,8 +227,20 @@
             else if (url) tell("open", { url: new URL(String(url), document.baseURI).href, beside: true });
             return null;
         },
-        // There is no window for these yet, so the answer is always the careful one.
-        alert: (text) => console.warn(text), confirm: () => false, prompt: () => null,
+        alert(text = "") {
+            const msg = text === undefined ? "" : String(text);
+            if (nativeDialog) nativeDialog.alert(permOrigin, msg);
+            else console.warn(msg);
+        },
+        confirm(text = "") {
+            const msg = text === undefined ? "" : String(text);
+            return nativeDialog ? Boolean(nativeDialog.confirm(permOrigin, msg)) : false;
+        },
+        prompt(text = "", fallback = "") {
+            const msg = text === undefined ? "" : String(text);
+            const def = fallback === undefined ? "" : String(fallback);
+            return nativeDialog ? nativeDialog.prompt(permOrigin, msg, def) : null;
+        },
         close() {}, print() {}, focus() {}, blur() {}, stop() {}, moveTo() {}, resizeTo() {},
         postMessage(data, options) {
             const wanted = typeof options === "object" ? options?.targetOrigin ?? "/" : options ?? "/";

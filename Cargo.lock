@@ -338,6 +338,9 @@ version = "0.1.0"
 dependencies = [
  "cef",
  "crust-blocker",
+ "serde_json",
+ "url",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -345,6 +348,9 @@ name = "crust-blocker"
 version = "0.1.0"
 dependencies = [
  "adblock",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

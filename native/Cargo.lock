@@ -185,8 +185,6 @@ dependencies = [
 [[package]]
 name = "anyrender_vello"
 version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef2164240044d8a25790be6ff4a9ceb280b8cb16f5a9b19c2fa6b7d61a202cf5"
 dependencies = [
  "anyrender",
  "debug_timer 0.1.3 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -196,7 +194,6 @@ dependencies = [
  "pollster 1.0.3",
  "rustc-hash 2.1.5",
  "vello",
- "wasm-bindgen-futures",
  "wgpu 30.0.2",
  "wgpu_context",
 ]
@@ -427,7 +424,6 @@ dependencies = [
 [[package]]
 name = "blitz-paint"
 version = "0.3.0-beta.7"
-source = "git+https://github.com/DioxusLabs/blitz?rev=ebcb06aa271e848712c136421a0d0390d4034de1#ebcb06aa271e848712c136421a0d0390d4034de1"
 dependencies = [
  "anyrender",
  "anyrender_svg",
@@ -522,7 +518,6 @@ dependencies = [
 [[package]]
 name = "boa_ast"
 version = "0.22.0"
-source = "git+https://github.com/DioxusLabs/boa?rev=781f6b1329e340febcc1ef38e760e717b3f322cd#781f6b1329e340febcc1ef38e760e717b3f322cd"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1366,6 +1361,9 @@ name = "crust-blocker"
 version = "0.1.0"
 dependencies = [
  "adblock",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -1392,6 +1390,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "glow",
+ "graviola",
  "image",
  "kurbo",
  "linebender_resource_handle",
@@ -1402,6 +1401,7 @@ dependencies = [
  "rustls-graviola",
  "serde",
  "serde_json",
+ "sha1",
  "skrifa",
  "stylo",
  "tiny-skia",

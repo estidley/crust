@@ -76,6 +76,8 @@ impl Default for GcConfig {
 struct GcRuntimeData {
     collections: usize,
     bytes_allocated: usize,
+    /// What `bytes_allocated` was right after the last collection.
+    kept: usize,
 }
 
 #[derive(Debug)]
@@ -253,6 +255,7 @@ impl Collector {
                 &mut gc.runtime.bytes_allocated,
             );
         }
+        gc.runtime.kept = gc.runtime.bytes_allocated;
 
         // Weak maps have to be cleared after the sweep, since the process dereferences GcBoxes.
         gc.weak_maps.retain(|w| {
@@ -540,6 +543,22 @@ pub fn force_collect() {
             Collector::collect(&mut gc);
         }
     });
+}
+
+/// Collects garbage if more than `grown` bytes were allocated since the last collection, and
+/// says whether it did.
+///
+/// For threads that have nothing to do. Collections otherwise wait until enough was allocated,
+/// which may never happen once a thread is idle, so its garbage would stay.
+pub fn collect_when_idle(grown: usize) -> bool {
+    BOA_GC.with(|current| {
+        let mut gc = current.borrow_mut();
+        let due = gc.runtime.bytes_allocated > gc.runtime.kept.saturating_add(grown);
+        if due {
+            Collector::collect(&mut gc);
+        }
+        due
+    })
 }
 
 #[cfg(test)]

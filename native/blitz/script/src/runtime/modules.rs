@@ -7,7 +7,10 @@ use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::{Context, JsError, JsNativeError, JsResult, Source};
+use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::{
+    Context, JsArgs, JsError, JsNativeError, JsResult, JsValue, NativeFunction, Source, js_string,
+};
 use url::Url;
 
 use super::{ScriptRuntime, events::report_js_error};
@@ -89,6 +92,61 @@ impl ModuleLoader for BlitzModuleLoader {
         self.insert(url, module.clone());
         Ok(module)
     }
+
+    fn init_import_meta(
+        self: Rc<Self>,
+        import_meta: &JsObject,
+        module: &Module,
+        context: &mut Context,
+    ) {
+        let module_url = module
+            .path()
+            .and_then(|path| path.to_str())
+            .and_then(|path| Url::parse(path).ok())
+            .or_else(|| self.base_url.clone());
+        let Some(module_url) = module_url else {
+            return;
+        };
+        let url_str = module_url.as_str().to_owned();
+        let _ = import_meta.create_data_property_or_throw(
+            js_string!("url"),
+            JsValue::from(js_string!(url_str.as_str())),
+            context,
+        );
+
+        let resolve_fn = FunctionObjectBuilder::new(
+            context.realm(),
+            NativeFunction::from_copy_closure_with_captures(
+                |_this, args, base_str, ctx| {
+                    let specifier = args
+                        .get_or_undefined(0)
+                        .to_string(ctx)?
+                        .to_std_string_escaped();
+                    let base = Url::parse(base_str).map_err(|err| {
+                        JsNativeError::typ()
+                            .with_message(format!("invalid module base URL {base_str:?}: {err}"))
+                    })?;
+                    let resolved = Url::parse(&specifier)
+                        .or_else(|_| base.join(&specifier))
+                        .map_err(|err| {
+                            JsNativeError::typ().with_message(format!(
+                                "could not resolve specifier {specifier:?}: {err}"
+                            ))
+                        })?;
+                    Ok(JsValue::from(js_string!(resolved.as_str())))
+                },
+                url_str,
+            ),
+        )
+        .name(js_string!("resolve"))
+        .length(1)
+        .build();
+        let _ = import_meta.create_data_property_or_throw(
+            js_string!("resolve"),
+            JsValue::from(resolve_fn),
+            context,
+        );
+    }
 }
 
 impl ScriptRuntime {
@@ -128,5 +186,71 @@ impl ScriptRuntime {
                 &JsError::from_opaque(reason),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fetch::FetchError;
+    use std::collections::HashMap;
+
+    struct MapFetcher(HashMap<String, String>);
+
+    impl ScriptFetcher for MapFetcher {
+        fn fetch(&self, url: &Url) -> Result<String, FetchError> {
+            self.0
+                .get(url.as_str())
+                .cloned()
+                .ok_or_else(|| FetchError::Io(std::io::ErrorKind::NotFound.into()))
+        }
+    }
+
+    #[test]
+    fn import_meta_url_and_resolve_work_for_inline_and_imported_modules() {
+        let mut files = HashMap::new();
+        files.insert(
+            "https://example.test/js/lib.mjs".to_owned(),
+            r#"
+                export const metaUrl = import.meta.url;
+                export const metaObj = (() => { const m = import.meta; return m.url; })();
+                export const resolved = import.meta.resolve('./child.mjs');
+            "#
+            .to_owned(),
+        );
+        let base = Url::parse("https://example.test/page.html").unwrap();
+        let fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>> =
+            Rc::new(RefCell::new(Box::new(MapFetcher(files))));
+        let loader = Rc::new(BlitzModuleLoader::new(fetcher, Some(base.clone())));
+        let mut context = Context::builder()
+            .module_loader(loader.clone())
+            .build()
+            .unwrap();
+
+        let inline = r#"
+            import { metaUrl, metaObj, resolved } from './js/lib.mjs';
+            globalThis.__res = [
+                import.meta.url,
+                import.meta.resolve('./other.mjs'),
+                metaUrl,
+                metaObj,
+                resolved,
+            ].join('|');
+        "#;
+        let module = Module::parse(Source::from_bytes(inline), None, &mut context).unwrap();
+        let promise = module.load_link_evaluate(&mut context);
+        context.run_jobs().unwrap();
+        assert!(matches!(promise.state(), PromiseState::Fulfilled(_)));
+        let out = context
+            .global_object()
+            .get(js_string!("__res"), &mut context)
+            .unwrap()
+            .to_string(&mut context)
+            .unwrap()
+            .to_std_string_escaped();
+        assert_eq!(
+            out,
+            "https://example.test/page.html|https://example.test/other.mjs|https://example.test/js/lib.mjs|https://example.test/js/lib.mjs|https://example.test/js/child.mjs"
+        );
     }
 }

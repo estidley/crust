@@ -23,8 +23,15 @@ keeps its own code in Rust.
 
 Known costs of CEF:
 
-- The ready-made builds leave out the H.264 and AAC formats that many video
-  sites use. Crust will need its own CEF build before release.
+- The ready-made CEF builds leave out the H.264, AAC, HEVC, and Dolby formats
+  that many video sites use. `tools/build_cef.py` builds Crust's own CEF with
+  those codecs and Windows 11 PlayReady SL3000 enabled (see
+  [docs/MEDIA_CODECS.md](MEDIA_CODECS.md) for build steps, DRM details, and
+  licenses to check before shipping public binaries). Chromium fetches Widevine
+  automatically on first launch, though Windows streaming services that require
+  Google's Widevine Verified Media Path (VMP) signatures still require a
+  commercial Widevine signing agreement unless they negotiate Windows 11
+  PlayReady SL3000 instead.
 - Security fixes arrive after CEF picks up each Chromium release, so Crust has
   to follow CEF updates closely.
 
@@ -61,6 +68,8 @@ than JavaScript, such as `fetch`, cookies or `WebSocket`, it sends a message to
 - Lists, typed arrays, and properties that an object gets in its constructor
   skip the general rules when nothing special is involved. So do calls to `Math`,
   canvas and WebGL functions.
+- Looking at an object doesn't count another reference to it, and interpreted and
+  compiled code share the same short way to properties they have seen before.
 
 **WebAssembly.** [Wasmtime](https://wasmtime.dev) turns it into machine code, with
 the same Cranelift. `src/wasm.rs` and `src/web/wasm.js` connect it to pages. In a
@@ -76,7 +85,7 @@ a transaction. `src/web/database.js` has the rules. On a page with 37 checks, on
 the moment at which one event arrives differs from Chromium.
 
 **Canvas.** `src/canvas/` draws with [tiny-skia](https://github.com/linebender/tiny-skia)
-on the processor, and scripts call it directly. `blitz/` holds two parts of Blitz
+on the processor, and scripts call it directly. `blitz/` holds three parts of Blitz
 with the small openings this needs. On a page with 40 checks, everything that
 differs from Chromium is rounding at edges, plus a few places where Chromium
 doesn't follow the standard. Many small steps are as fast as in Chromium or
@@ -95,7 +104,7 @@ on every computer.
 
 **Video and sound.** `src/media/` uses the player that's part of Windows, which
 follows the same rules as a browser's. Anything that Windows can decode plays,
-including H.264, which the Chromium version can't play. The graphics card decodes
+including H.264, which stock CEF builds leave out. The graphics card decodes
 and shrinks each frame to the size it's shown at, so a 4K video with 60 frames a
 second plays without dropping any. Sites that send video in pieces from a script,
 such as YouTube, don't work yet, and neither does protected video.
@@ -113,9 +122,7 @@ each time.
 **What it can't do yet.**
 
 - Video that scripts put together (MediaSource).
-- Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`.
-- Downloads, file uploads, extensions, printing, and questions that pages ask in
-  a pop-up window.
+- Downloads, file uploads, extensions, and printing.
 - Remember cookies, `localStorage` and databases after it closes.
 - Keep pages apart. They run in the same process as the window, so a page that
   crashes or hangs takes all of Crust with it. It also ignores a site's content
@@ -123,36 +130,84 @@ each time.
 
 **How it compares.** Measured on 17 December 2026, on one Windows 11 computer.
 One browser at a time, fresh profiles, the same pages, and a window of 1280 by
-900. The script test is the middle of at least five rounds, the rest is one or two.
+900. Each number is the middle of 15 rounds for time and 3 for
+memory, taken with `tools/compare/measure.py`.
 
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | 27 | 27 |
-| Script speed test | 59 ms | 60 ms |
+| Script speed test | 57 ms | **56 ms** |
 | WebGL, 3,000 cubes | **165 frames a second** | 120 |
-| Window opens | about 390 ms | **about 110 ms** |
-| Memory, example.com | 122 MB | **114 MB** |
-| Memory, Hacker News | 126 MB | **117 MB** |
-| Memory, the Rust book | 139 MB | **135 MB** |
-| Memory, a GitHub page | **231 MB** | 303 MB |
-| Memory, a page with workers | **144 MB** | 194 MB |
+| Window opens | 285 ms | **100 ms** |
+| Memory, example.com | 122 MB | **109 MB** |
+| Memory, Hacker News | 128 MB | **113 MB** |
+| Memory, the Rust book | 140 MB | **130 MB** |
+| Memory, a GitHub page | **224 MB** | 230 MB |
+| Memory, a page with workers | **142 MB** | 157 MB |
 | Size on disk | 423 MB | **85 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
-in about half a second later. `src/app.rs` does this. Both times are the middle of
-eleven starts. The first start after a break is slower, at 0.3 seconds for this
-version and up to 1.3 seconds for Chromium.
+in later. `src/app.rs` does this. The first page, a local test page, is done after
+838 ms here and 604 ms in Chromium. While the computer is busy the window takes
+closer to 0.2 seconds. The first start after a break is slower, at 0.4 seconds for
+this version and up to 1.3 seconds for Chromium. The first start after a new build
+needs far more memory, about 270 MB on a blank page, because the graphics driver
+compiles its shaders again.
 
 The script test has five parts, and each version wins some. This one is faster at
-long loops (21 ms against 30) and sorting (11 against 18). Chromium is faster at
-building text (6 ms against 15) and changing the page (2 against 10). Single
-rounds took between 55 and 76 ms here, and between 57 and 67 in Chromium. Scripts that
+long loops (20 ms against 29) and sorting (10 against 17). Chromium is faster at
+building text (6 ms against 13) and changing the page (2 against 10). Single
+rounds took between 53 and 64 ms here, and between 55 and 68 in Chromium. Scripts that
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 
 Scripts aren't what makes the GitHub page heavy: without them it needs just as
 much. Styles and pictures take about 45 MB each, and most of the rest is in the
 engine's layout and drawing.
+
+Profiling the script engine's memory on the GitHub page found that most of it is
+compiled code: bytecode, the caches for looking up properties, and the text of
+scripts, which every function keeps for `Function.prototype.toString`.
+
+Each worker has a script engine of its own. Garbage was only collected once
+enough had been allocated, so a worker that had finished its work kept what it no
+longer needed. A worker now collects its garbage when it has nothing to do, if
+more than 1 MB was allocated since the last collection. `JSON.parse` also kept the
+names it read in the list of names that scripts share, where they stayed until
+the end. It now uses a list of its own. The text of a script is copied without the
+unused room it grew into.
+
+Measured on the version before these changes and on this one, both built from the
+same commit, each figure the middle of three rounds: the `worker` page went from
+194 MB to 170 MB, and Chromium needed 142 MB. The GitHub page hardly changed,
+from 279 MB to 277 MB, and Chromium needed 238 MB. example.com, Hacker News and
+the Rust book stayed within a few MB of before. The script test took 56 to 65 ms
+both before and after. Other builds were compiling during part of these rounds.
+
+**Functions are compiled on their first call.** Boa compiled every function when
+its script loaded, but the GitHub page calls only about one function in six. Now a
+function starts as a small placeholder that knows where its text is. Its first call
+reads that text again, works out its names in the scopes it was found in,
+simplifies it the way its script was simplified, and compiles it
+(`boa/engine/src/bytecompiler/lazy.rs`). A script with a direct `eval` anywhere is
+compiled whole, as before, because `eval` can reach every name around it. Methods
+of classes and object literals wait too, read again as the method of an object
+literal, which is written the same way. Private methods can't be read that way, so
+they are compiled with their class. With `CRUST_LAZY_CHECK=1`, each
+function is compiled both ways on its first call, and any difference in the code is
+printed. On the GitHub page, 1,904 functions came out the same. The `lazy` test page
+checks the rest: function text, names, errors, `this`, `super`, private names and
+`eval`. The text of scripts, which every function keeps for
+`Function.prototype.toString`, is now kept in one byte a letter where it can be,
+and as UTF-8 otherwise, instead of two bytes a letter.
+
+Measured with `tools/compare/measure.py`, the GitHub page went from 271 MB to
+238 MB, and Chromium needed 227 MB. The page with workers went from 167 MB to
+162 MB, and Chromium needed 142 MB. The two measurements were taken hours apart,
+and Chromium's figures moved by only a megabyte, so the pages themselves hardly
+changed. The speed test stayed even: 56 ms here, 58 in Chromium. Once methods
+waited too, the GitHub page needed 230 MB and Chromium 224, and the page with
+workers 157 MB against 142.
 
 **The way forward.** The Chromium version stays the everyday browser. This one
 could replace it when it keeps pages in their own processes and passes the same
@@ -175,6 +230,32 @@ The all-Rust version implements this Chrome-familiar toolbar, favorites bar, ext
 CEF's Chrome style provides this window, so the work is trimming it, not
 redrawing it.
 
+## Privacy
+
+Crust is private by default. The Chromium version turns off Chromium's
+background services and the features that tell Google what you do, without
+taking away local features such as spell checking and autofill from saved data.
+
+- **Command-line switches** (`crates/crust/src/app.rs`): `--disable-background-networking`,
+  `--disable-domain-reliability`, `--disable-breakpad`,
+  `--metrics-recording-only`, `--no-pings`, `--disable-sync` and
+  `--disable-default-apps` (periodic component polling is stopped by
+  `--disable-background-networking`, while `--disable-component-update` is
+  omitted so on-demand Widevine CDM installation still works on fresh profiles).
+  It also turns off the `OptimizationHints`, `AutofillServerCommunication`,
+  `MediaRouter` and `NetworkTimeServiceQuerying` features, while keeping any
+  features that `--disable-features` already named.
+- **Settings** (`crates/crust/src/defaults.rs`): Google Safe Browsing and its
+  reports, suggestions on error pages, search suggestions, Google's spelling
+  service, sites asking whether you can pay, Google's ad topics, ad auctions and
+  ad measurement, sending feedback, URL-keyed data collection, looking for Cast
+  devices, and loading pages ahead of time. "Do Not Track" is sent.
+
+Like the settings that turn off AI features, these are set again on every
+start, so turning one back on in Settings lasts only until Crust is closed.
+Turning off Safe Browsing also turns off its warnings about dangerous sites and
+downloads.
+
 ## Roadmap
 
 Each step has to work, with tests, before the next one starts.
@@ -193,8 +274,88 @@ Each step has to work, with tests, before the next one starts.
 6. **Finish.** Split screen, installer, automatic updates, signed releases.
 7. **Sync.** Last, and optional.
 
+## Comparison with Chrome and Edge
+
+Measured on 18 December 2026 on one Windows 11 computer with
+`tools/compare/compare_browsers.py` (one browser at a time, fresh profiles,
+1280 by 900 window, 5 speed/FPS rounds and 3 memory/idle-CPU rounds per site,
+warm-up excluded; Opera was not installed on this machine and is measured
+automatically when present). Every round is in
+[docs/browser_comparison.json](browser_comparison.json).
+
+| Metric | Crust (Chromium) | Google Chrome | Microsoft Edge |
+|---|---:|---:|---:|
+| Window opens | **292 ms** | 297 ms | 387 ms |
+| First page is done | **582 ms** | 625 ms | 819 ms |
+| Script test | **59 ms** | **59 ms** | 64 ms |
+| Animation frame rate | 145.7 fps | **147.3 fps** | 142.0 fps |
+| example.com | **124 MB** (**0.03% CPU**) | 193 MB (1.32% CPU) | 262 MB (3.12% CPU) |
+| Hacker News | **129 MB** (**0.23% CPU**) | 198 MB (1.24% CPU) | 256 MB (1.91% CPU) |
+| The Rust book | **143 MB** (**0.17% CPU**) | 213 MB (1.31% CPU) | 277 MB (2.41% CPU) |
+| A GitHub page | **229 MB** (**0.00% CPU**) | 297 MB (1.37% CPU) | 379 MB (5.06% CPU) |
+| A page with workers | **144 MB** (0.16% CPU) | 211 MB (**0.05% CPU**) | 253 MB (0.21% CPU) |
+
+Crust uses 67–70 MB less private memory than Chrome and 109–150 MB less than
+Edge on every measured page. Chrome is slightly ahead on the 2D animation frame
+rate test (147.3 vs. 145.7 fps) and idle CPU on the worker page (0.05% vs.
+0.16%).
+
 ## Rules for speed claims
 
 Compare browsers one at a time, with fresh profiles, the same pages and the same
 window size, over several rounds. Report start time, memory, idle CPU and frame
 rate, including the results where Crust loses.
+
+
+## Crust Shields in the Chromium version
+
+The Chromium version has a Brave Shields-style ad and tracker blocker, built on
+the shared `crates/blocker` crate (Brave's adblock-rust). Settings are saved in
+`Shields.json` in the profile folder. Nothing is sent anywhere.
+
+Chromium draws its own toolbar in CEF's Chrome style, and CEF can't add buttons
+to it. So the toast button is a small window of Crust's own that floats over the
+toolbar, near the right end of the address bar. It shows the number of requests
+blocked on the current page, and looks dimmed when Shields are down for the
+site. Clicking it, or pressing `Alt+Shift+S`, opens the Shields pop-down, a
+frameless window showing `crust://shields/panel`.
+
+What the pop-down offers, per site:
+
+- **Shields UP / DOWN**, saved per site. The tab reloads.
+- The number of blocked requests, with a **Details** list of their addresses,
+  kinds and reasons.
+- **Trackers & ads blocking**: Aggressive, Standard or Disabled. Standard leaves
+  a site's own requests alone, like Brave.
+- **Upgrade connections to HTTPS**: HTTP requests are sent to HTTPS instead.
+  If the upgraded main page fails to load, Crust loads the HTTP address again.
+  Localhost is never upgraded.
+- **Block scripts**: script requests are stopped, and Chromium's per-site
+  JavaScript setting is turned off, which also stops inline scripts.
+- **Block cookies**: Cross-site (default), Block all, or Allow all, through
+  CEF's cookie access filter. With Block all, `document.cookie` is also emptied.
+- **Block fingerprinting**: a script that runs before the page's own scripts adds
+  deterministic per-host noise to Canvas 2D readback (`getImageData`,
+  `toDataURL`, `toBlob`) and Web Audio readback (`AudioBuffer.getChannelData`,
+  `AnalyserNode.getFloatFrequencyData`, `getByteFrequencyData`), rounds
+  `performance.now()` to 2 ms steps, and reports standard `navigator` and
+  `screen` values. Localhost skips default farbling unless explicitly enabled
+  per site, and font enumeration is unchanged.
+- **Block element**: highlights the element under the pointer, and a click asks
+  for an editable selector. The rule is saved as `host##selector` and hides the
+  element on later visits. **Clear blocked elements** removes a site's rules.
+
+**Global Shields settings** are at `crust://settings#shields` (also reachable via
+`crust://shields`): defaults, the bundled lists (`starter.txt`, `trackers.txt`,
+`annoyances.txt`, plus `aggressive.txt` in Aggressive mode, and any `.txt` files
+in the profile's `Filter Lists` folder), custom filters, per-site exceptions and
+blocked elements.
+
+Known limits:
+
+- The toast button's place is measured from the window edges, so it can overlap
+  other toolbar buttons if the toolbar layout changes, for example with many
+  pinned extensions.
+- An upgraded subresource that fails over HTTPS is not retried over HTTP.
+- Cosmetic rules are applied when the page starts loading, not before its first
+  paint.

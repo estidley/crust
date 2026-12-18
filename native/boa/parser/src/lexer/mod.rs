@@ -90,6 +90,15 @@ impl<R> Lexer<R> {
         self.cursor.set_strict(strict);
     }
 
+    /// Reads text that starts at `pos` and `linear_start` in its script.
+    pub(crate) fn set_start(
+        &mut self,
+        pos: boa_ast::Position,
+        linear_start: boa_ast::LinearPosition,
+    ) {
+        self.cursor.set_start(pos, linear_start);
+    }
+
     /// Returns if module mode is currently active.
     pub(super) const fn module(&self) -> bool {
         self.cursor.module()

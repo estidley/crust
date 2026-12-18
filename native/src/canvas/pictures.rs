@@ -72,7 +72,9 @@ pub fn find(
     };
     let element = node.and_then(|node| document.get_node(node)?.element_data());
     let shown = element.and_then(|element| match element.image_data()? {
-        ImageData::Raster(shown) => premultiplied(shown.data.data(), shown.width, shown.height),
+        ImageData::Raster(shown) => {
+            premultiplied(shown.pixels()?.data(), shown.width, shown.height)
+        }
         ImageData::Svg(_) => render(element.svg_data()?),
         ImageData::None => None,
     });

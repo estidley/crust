@@ -1,3 +1,4 @@
+use super::Origin;
 use crate::{
     JsString, SpannedSourceText,
     builtins::function::ThisMode,
@@ -27,6 +28,7 @@ pub(crate) struct FunctionCompiler {
     name_scope: Option<Scope>,
     spanned_source_text: SpannedSourceText,
     source_path: SourcePath,
+    origin: Option<Origin>,
 }
 
 impl FunctionCompiler {
@@ -44,6 +46,7 @@ impl FunctionCompiler {
             name_scope: None,
             spanned_source_text,
             source_path: SourcePath::None,
+            origin: None,
         }
     }
 
@@ -60,6 +63,12 @@ impl FunctionCompiler {
     }
 
     /// Indicate if the function is an arrow function.
+    /// Sets how the script of the function was analyzed and optimized.
+    pub(crate) const fn origin(mut self, origin: Option<Origin>) -> Self {
+        self.origin = origin;
+        self
+    }
+
     pub(crate) const fn arrow(mut self, arrow: bool) -> Self {
         self.arrow = arrow;
         self
@@ -141,6 +150,7 @@ impl FunctionCompiler {
             self.source_path,
         );
 
+        compiler.origin = self.origin;
         compiler.length = length;
         compiler.code_block_flags.set(
             CodeBlockFlags::HAS_PROTOTYPE_PROPERTY,
@@ -225,8 +235,6 @@ impl FunctionCompiler {
         compiler.params = parameters.clone();
         compiler.parameter_scope = scopes.parameter_scope();
 
-        let code = compiler.finish();
-
-        Gc::new(code)
+        Gc::new(compiler.finish())
     }
 }

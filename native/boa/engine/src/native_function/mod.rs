@@ -362,7 +362,10 @@ pub(crate) fn native_function_call(
     let _func = context.vm.stack.pop();
     let this = context.vm.stack.pop();
 
-    if let Some(function) = plain_function(obj, context) {
+    let plain = obj
+        .downcast_ref::<NativeFunctionObject>()
+        .and_then(|function| function.plain(context));
+    if let Some(function) = plain {
         let result = function(&this, args, context)?;
         context.vm.stack.push(result);
         return Ok(CallValue::Complete);
@@ -412,13 +415,14 @@ pub(crate) fn native_function_call(
     Ok(CallValue::Complete)
 }
 
-/// The function to call the short way, if it's one that can be.
-pub(crate) fn plain_function(object: &JsObject, context: &Context) -> Option<NativeFunctionPointer> {
-    let function = object.downcast_ref::<NativeFunctionObject>()?;
-    match function.f.inner {
-        // Errors come from the page that a function belongs to.
-        Inner::Plain(plain) if function.realm.as_ref() == Some(context.realm()) => Some(plain),
-        _ => None,
+impl NativeFunctionObject {
+    /// The function to call the short way, if it's one that can be.
+    pub(crate) fn plain(&self, context: &Context) -> Option<NativeFunctionPointer> {
+        match self.f.inner {
+            // Errors come from the page that a function belongs to.
+            Inner::Plain(plain) if self.realm.as_ref() == Some(context.realm()) => Some(plain),
+            _ => None,
+        }
     }
 }
 

@@ -602,8 +602,10 @@ impl Emitter<'_, '_> {
                 let arguments = [(I64, registers), (I64, at), (I64, count)];
                 self.interpreter(values, run::set_element as *const (), &arguments)?
             }
-            Instruction::Call { .. } => {
-                self.interpreter(values, run::call as *const (), &[(I64, at), (I64, count)])?
+            Instruction::Call { argument_count } => {
+                let arguments = self.long(u32::from(argument_count).into());
+                let arguments = [(I64, at), (I64, count), (I64, arguments)];
+                self.interpreter(values, run::call as *const (), &arguments)?
             }
             _ => self.interpreter(values, run::step as *const (), &[(I64, at), (I64, count)])?,
         };

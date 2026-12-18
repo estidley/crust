@@ -48,7 +48,7 @@ pub(in crate::parser) use {
     identifiers::{BindingIdentifier, LabelIdentifier},
     left_hand_side::LeftHandSideExpression,
     primary::object_initializer::{
-        AsyncGeneratorMethod, AsyncMethod, GeneratorMethod, PropertyName,
+        AsyncGeneratorMethod, AsyncMethod, GeneratorMethod, PropertyDefinition, PropertyName,
     },
 };
 

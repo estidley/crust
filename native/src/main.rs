@@ -10,10 +10,13 @@ mod cookies;
 mod crypto;
 mod database;
 mod dialogs;
+mod internal;
 mod media;
 mod memory;
 mod net;
 mod page;
+mod qr;
+mod settings;
 mod shelf;
 mod tools;
 mod wasm;
@@ -31,6 +34,7 @@ use dioxus_native::winit::window::Theme;
 use dioxus_native::{DioxusDocument, LogicalSize, WindowAttributes};
 use linebender_resource_handle::Blob;
 use net::{Net, Parts};
+use settings::Store;
 use shelf::Shelves;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -50,6 +54,10 @@ const GRAPHICS: &str = "WGPU_BACKEND";
 #[derive(Clone)]
 pub struct First(Option<Url>);
 
+/// Whether this window was launched in Incognito mode.
+#[derive(Clone, Copy)]
+pub struct Incognito(pub bool);
+
 fn main() {
     if env::var_os(GRAPHICS).is_none() && has_vulkan() {
         // SAFETY: nothing else runs yet that could read it at the same time.
@@ -63,13 +71,16 @@ fn main() {
     let runtime = Runtime::new().expect("Windows can start threads");
     let _inside = runtime.enter();
 
+    let incognito = env::args().any(|arg| arg == "--incognito");
     let folder = profile();
     if let Some(folder) = &folder {
         // Without it Crust still works, it just forgets.
         let _ = fs::create_dir_all(folder);
     }
+    let store = Arc::new(Store::open(folder.as_deref()));
+    let search = store.settings().search;
     let first = env::args().skip(1).find(|arg| !arg.starts_with("--"));
-    let first = First(first.map(|text| address::read(&text)));
+    let first = First(first.map(|text| address::read_with_search(&text, &search)));
 
     let events = create_default_event_loop();
     let (proxy, queue) = BlitzShellProxy::new(events.create_proxy());
@@ -92,9 +103,12 @@ fn main() {
     let bullets = Blob::new(Arc::new(BULLET_FONT) as _);
     fonts.collection.register_fonts(bullets, None);
 
+    let shelf_dir = if incognito { None } else { folder.as_deref() };
     let window = VirtualDom::new(window::Window);
     window.provide_root_context(net);
-    window.provide_root_context(Arc::new(Shelves::open(folder.as_deref())));
+    window.provide_root_context(Arc::new(Shelves::open(shelf_dir)));
+    window.provide_root_context(store);
+    window.provide_root_context(Incognito(incognito));
     window.provide_root_context(fonts.clone());
     window.provide_root_context(first);
 
@@ -108,8 +122,13 @@ fn main() {
             ..Default::default()
         },
     );
+    let title = if incognito {
+        "Crust (Incognito)"
+    } else {
+        "Crust"
+    };
     let looks = WindowAttributes::default()
-        .with_title("Crust")
+        .with_title(title)
         .with_window_icon(icon())
         .with_surface_size(LogicalSize::new(1280, 860))
         .with_min_surface_size(LogicalSize::new(480, 320))

@@ -1,9 +1,10 @@
 //! Turns an address into a page that can be shown and used.
 
-use crate::address::{BOOKMARKS, HISTORY, NEW_TAB};
 use crate::bridge::{Mail, Mailbox, Wish};
+use crate::internal;
 use crate::net::{Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web};
-use crate::shelf::{Entry, Shelves};
+use crate::settings::Store;
+use crate::shelf::Shelves;
 use blitz_dom::{
     DocGuard, DocGuardMut, Document, DocumentConfig, FontContext, StyleThreading,
     UserAgentStylesheet,
@@ -52,11 +53,6 @@ const MOST_SAVED: usize = 10_000_000;
 /// How long after a click or a key a page may open another tab.
 const CLICK_LASTS: Duration = Duration::from_secs(3);
 
-const HOME: &str = include_str!("home.html");
-const LOGO: &str = include_str!("../../assets/brand/crust.svg");
-/// How many bookmarks fit nicely on the new tab page.
-const HOME_BOOKMARKS: usize = 12;
-
 /// What a page asks the window to do.
 pub enum Order {
     Open {
@@ -76,6 +72,7 @@ pub enum Order {
         turn: u64,
         title: String,
     },
+    RefreshChrome,
 }
 
 /// Takes orders from the page in a tab to the window.
@@ -86,6 +83,7 @@ pub struct Orders(pub UnboundedSender<(u64, Order)>);
 pub struct Surroundings {
     pub net: Arc<Net>,
     pub shelves: Arc<Shelves>,
+    pub store: Arc<Store>,
     pub fonts: FontContext,
     pub view: Viewport,
     pub shell: Arc<dyn ShellProvider>,
@@ -173,8 +171,16 @@ pub struct Loaded {
 pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> Loaded {
     let asked = request.url.clone();
     if asked.scheme() == "crust" {
-        let html = own_page(asked.as_str(), &around.shelves);
-        return build(asked, &html, true, around).await;
+        let reply =
+            internal::handle(&asked, &around.store, &around.shelves, around.net.stopped()).await;
+        if reply.chrome_changed {
+            let _ = around.orders.0.send((around.tab, Order::RefreshChrome));
+        }
+        let target_url = reply
+            .canonical_url
+            .and_then(|u| Url::parse(&u).ok())
+            .unwrap_or(asked);
+        return build(target_url, &reply.html, true, around).await;
     }
     match around.net.visit(request, from).await {
         Ok(reply) => build(reply.url.clone(), &as_html(&reply), true, around).await,
@@ -512,47 +518,6 @@ fn as_html(reply: &Reply) -> String {
     }
 }
 
-fn own_page(address: &str, shelves: &Shelves) -> String {
-    match address {
-        NEW_TAB => {
-            let bookmarks = shelves.bookmarks();
-            let links = bookmarks.iter().take(HOME_BOOKMARKS).map(link);
-            HOME.replace("{logo}", LOGO)
-                .replace("{bookmarks}", &links.collect::<String>())
-        }
-        HISTORY => list("History", &shelves.visits()),
-        BOOKMARKS => list("Bookmarks", &shelves.bookmarks()),
-        _ => message("Crust has no page with that name", address),
-    }
-}
-
-fn link(entry: &Entry) -> String {
-    let name = match entry.title.trim() {
-        "" => &entry.url,
-        title => title,
-    };
-    format!("<a href='{}'>{}</a>", escape(&entry.url), escape(name))
-}
-
-fn list(title: &str, entries: &[Entry]) -> String {
-    let rows = entries.iter().map(|entry| {
-        let address = escape(&entry.url);
-        format!("<p>{}<br><small>{address}</small></p>", link(entry))
-    });
-    let rows = rows.collect::<String>();
-    let rows = if rows.is_empty() {
-        "<p>Nothing here yet.</p>"
-    } else {
-        &rows
-    };
-    format!(
-        "<title>{title}</title><style>a{{color:#FFD58B;text-decoration:none}}\
-         small{{color:#B79A88}}p{{margin:0 0 14px;overflow:hidden;white-space:nowrap}}</style>\
-         <body style='margin:0;padding:40px 12vw;background:#261C19;color:#FFF6E9;\
-         font-family:Segoe UI,sans-serif'><h1 style='font-weight:600'>{title}</h1>{rows}"
-    )
-}
-
 fn problem(url: &Url, error: &Failure) -> String {
     let site = url.host_str().unwrap_or(url.as_str());
     message(&format!("Crust can't open {site}"), &error.to_string())
@@ -584,7 +549,7 @@ mod tests {
         assert!(!page.contains("<script>") && !page.contains("' onload='x"));
         let url = "https://a.test/?'><script>".to_owned();
         let title = "<script>".to_owned();
-        let page = list("History", &[Entry { url, title }]);
+        let page = message(&title, &url);
         assert!(!page.contains("<script>") && !page.contains("?'>"));
     }
 }

@@ -5,6 +5,7 @@ mod app;
 mod cdm;
 mod defaults;
 mod filter;
+mod os;
 mod profile;
 mod relaunch;
 
@@ -35,6 +36,11 @@ pub unsafe extern "C" fn RunWinMain(
     if code >= 0 {
         return code;
     }
+
+    if let Some(code) = os::handle_cli() {
+        return code;
+    }
+    os::ensure_registered_for_normal_launch();
 
     let Some(profile) = profile::folder() else {
         return 1;

@@ -120,7 +120,7 @@ Started
 
 Still needed
 
-- [ ] Make Crust the default browser, and start it with Windows.
+- [ ] Make Crust the default browser, and start it with Windows. *Antigravity, branch `windows-integration`*
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*

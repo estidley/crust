@@ -22,14 +22,14 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::task::Context;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Browser features the script engine doesn't have yet. One function around
 /// them all, so pages can't reach what they share. Heavy optional APIs
-/// (`WebAssembly`, `crypto.subtle`, `indexedDB`) load on first access via `lazy_apis.js`.
+/// (`WebAssembly`, `crypto.subtle`, `indexedDB`, `canvas` / `WebGL`) load on first access via `lazy_apis.js`.
 const WEB: &str = concat!(
     "(() => { \"use strict\";\n",
     include_str!("web/start.js"),
@@ -41,7 +41,6 @@ const WEB: &str = concat!(
     include_str!("web/browser.js"),
     include_str!("web/worker.js"),
     include_str!("web/lazy_apis.js"),
-    include_str!("web/canvas.js"),
     include_str!("web/media.js"),
     "})();",
 );
@@ -62,6 +61,8 @@ const WORKER_WEB: &str = concat!(
 const MOST_LOOPS: u64 = 50_000_000;
 /// What one site may save, in bytes.
 const MOST_SAVED: usize = 10_000_000;
+/// How much a page may allocate before it collects its garbage when it has nothing to do.
+const IDLE_GARBAGE: usize = 1 << 20;
 
 /// How long after a click or a key a page may open another tab.
 const CLICK_LASTS: Duration = Duration::from_secs(3);
@@ -276,6 +277,13 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         window: shell,
         asked: AtomicU64::new(0),
     });
+    static PAGE_CSS: LazyLock<UserAgentStylesheet> =
+        LazyLock::new(|| UserAgentStylesheet::parse(include_str!("web/page.css")));
+    let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet(), PAGE_CSS.clone()];
+    let hiding = net.hiding_rules(&url);
+    if !hiding.is_empty() {
+        ua_stylesheets.push(UserAgentStylesheet::parse(&hiding));
+    }
     let config = DocumentConfig {
         viewport: Some(view),
         base_url: Some(url.to_string()),
@@ -284,11 +292,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         shell_provider: Some(Arc::clone(&shell)),
         html_parser_provider: Some(Arc::new(HtmlProvider)),
         font_ctx: Some(fonts),
-        ua_stylesheets: vec![
-            UserAgentStylesheet::default_sheet(),
-            UserAgentStylesheet::parse(include_str!("web/page.css")),
-            UserAgentStylesheet::parse(&net.hiding_rules(&url)),
-        ],
+        ua_stylesheets,
         style_threading: StyleThreading::Parallel,
         ..Default::default()
     };
@@ -693,6 +697,9 @@ impl Document for Page {
         let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
         if ran {
             self.after_scripts();
+        } else if !changed {
+            // Without this, garbage left by page load stays until enough new allocations happen.
+            boa_gc::collect_when_idle(IDLE_GARBAGE);
         }
         ran || changed
     }

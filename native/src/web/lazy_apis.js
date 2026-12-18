@@ -65,13 +65,17 @@
         }
     }
 
-    if (worker) {
-        let canvasLoaded = false;
-        const loadWorkerCanvas = () => {
-            if (canvasLoaded) return;
-            canvasLoaded = true;
-            const bundle = tools.canvasWorker();
-            bundle.script(
+    const refuse = () => { throw new TypeError("Illegal constructor"); };
+    /** `media.js` sets this on pages to provide video frames to `canvas.js`. */
+    let frameOf = () => null;
+    let canvasApi = null;
+    const loadCanvas = () => {
+        if (!canvasApi) {
+            if (!worker) {
+                for (const name of ["getContext", "toDataURL", "toBlob"]) delete elementProto[name];
+            }
+            const bundle = tools.canvas();
+            canvasApi = bundle.script(
                 { canvas: () => bundle.draw },
                 add,
                 extend,
@@ -84,28 +88,43 @@
                 toBytes,
                 toLetters,
                 contents,
-                () => null,
-                () => {},
-                null,
+                typeof sizeOf === "function" ? sizeOf : () => null,
+                typeof elementProto !== "undefined" ? elementProto : null,
+                () => frameOf,
             );
+        }
+        return canvasApi;
+    };
+    if (!worker) {
+        const noticedBeforeCanvas = noticed;
+        noticed = (element, key) => {
+            noticedBeforeCanvas(element, key);
+            canvasApi?.onNoticed?.(element, key);
         };
-        for (const name of [
-            "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "ImageBitmap",
-            "ImageBitmapRenderingContext", "createImageBitmap", "ImageData", "Path2D",
-            "CanvasGradient", "CanvasPattern", "TextMetrics",
-            "WebGLObject", "WebGLRenderingContext", "WebGL2RenderingContext",
-            "WebGLBuffer", "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer",
-            "WebGLProgram", "WebGLShader", "WebGLVertexArrayObject", "WebGLSampler",
-            "WebGLQuery", "WebGLTransformFeedback", "WebGLUniformLocation",
-            "WebGLActiveInfo", "WebGLShaderPrecisionFormat", "WebGLSync",
-            "WebGLContextEvent",
-        ]) {
-            if (missing(name)) {
-                Object.defineProperty(globalThis, name, {
-                    configurable: true,
-                    get() { loadWorkerCanvas(); return globalThis[name]; },
-                    set(value) { add(name, value); },
-                });
-            }
+        extend(elementProto, {
+            getContext(kind, options) { loadCanvas(); return this.getContext(kind, options); },
+            toDataURL(kind, quality) { loadCanvas(); return this.toDataURL(kind, quality); },
+            toBlob(done, kind, quality) { loadCanvas(); return this.toBlob(done, kind, quality); },
+        });
+    }
+    const canvasGlobals = [
+        ...(!worker ? ["CanvasRenderingContext2D"] : []),
+        "OffscreenCanvas", "OffscreenCanvasRenderingContext2D", "ImageBitmap",
+        "ImageBitmapRenderingContext", "createImageBitmap", "ImageData", "Path2D",
+        "CanvasGradient", "CanvasPattern", "TextMetrics",
+        "WebGLObject", "WebGLRenderingContext", "WebGL2RenderingContext",
+        "WebGLBuffer", "WebGLTexture", "WebGLFramebuffer", "WebGLRenderbuffer",
+        "WebGLProgram", "WebGLShader", "WebGLVertexArrayObject", "WebGLSampler",
+        "WebGLQuery", "WebGLTransformFeedback", "WebGLUniformLocation",
+        "WebGLActiveInfo", "WebGLShaderPrecisionFormat", "WebGLSync",
+        "WebGLContextEvent",
+    ];
+    for (const name of canvasGlobals) {
+        if (missing(name)) {
+            Object.defineProperty(globalThis, name, {
+                configurable: true,
+                get() { loadCanvas(); return globalThis[name]; },
+                set(value) { add(name, value); },
+            });
         }
     }

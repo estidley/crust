@@ -76,8 +76,6 @@
 
     /** What can be drawn: its pixels, and their size. Nothing, if it isn't there yet. */
     const pictures = new WeakMap();
-    /** `media.js` knows what a video shows. */
-    let frameOf = () => null;
     const drawable = (thing) => {
         if (isCanvas(thing)) {
             const known = contexts.get(thing);
@@ -89,7 +87,7 @@
             if (!bitmaps.get(thing)) throw broken("The picture is closed");
             return { pixels: bitmaps.get(thing), width: thing.width, height: thing.height, keeps: plainBitmaps.has(thing) ? 2 : 1 };
         }
-        if (thing?.localName === "video") return frameOf(thing);
+        if (thing?.localName === "video") return getFrameOf()(thing);
         if (thing?.localName !== "img") throw new TypeError("This can't be drawn");
         let known = pictures.get(thing);
         if (!known) {
@@ -104,46 +102,14 @@
         }
         return known;
     };
-    if (!worker) {
-        const noticedBefore = noticed;
-        noticed = (element, key) => {
-            noticedBefore(element, key);
-            if (key === "src" || key === "crossorigin") pictures.delete(element);
-            else if ((key === "width" || key === "height") && contexts.has(element)) {
-                const known = contexts.get(element);
-                known.size = sizeOfCanvas(element);
-                resizeSheet(known, ...known.size);
-            }
-        };
-
-        // --- Sizes of elements ---
-        for (const [name, normal] of [["width", 300], ["height", 150]]) {
-            const shown = name === "width" ? "offsetWidth" : "offsetHeight";
-            const natural = name === "width" ? "naturalWidth" : "naturalHeight";
-            Object.defineProperty(elementProto, name, {
-                configurable: true,
-                get() {
-                    switch (this.localName) {
-                        case "canvas": return sizeIn(this, name, normal);
-                        case "img": return (this.isConnected && this[shown]) || sizeIn(this, name, this[natural]);
-                        case "video": case "source": return sizeIn(this, name, 0);
-                        case "iframe": case "embed": case "object": case "table": case "td": case "th": case "col": case "hr": case "pre":
-                            return this.getAttribute(name) ?? "";
-                        default: return undefined;
-                    }
-                },
-                set(value) {
-                    if (/^(canvas|img|video|source)$/.test(this.localName)) {
-                        // Numbers wrap around here, and the ones that are too large count as missing.
-                        const size = Number(value) >>> 0;
-                        this.setAttribute(name, String(size < 2 ** 31 ? size : this.localName === "canvas" ? normal : 0));
-                    }
-                    else if (/^(iframe|embed|object|table|td|th|col|hr|pre)$/.test(this.localName)) this.setAttribute(name, String(value));
-                    else Object.defineProperty(this, name, { value, writable: true, configurable: true, enumerable: true });
-                },
-            });
+    const onNoticed = !worker ? (element, key) => {
+        if (key === "src" || key === "crossorigin") pictures.delete(element);
+        else if ((key === "width" || key === "height") && contexts.has(element)) {
+            const known = contexts.get(element);
+            known.size = sizeOfCanvas(element);
+            resizeSheet(known, ...known.size);
         }
-    }
+    } : null;
 
     // --- Fonts ---
     const fontParts = new RegExp([
@@ -515,3 +481,4 @@
         if (options.premultiplyAlpha === "none") plainBitmaps.add(made);
         return made;
     });
+    return { drawable, onNoticed };

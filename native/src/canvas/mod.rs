@@ -1295,36 +1295,29 @@ pub fn function(name: &str, length: usize, work: Work, context: &Context) -> JsF
         .build()
 }
 
-const WORKER_CANVAS_SCRIPT: &str = concat!(
-    "(function(tools, add, extend, later, worker, document, album, fpBlock, fpSeed, toBytes, toLetters, contents, sizeOf, noticed, elementProto) { \"use strict\";\n",
+const CANVAS_SCRIPT: &str = concat!(
+    "(function(tools, add, extend, later, worker, document, album, fpBlock, fpSeed, toBytes, toLetters, contents, sizeOf, elementProto, getFrameOf) { \"use strict\";\n",
     include_str!("../web/canvas.js"),
     "\n})",
 );
 
-/// Adds lazy loaders for `web/canvas.js` and its 2D/WebGL backing functions.
-/// Workers that never touch canvas skip creating ~145 native functions and 4 prototypes.
+/// Adds a lazy loader for `web/canvas.js` and its 2D/WebGL backing functions.
+/// Pages and workers that never touch canvas skip ~145 native functions, 4 prototypes, and 29 KB of JS.
 pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
     let loader = function(
         "canvas",
-        0,
-        |_, _, context| build_canvas_tools(context),
-        context,
-    );
-    tools.set(js_string!("canvas"), loader, true, context)?;
-    let worker_loader = function(
-        "canvasWorker",
         0,
         |_, _, context| {
             let draw = build_canvas_tools(context)?;
             let bundle = JsObject::with_null_proto();
             bundle.set(js_string!("draw"), draw, true, context)?;
-            let script = context.eval(Source::from_bytes(WORKER_CANVAS_SCRIPT))?;
+            let script = context.eval(Source::from_bytes(CANVAS_SCRIPT))?;
             bundle.set(js_string!("script"), script, true, context)?;
             Ok(bundle.into())
         },
         context,
     );
-    tools.set(js_string!("canvasWorker"), worker_loader, true, context)?;
+    tools.set(js_string!("canvas"), loader, true, context)?;
     Ok(())
 }
 

@@ -23,10 +23,10 @@ less memory.
 
 | Goal | State |
 |---|---|
-| Script speed | Reached: 56 ms, and 57 in Chromium, in the latest measurement, though rounds differ by 10 ms |
-| Window opens | Reached: 100 ms. The first page is done later than in Chromium, though: 838 ms against 604 |
+| Script speed | Reached: 55 ms, and 62 in Chromium, in the latest measurement |
+| Window opens | Reached: 73 ms (against 250 in Chromium). The first page is done later than in Chromium, though: 708 ms against 458 |
 | Page features | Reached: 27 of 27 |
-| Memory | Better on simple pages. A GitHub page needs 230 MB, Chromium 224 MB, and a page with workers 157 MB, Chromium 142 MB |
+| Memory | Better on simple pages (19–23 MB less) and on a page with workers (128 MB against 144 MB in Chromium). A GitHub page needs 229 MB, Chromium 224 MB |
 
 [The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
 list of what doesn't work yet. Read the part about pages sharing one process
@@ -70,9 +70,7 @@ Antigravity, this part is for you, and for any other agent new to Crust.
      making Crust the default browser; a test for each thing Chrome brings.
    - The all-Rust version: `alert`, `confirm` and `prompt`; `import.meta.url`;
      Web Crypto.
-3. Leave these alone unless you've agreed otherwise: memory on heavy pages
-   (Claude, branch `lighter-workers`), and Grok's open pull requests #1, #3,
-   #4, #5 and #6.
+3. Open branches / pull requests: none currently open (PRs #1, #3, #4, #6, #7–#13 and `lighter-workers` are merged into `main`; PR #5 was superseded and its non-overlapping module cleanup + worker `FontContext` sharing were cherry-picked in `cc9eb5e`).
 
 The rules, for every agent:
 
@@ -153,20 +151,24 @@ Still needed
 The goal: as fast and as correct as the Chromium version, a window in 0.1 seconds,
 and less memory.
 
-- [x] Script speed even with Chromium: 56 ms against 57. *Claude*
-- [x] The window opens in 100 ms. *Claude*
+- [x] Script speed even with Chromium: 55 ms against 62. *Claude & Antigravity*
+- [x] The window opens in under 100 ms (73 ms against 250 in Chromium). *Claude & Antigravity*
 - [x] 27 of 27 page features, 46 of 46 behaviors. *Claude*
-- [x] Less memory than Chromium on simple pages. *Claude*
+- [x] Less memory than Chromium on simple pages (104–124 MB against 124–143 MB). *Claude & Antigravity*
 - [x] Workers collect their garbage when idle, and `JSON.parse` keeps no names. *Grok, PR #2*
 - [x] Functions compiled on their first call, and script text kept in one byte a
       letter where it can be. *Claude*
 - [x] Methods compiled on their first call. *Claude*
-- [ ] A GitHub page with as little memory as Chromium: 230 MB against 224. *Claude*
-- [ ] A page with workers with as little memory as Chromium: 157 MB against 142.
-      Each worker costs about 6 MB, for a document of its own and the web shim.
+- [x] A page with workers with as little memory as Chromium: 128 MB against 144 MB
+      (workers skip the UA stylesheet, share `FontContext`, run a DOM-free `WORKER_WEB`
+      shim, and load geometry/`WebAssembly`/`crypto.subtle`/`indexedDB`/`canvas` lazily;
+      SegmentHeap + boxed `CodeBlock` globals + idle page GC). *Claude & Antigravity*
+- [x] Drop unlinked failed ES modules and share worker `FontContext` (`Module::is_unlinked()`
+      / `BlitzModuleLoader::drop_unlinked()` + `boa_gc::force_collect()`, plus shared worker
+      `FontContext` from PR #5 `share-source-text`, cherry-picked in `cc9eb5e`). *Grok & Antigravity*
+- [ ] A GitHub page with as little memory as Chromium: 229 MB against 224 MB (down from 271 MB). *Claude & Antigravity*
 - [ ] Faster scripts that use objects: calling methods and making objects take
       100 to 200 times longer than in Chromium. See [below](#2-make-more-kinds-of-scripts-fast).
-- [ ] Less script memory on the GitHub page. *Grok, PR #5 (`share-source-text`, open).* Overlaps with `main`'s 1-byte source text; remaining non-overlapping pieces are `Module::is_unlinked()` / `BlitzModuleLoader::drop_unlinked()` cleanup on rejected `eval_module` and shared worker `FontContext`. Cherry-pick those if wanted, or close PR #5.
 
 Browser features that work
 
@@ -281,23 +283,24 @@ measure something. Use a release build, and let nothing compile meanwhile.
 
 ### 1. Use less memory on heavy pages
 
-The GitHub page is the one to measure: 230 MB here, 224 MB in Chromium. The
-`worker` page needs 157 MB, and 142 MB in Chromium.
+The GitHub page is the one to measure: 229 MB here, 224 MB in Chromium. The
+`worker` page now beats Chromium at 128 MB against 144 MB.
 
 Already done: pictures keep only their file until they are painted, and their
 pixels go two seconds after they leave the screen (`blitz/dom/src/node/raster.rs`).
 The window prepares one kind of smoothing instead of three (`vello-window`).
-Workers collect their garbage when they are idle, and `JSON.parse` doesn't keep
-the names it reads. Functions and methods are compiled on their first call, and the text of
+Workers and idle pages collect their garbage when they are idle, and `JSON.parse` doesn't keep
+the names it reads. Functions and methods are compiled on their first call, the text of
 scripts takes one byte a letter where it can
-(`boa/engine/src/bytecompiler/lazy.rs`, `boa/engine/src/spanned_source_text.rs`).
+(`boa/engine/src/bytecompiler/lazy.rs`, `boa/engine/src/spanned_source_text.rs`),
+`CodeBlock` global declarations are boxed, Windows SegmentHeap is requested in the
+manifest, workers skip the UA stylesheet / share `FontContext` / run DOM-free
+`WORKER_WEB`, and geometry / `WebAssembly` / `crypto.subtle` / `indexedDB` / `canvas`
+load on first access.
 
 What's left, largest first:
 
 - **Style sheets, about 19 MB.**
-- **Workers, about 6 MB each.** About 2 MB go to a page document of its own, which
-  a worker doesn't need, and 2 to 4 MB to running the web shim, most of which is
-  for pages, not workers. Collecting garbage afterwards frees nothing.
 - **The graphics driver, about 60 MB on every page.** Most of a blank page's
   memory. On a first start after a new build the driver compiles its shaders
   again, and a blank page needs about 270 MB once.

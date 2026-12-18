@@ -30,10 +30,10 @@ starter list, and takes more lists from its profile folder.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/charts/measurements-dark.svg">
-  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 285 ms, all-Rust version 100 ms. First page is done: 604 ms and 838 ms. Script test: 57 ms and 56 ms. Memory: example.com 122 and 109 MB; Hacker News 128 and 113 MB; The Rust book 140 and 130 MB; A GitHub page 224 and 230 MB; A page with workers 142 and 157 MB.">
+  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 250 ms, all-Rust version 73 ms. First page is done: 458 ms and 708 ms. Script test: 62 ms and 55 ms. Memory: example.com 124 and 104 MB; Hacker News 129 and 106 MB; The Rust book 143 and 124 MB; A GitHub page 224 and 229 MB; A page with workers 144 and 128 MB.">
 </picture>
 
-Measured on 17 December 2026 on one Windows 11 computer, with release builds, fresh
+Measured on 18 December 2026 on one Windows 11 computer, with release builds, fresh
 profiles and a window of 1280 by 900. The browsers took turns, one at a time.
 Each number is the middle of 15 rounds for time, and of 3
 for memory. Memory is what Crust's processes use on their own.

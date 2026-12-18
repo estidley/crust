@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 486" width="760" height="486" role="img" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
-<title>Both versions of Crust, measured on 2026-12-17</title>
+<title>Both versions of Crust, measured on 2026-12-18</title>
 <rect x="170" y="4" width="12" height="12" rx="3" fill="#5b8fd0"/>
 <text x="188" y="14" fill="#f0f6fc" font-size="14">Chromium version</text>
 <rect x="330" y="4" width="12" height="12" rx="3" fill="#d9742b"/>
@@ -7,46 +7,46 @@
 <text x="760" y="14" fill="#9198a1" font-size="14" text-anchor="end">Shorter is better</text>
 <text x="0" y="46" fill="#f0f6fc" font-size="16" font-weight="600">Time</text>
 <text x="158" y="88.0" fill="#9198a1" font-size="14" text-anchor="end">Window opens</text>
-<path fill="#5b8fd0" d="M170 68h166.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-166.0z"/>
-<text x="348" y="80" fill="#f0f6fc" font-size="13">285 ms</text>
-<path fill="#d9742b" d="M170 84h55.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-55.7z"/>
-<text x="238" y="96" fill="#f0f6fc" font-size="13">100 ms</text>
+<path fill="#5b8fd0" d="M170 68h172.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-172.6z"/>
+<text x="355" y="80" fill="#f0f6fc" font-size="13">250 ms</text>
+<path fill="#d9742b" d="M170 84h47.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-47.6z"/>
+<text x="230" y="96" fill="#f0f6fc" font-size="13">73 ms</text>
 <text x="158" y="134.0" fill="#9198a1" font-size="14" text-anchor="end">First page is done</text>
-<path fill="#5b8fd0" d="M170 114h356.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-356.4z"/>
-<text x="538" y="126" fill="#f0f6fc" font-size="13">604 ms</text>
+<path fill="#5b8fd0" d="M170 114h319.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-319.4z"/>
+<text x="501" y="126" fill="#f0f6fc" font-size="13">458 ms</text>
 <path fill="#d9742b" d="M170 130h496.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-496.0z"/>
-<text x="678" y="142" fill="#f0f6fc" font-size="13">838 ms</text>
+<text x="678" y="142" fill="#f0f6fc" font-size="13">708 ms</text>
 <text x="158" y="180.0" fill="#9198a1" font-size="14" text-anchor="end">Script test</text>
-<path fill="#5b8fd0" d="M170 160h30.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-30.0z"/>
-<text x="212" y="172" fill="#f0f6fc" font-size="13">57 ms</text>
-<path fill="#d9742b" d="M170 176h29.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-29.4z"/>
-<text x="211" y="188" fill="#f0f6fc" font-size="13">56 ms</text>
+<path fill="#5b8fd0" d="M170 160h39.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-39.8z"/>
+<text x="222" y="172" fill="#f0f6fc" font-size="13">62 ms</text>
+<path fill="#d9742b" d="M170 176h34.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-34.8z"/>
+<text x="217" y="188" fill="#f0f6fc" font-size="13">55 ms</text>
 <path stroke="#3d444d" d="M169.5 60V198"/>
 <text x="0" y="234" fill="#f0f6fc" font-size="16" font-weight="600">Memory</text>
 <text x="158" y="276.0" fill="#9198a1" font-size="14" text-anchor="end">example.com</text>
-<path fill="#5b8fd0" d="M170 256h261.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-261.2z"/>
-<text x="443" y="268" fill="#f0f6fc" font-size="13">122 MB</text>
-<path fill="#d9742b" d="M170 272h233.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-233.0z"/>
-<text x="415" y="284" fill="#f0f6fc" font-size="13">109 MB</text>
+<path fill="#5b8fd0" d="M170 256h266.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-266.7z"/>
+<text x="449" y="268" fill="#f0f6fc" font-size="13">124 MB</text>
+<path fill="#d9742b" d="M170 272h223.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-223.1z"/>
+<text x="405" y="284" fill="#f0f6fc" font-size="13">104 MB</text>
 <text x="158" y="322.0" fill="#9198a1" font-size="14" text-anchor="end">Hacker News</text>
-<path fill="#5b8fd0" d="M170 302h274.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-274.3z"/>
-<text x="456" y="314" fill="#f0f6fc" font-size="13">128 MB</text>
-<path fill="#d9742b" d="M170 318h241.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-241.7z"/>
-<text x="424" y="330" fill="#f0f6fc" font-size="13">113 MB</text>
+<path fill="#5b8fd0" d="M170 302h277.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-277.7z"/>
+<text x="460" y="314" fill="#f0f6fc" font-size="13">129 MB</text>
+<path fill="#d9742b" d="M170 318h227.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-227.4z"/>
+<text x="409" y="330" fill="#f0f6fc" font-size="13">106 MB</text>
 <text x="158" y="368.0" fill="#9198a1" font-size="14" text-anchor="end">The Rust book</text>
-<path fill="#5b8fd0" d="M170 348h300.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-300.3z"/>
-<text x="482" y="360" fill="#f0f6fc" font-size="13">140 MB</text>
-<path fill="#d9742b" d="M170 364h278.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-278.6z"/>
-<text x="461" y="376" fill="#f0f6fc" font-size="13">130 MB</text>
+<path fill="#5b8fd0" d="M170 348h308.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-308.2z"/>
+<text x="490" y="360" fill="#f0f6fc" font-size="13">143 MB</text>
+<path fill="#d9742b" d="M170 364h266.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-266.7z"/>
+<text x="449" y="376" fill="#f0f6fc" font-size="13">124 MB</text>
 <text x="158" y="414.0" fill="#9198a1" font-size="14" text-anchor="end">A GitHub page</text>
-<path fill="#5b8fd0" d="M170 394h483.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-483.0z"/>
-<text x="665" y="406" fill="#f0f6fc" font-size="13">224 MB</text>
+<path fill="#5b8fd0" d="M170 394h485.1a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-485.1z"/>
+<text x="667" y="406" fill="#f0f6fc" font-size="13">224 MB</text>
 <path fill="#d9742b" d="M170 410h496.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-496.0z"/>
-<text x="678" y="422" fill="#f0f6fc" font-size="13">230 MB</text>
+<text x="678" y="422" fill="#f0f6fc" font-size="13">229 MB</text>
 <text x="158" y="460.0" fill="#9198a1" font-size="14" text-anchor="end">A page with workers</text>
-<path fill="#5b8fd0" d="M170 440h304.7a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-304.7z"/>
-<text x="487" y="452" fill="#f0f6fc" font-size="13">142 MB</text>
-<path fill="#d9742b" d="M170 456h337.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-337.3z"/>
-<text x="519" y="468" fill="#f0f6fc" font-size="13">157 MB</text>
+<path fill="#5b8fd0" d="M170 440h310.4a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-310.4z"/>
+<text x="492" y="452" fill="#f0f6fc" font-size="13">144 MB</text>
+<path fill="#d9742b" d="M170 456h275.5a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-275.5z"/>
+<text x="457" y="468" fill="#f0f6fc" font-size="13">128 MB</text>
 <path stroke="#3d444d" d="M169.5 248V478"/>
 </svg>

@@ -128,7 +128,7 @@ each time.
   crashes or hangs takes all of Crust with it. It also ignores a site's content
   security policy. **Don't sign in to anything important with it.**
 
-**How it compares.** Measured on 17 December 2026, on one Windows 11 computer.
+**How it compares.** Measured on 18 December 2026, on one Windows 11 computer.
 One browser at a time, fresh profiles, the same pages, and a window of 1280 by
 900. Each number is the middle of 15 rounds for time and 3 for
 memory, taken with `tools/compare/measure.py`.
@@ -136,28 +136,28 @@ memory, taken with `tools/compare/measure.py`.
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | 27 | 27 |
-| Script speed test | 57 ms | **56 ms** |
+| Script speed test | 62 ms | **55 ms** |
 | WebGL, 3,000 cubes | **165 frames a second** | 120 |
-| Window opens | 285 ms | **100 ms** |
-| Memory, example.com | 122 MB | **109 MB** |
-| Memory, Hacker News | 128 MB | **113 MB** |
-| Memory, the Rust book | 140 MB | **130 MB** |
-| Memory, a GitHub page | **224 MB** | 230 MB |
-| Memory, a page with workers | **142 MB** | 157 MB |
-| Size on disk | 423 MB | **85 MB** |
+| Window opens | 250 ms | **73 ms** |
+| Memory, example.com | 124 MB | **104 MB** |
+| Memory, Hacker News | 129 MB | **106 MB** |
+| Memory, the Rust book | 143 MB | **124 MB** |
+| Memory, a GitHub page | **224 MB** | 229 MB |
+| Memory, a page with workers | 144 MB | **128 MB** |
+| Size on disk | 438 MB | **82 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in later. `src/app.rs` does this. The first page, a local test page, is done after
-838 ms here and 604 ms in Chromium. While the computer is busy the window takes
+708 ms here and 458 ms in Chromium. While the computer is busy the window takes
 closer to 0.2 seconds. The first start after a break is slower, at 0.4 seconds for
 this version and up to 1.3 seconds for Chromium. The first start after a new build
 needs far more memory, about 270 MB on a blank page, because the graphics driver
 compiles its shaders again.
 
 The script test has five parts, and each version wins some. This one is faster at
-long loops (20 ms against 29) and sorting (10 against 17). Chromium is faster at
-building text (6 ms against 13) and changing the page (2 against 10). Single
-rounds took between 53 and 64 ms here, and between 55 and 68 in Chromium. Scripts that
+long loops (20 ms against 30) and sorting (9 against 18). Chromium is faster at
+building text (8 ms against 13) and changing the page (2 against 11). Single
+rounds took between 54 and 63 ms here, and between 58 and 73 in Chromium. Scripts that
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 
@@ -209,6 +209,19 @@ changed. The speed test stayed even: 56 ms here, 58 in Chromium. Once methods
 waited too, the GitHub page needed 230 MB and Chromium 224, and the page with
 workers 157 MB against 142.
 
+**Lighter workers and lazy Web APIs.** Workers no longer load the browser's UA
+stylesheet, share the page's `FontContext`, and run a dedicated DOM-free web
+shim (`WORKER_WEB`). Geometry interfaces (`DOMMatrix`, `DOMRect`, `DOMPoint`),
+`WebAssembly`, `crypto.subtle`, `indexedDB`, and `canvas`/`WebGL` all load on
+first access instead of eagerly on every page or worker, `CodeBlock` global
+declarations are boxed out-of-line (184 to 144 bytes), Windows SegmentHeap is
+requested in the manifest, failed unlinked ES modules are dropped, and idle
+pages collect garbage via `boa_gc::collect_when_idle`. Measured with
+`tools/compare/measure.py`, the worker page dropped from 157 MB to **128 MB**
+(16 MB less than Chromium's 144 MB), simple pages dropped by another 5–7 MB,
+and the GitHub page stayed at 229 MB against Chromium's 224 MB even after
+adding settings, local profiles, and Crust Shields.
+
 **The way forward.** The Chromium version stays the everyday browser. This one
 could replace it when it keeps pages in their own processes and passes the same
 tests.
@@ -225,7 +238,7 @@ Someone coming from Chrome should find every control without searching.
 - Follows the Windows light or dark setting.
 - Crust has its own name, icon and colors, and doesn't use Google's branding.
 
-The all-Rust version implements this Chrome-familiar toolbar, favorites bar, Crust Shields toast button and Brave-style pop-down panel (with per-site toggles, expandable blocked list, interactive element picker, and global `crust://settings#shields` powered locally by `crates/blocker` / `adblock-rust`), extensions pop-out, local profiles (with 14 curated 3-tone color themes, custom hex themes, and 12 original generated SVG avatars), 3-dot menu, keyboard shortcuts, and `crust://settings` / `crust://extensions` pages. See [the settings and menu spec](SETTINGS_SPEC.md) for the full layout, privacy-first exclusions, fingerprinting enforcement boundaries, and follow-up roadmap (including bringing the same Shields panel to the CEF build).
+The all-Rust version implements this Chrome-familiar toolbar, favorites bar, Crust Shields toast button and Brave-style pop-down panel (with per-site toggles, expandable blocked list, interactive element picker, and global `crust://settings#shields` powered locally by `crates/blocker` / `adblock-rust`), extensions pop-out, local profiles (with 14 curated 3-tone color themes, custom hex themes, and 12 original generated SVG avatars), 3-dot menu, keyboard shortcuts, and `crust://settings` / `crust://extensions` pages. See [the settings and menu spec](SETTINGS_SPEC.md) for the full layout, privacy-first exclusions, fingerprinting enforcement boundaries, and follow-up roadmap (the Chromium version ships the matching Shields panel too; see [below](#crust-shields-in-the-chromium-version)).
 
 CEF's Chrome style provides this window, so the work is trimming it, not
 redrawing it.
@@ -285,20 +298,21 @@ automatically when present). Every round is in
 
 | Metric | Crust (Chromium) | Google Chrome | Microsoft Edge |
 |---|---:|---:|---:|
-| Window opens | **292 ms** | 297 ms | 387 ms |
-| First page is done | **582 ms** | 625 ms | 819 ms |
-| Script test | **59 ms** | **59 ms** | 64 ms |
-| Animation frame rate | 145.7 fps | **147.3 fps** | 142.0 fps |
-| example.com | **124 MB** (**0.03% CPU**) | 193 MB (1.32% CPU) | 262 MB (3.12% CPU) |
-| Hacker News | **129 MB** (**0.23% CPU**) | 198 MB (1.24% CPU) | 256 MB (1.91% CPU) |
-| The Rust book | **143 MB** (**0.17% CPU**) | 213 MB (1.31% CPU) | 277 MB (2.41% CPU) |
-| A GitHub page | **229 MB** (**0.00% CPU**) | 297 MB (1.37% CPU) | 379 MB (5.06% CPU) |
-| A page with workers | **144 MB** (0.16% CPU) | 211 MB (**0.05% CPU**) | 253 MB (0.21% CPU) |
+| Window opens | **268 ms** | 289 ms | 374 ms |
+| First page is done | **485 ms** | 495 ms | 583 ms |
+| Script test | **61 ms** | 62 ms | 69 ms |
+| Animation frame rate | 146.7 fps | **147.9 fps** | 126.9 fps |
+| example.com | **125 MB** (**0.11% CPU**) | 193 MB (1.37% CPU) | 444 MB (6.99% CPU) |
+| Hacker News | **128 MB** (**0.00% CPU**) | 203 MB (1.51% CPU) | 423 MB (6.74% CPU) |
+| The Rust book | **142 MB** (**0.09% CPU**) | 209 MB (1.27% CPU) | 591 MB (8.53% CPU) |
+| A GitHub page | **225 MB** (**0.06% CPU**) | 296 MB (1.41% CPU) | 364 MB (1.75% CPU) |
+| A page with workers | **142 MB** (0.11% CPU) | 209 MB (**0.02% CPU**) | 252 MB (0.03% CPU) |
 
-Crust uses 67–70 MB less private memory than Chrome and 109–150 MB less than
-Edge on every measured page. Chrome is slightly ahead on the 2D animation frame
-rate test (147.3 vs. 145.7 fps) and idle CPU on the worker page (0.05% vs.
-0.16%).
+Crust uses 67–75 MB less private memory than Chrome and 110–449 MB less than
+Edge on every measured page, opens 21 ms faster than Chrome (106 ms faster than
+Edge), and completes the first page and script test ahead of both. Chrome is
+slightly ahead on the 2D animation frame rate test (147.9 vs. 146.7 fps) and
+idle CPU on the worker page (0.02% vs. 0.11%).
 
 ## Rules for speed claims
 

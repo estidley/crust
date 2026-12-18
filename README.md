@@ -30,7 +30,7 @@ starter list, and takes more lists from its profile folder.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/charts/measurements-dark.svg">
-  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 290 ms, all-Rust version 97 ms. First page is done: 1063 ms and 846 ms. Script test: 58 ms and 56 ms. Memory: example.com 124 and 109 MB; Hacker News 127 and 113 MB; The Rust book 142 and 130 MB; A GitHub page 227 and 238 MB; A page with workers 142 and 162 MB.">
+  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 285 ms, all-Rust version 100 ms. First page is done: 604 ms and 838 ms. Script test: 57 ms and 56 ms. Memory: example.com 122 and 109 MB; Hacker News 128 and 113 MB; The Rust book 140 and 130 MB; A GitHub page 224 and 230 MB; A page with workers 142 and 157 MB.">
 </picture>
 
 Measured on 17 December 2026 on one Windows 11 computer, with release builds, fresh

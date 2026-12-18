@@ -134,28 +134,28 @@ memory, taken with `tools/compare/measure.py`.
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | 27 | 27 |
-| Script speed test | 58 ms | **56 ms** |
+| Script speed test | 57 ms | **56 ms** |
 | WebGL, 3,000 cubes | **165 frames a second** | 120 |
-| Window opens | 290 ms | **97 ms** |
-| Memory, example.com | 124 MB | **109 MB** |
-| Memory, Hacker News | 127 MB | **113 MB** |
-| Memory, the Rust book | 142 MB | **130 MB** |
-| Memory, a GitHub page | **227 MB** | 238 MB |
-| Memory, a page with workers | **142 MB** | 162 MB |
+| Window opens | 285 ms | **100 ms** |
+| Memory, example.com | 122 MB | **109 MB** |
+| Memory, Hacker News | 128 MB | **113 MB** |
+| Memory, the Rust book | 140 MB | **130 MB** |
+| Memory, a GitHub page | **224 MB** | 230 MB |
+| Memory, a page with workers | **142 MB** | 157 MB |
 | Size on disk | 423 MB | **85 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in later. `src/app.rs` does this. The first page, a local test page, is done after
-846 ms here and 1,063 ms in Chromium, whose rounds ranged from 597 to 1,605 ms. While the computer is busy the window takes
+838 ms here and 604 ms in Chromium. While the computer is busy the window takes
 closer to 0.2 seconds. The first start after a break is slower, at 0.4 seconds for
 this version and up to 1.3 seconds for Chromium. The first start after a new build
 needs far more memory, about 270 MB on a blank page, because the graphics driver
 compiles its shaders again.
 
 The script test has five parts, and each version wins some. This one is faster at
-long loops (20 ms against 29) and sorting (9 against 17). Chromium is faster at
-building text (7 ms against 13) and changing the page (2 against 10). Single
-rounds took between 52 and 69 ms here, and between 54 and 71 in Chromium. Scripts that
+long loops (20 ms against 29) and sorting (10 against 17). Chromium is faster at
+building text (6 ms against 13) and changing the page (2 against 10). Single
+rounds took between 53 and 64 ms here, and between 55 and 68 in Chromium. Scripts that
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 
@@ -203,8 +203,9 @@ Measured with `tools/compare/measure.py`, the GitHub page went from 271 MB to
 238 MB, and Chromium needed 227 MB. The page with workers went from 167 MB to
 162 MB, and Chromium needed 142 MB. The two measurements were taken hours apart,
 and Chromium's figures moved by only a megabyte, so the pages themselves hardly
-changed. The speed test stayed even: 56 ms here, 58 in Chromium.
-The table above comes from an earlier measurement.
+changed. The speed test stayed even: 56 ms here, 58 in Chromium. Once methods
+waited too, the GitHub page needed 230 MB and Chromium 224, and the page with
+workers 157 MB against 142.
 
 **The way forward.** The Chromium version stays the everyday browser. This one
 could replace it when it keeps pages in their own processes and passes the same

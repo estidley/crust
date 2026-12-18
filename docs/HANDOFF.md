@@ -23,10 +23,10 @@ less memory.
 
 | Goal | State |
 |---|---|
-| Script speed | Reached: 56 ms, and 58 in Chromium, in the latest measurement, though rounds differ by 15 ms |
-| Window opens | Reached: 97 ms. The first page was done after 846 ms, and 1,063 in Chromium, whose rounds varied a lot |
+| Script speed | Reached: 56 ms, and 57 in Chromium, in the latest measurement, though rounds differ by 10 ms |
+| Window opens | Reached: 100 ms. The first page is done later than in Chromium, though: 838 ms against 604 |
 | Page features | Reached: 27 of 27 |
-| Memory | Better on simple pages. A GitHub page needs 238 MB, Chromium 227 MB, and a page with workers 162 MB, Chromium 142 MB |
+| Memory | Better on simple pages. A GitHub page needs 230 MB, Chromium 224 MB, and a page with workers 157 MB, Chromium 142 MB |
 
 [The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
 list of what doesn't work yet. Read the part about pages sharing one process
@@ -97,16 +97,16 @@ Still needed
 The goal: as fast and as correct as the Chromium version, a window in 0.1 seconds,
 and less memory.
 
-- [x] Script speed even with Chromium: 56 ms against 58. *Claude*
-- [x] The window opens in 97 ms. *Claude*
+- [x] Script speed even with Chromium: 56 ms against 57. *Claude*
+- [x] The window opens in 100 ms. *Claude*
 - [x] 27 of 27 page features, 46 of 46 behaviors. *Claude*
 - [x] Less memory than Chromium on simple pages. *Claude*
 - [x] Workers collect their garbage when idle, and `JSON.parse` keeps no names. *Grok, PR #2*
 - [x] Functions compiled on their first call, and script text kept in one byte a
       letter where it can be. *Claude*
-- [ ] Methods compiled on their first call. *Claude, branch `lazy-methods`*
-- [ ] A GitHub page with as little memory as Chromium: 238 MB against 227. *Claude*
-- [ ] A page with workers with as little memory as Chromium: 162 MB against 142.
+- [x] Methods compiled on their first call. *Claude*
+- [ ] A GitHub page with as little memory as Chromium: 230 MB against 224. *Claude*
+- [ ] A page with workers with as little memory as Chromium: 157 MB against 142.
       Each worker costs about 6 MB, for a document of its own and the web shim.
 - [ ] Faster scripts that use objects: calling methods and making objects take
       100 to 200 times longer than in Chromium. See [below](#2-make-more-kinds-of-scripts-fast).
@@ -216,14 +216,14 @@ measure something. Use a release build, and let nothing compile meanwhile.
 
 ### 1. Use less memory on heavy pages
 
-The GitHub page is the one to measure: 238 MB here, 227 MB in Chromium. The
-`worker` page needs 162 MB, and 142 MB in Chromium.
+The GitHub page is the one to measure: 230 MB here, 224 MB in Chromium. The
+`worker` page needs 157 MB, and 142 MB in Chromium.
 
 Already done: pictures keep only their file until they are painted, and their
 pixels go two seconds after they leave the screen (`blitz/dom/src/node/raster.rs`).
 The window prepares one kind of smoothing instead of three (`vello-window`).
 Workers collect their garbage when they are idle, and `JSON.parse` doesn't keep
-the names it reads. Functions are compiled on their first call, and the text of
+the names it reads. Functions and methods are compiled on their first call, and the text of
 scripts takes one byte a letter where it can
 (`boa/engine/src/bytecompiler/lazy.rs`, `boa/engine/src/spanned_source_text.rs`).
 

@@ -1295,8 +1295,33 @@ pub fn function(name: &str, length: usize, work: Work, context: &Context) -> JsF
         .build()
 }
 
-/// Adds the functions for `web/canvas.js` to an object.
+const CANVAS_SCRIPT: &str = concat!(
+    "(function(tools, add, extend, later, worker, document, album, fpBlock, fpSeed, toBytes, toLetters, contents, sizeOf, elementProto, getFrameOf) { \"use strict\";\n",
+    include_str!("../web/canvas.js"),
+    "\n})",
+);
+
+/// Adds a lazy loader for `web/canvas.js` and its 2D/WebGL backing functions.
+/// Pages and workers that never touch canvas skip ~145 native functions, 4 prototypes, and 29 KB of JS.
 pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
+    let loader = function(
+        "canvas",
+        0,
+        |_, _, context| {
+            let draw = build_canvas_tools(context)?;
+            let bundle = JsObject::with_null_proto();
+            bundle.set(js_string!("draw"), draw, true, context)?;
+            let script = context.eval(Source::from_bytes(CANVAS_SCRIPT))?;
+            bundle.set(js_string!("script"), script, true, context)?;
+            Ok(bundle.into())
+        },
+        context,
+    );
+    tools.set(js_string!("canvas"), loader, true, context)?;
+    Ok(())
+}
+
+fn build_canvas_tools(context: &mut Context) -> JsResult<JsValue> {
     let canvas = JsObject::with_null_proto();
     for (name, work) in TOOLS {
         canvas.set(
@@ -1406,8 +1431,7 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
         gradient,
         pattern,
     });
-    tools.set(js_string!("canvas"), canvas, true, context)?;
-    Ok(())
+    Ok(canvas.into())
 }
 
 // --- Showing it ---------------------------------------------------------------

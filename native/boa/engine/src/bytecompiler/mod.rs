@@ -45,8 +45,8 @@ use crate::{
     builtins::function::{ThisMode, arguments::MappedArguments},
     js_string,
     vm::{
-        CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
-        Handler, InlineCache,
+        CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalDeclarations,
+        GlobalFunctionBinding, Handler, InlineCache,
         opcode::{Address, BindingOpcode, BytecodeEmitter, RegisterOperand},
         source_info::{SourceInfo, SourceMap, SourceMapBuilder, SourcePath},
     },
@@ -2807,9 +2807,16 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.function_name,
                 self.spanned_source_text,
             ),
-            global_lexs: self.global_lexs.into_boxed_slice(),
-            global_fns: self.global_fns.into_boxed_slice(),
-            global_vars: self.global_vars.into_boxed_slice(),
+            globals: (!self.global_lexs.is_empty()
+                || !self.global_fns.is_empty()
+                || !self.global_vars.is_empty())
+            .then(|| {
+                Box::new(GlobalDeclarations {
+                    lexs: self.global_lexs.into_boxed_slice(),
+                    fns: self.global_fns.into_boxed_slice(),
+                    vars: self.global_vars.into_boxed_slice(),
+                })
+            }),
             debug_id: CodeBlock::get_next_codeblock_id(),
             calls: Cell::new(0),
             has_loops: Cell::new(false),

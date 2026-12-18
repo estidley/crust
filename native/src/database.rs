@@ -7,7 +7,8 @@
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::{
-    Context, JsArgs, JsData, JsNativeError, JsResult, JsString, JsValue, NativeFunction, js_string,
+    Context, JsArgs, JsData, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source,
+    js_string,
 };
 use boa_gc::{Finalize, Trace};
 use std::cell::RefCell;
@@ -422,8 +423,25 @@ fn begin(arguments: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
 
 type Work = fn(&[JsValue], &mut Context) -> JsResult<JsValue>;
 
-/// Adds the functions for `web/database.js` to an object.
+/// Adds a lazy loader for `web/database.js` and its Rust backing functions.
+/// Most pages and workers never touch IndexedDB, so neither the native functions
+/// nor the 43 KB JS wrapper are built until first access.
 pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
+    let loader = NativeFunction::from_copy_closure(|_, _, context| build_database_tools(context));
+    let loader = FunctionObjectBuilder::new(context.realm(), loader)
+        .name(js_string!("database"))
+        .build();
+    tools.set(js_string!("database"), loader, true, context)?;
+    Ok(())
+}
+
+const DATABASE_SCRIPT: &str = concat!(
+    "(function(shelf, site, add, extend, later, pack, unpack, parents, dispatch, state) { \"use strict\";\n",
+    include_str!("web/database.js"),
+    "\n})",
+);
+
+fn build_database_tools(context: &mut Context) -> JsResult<JsValue> {
     const ALL: [(&str, Work); 18] = [
         ("databases", |arguments, context| {
             let site = text(arguments, 0, context)?;
@@ -630,6 +648,7 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
         let function = FunctionObjectBuilder::new(context.realm(), function).build();
         shelf.set(JsString::from(name), function, true, context)?;
     }
-    tools.set(js_string!("database"), shelf, true, context)?;
-    Ok(())
+    let script = context.eval(Source::from_bytes(DATABASE_SCRIPT))?;
+    shelf.set(js_string!("script"), script, true, context)?;
+    Ok(shelf.into())
 }

@@ -532,7 +532,7 @@ fn differences(now: &CodeBlock, later: &CodeBlock) -> Vec<String> {
                 })
     });
     differ("globals", {
-        now.global_lexs == later.global_lexs && now.global_vars == later.global_vars
+        now.global_lexs() == later.global_lexs() && now.global_vars() == later.global_vars()
     });
     found
 }

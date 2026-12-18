@@ -4,7 +4,7 @@
 use boa_engine::object::builtins::{JsArrayBuffer, JsUint8Array};
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::{
-    Context, JsArgs, JsError, JsNativeError, JsResult, JsValue, NativeFunction, js_string,
+    Context, JsArgs, JsError, JsNativeError, JsResult, JsValue, NativeFunction, Source, js_string,
 };
 use graviola::aead::AesGcm;
 use graviola::hashing::{Hash, Sha256, Sha384, Sha512, hmac::Hmac};
@@ -582,8 +582,24 @@ fn add_fn(
     Ok(())
 }
 
-/// Exposes pure-Rust Web Crypto operations on `__crust_tools.crypto`.
+const CRYPTO_SCRIPT: &str = concat!(
+    "(function(nativeCrypto, add) { \"use strict\";\n",
+    include_str!("web/crypto.js"),
+    "\n})",
+);
+
+/// Exposes a lazy loader on `__crust_tools.crypto` so pages and workers that
+/// never touch `crypto.subtle` pay zero JS or native-object setup cost.
 pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
+    let loader = NativeFunction::from_copy_closure(|_, _, ctx| build_crypto_tools(ctx));
+    let loader = FunctionObjectBuilder::new(context.realm(), loader)
+        .name(js_string!("crypto"))
+        .build();
+    tools.set(js_string!("crypto"), loader, false, context)?;
+    Ok(())
+}
+
+fn build_crypto_tools(context: &mut Context) -> JsResult<JsValue> {
     let obj = JsObject::with_null_proto();
 
     add_fn(
@@ -996,8 +1012,9 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
         context,
     )?;
 
-    tools.set(js_string!("crypto"), obj, false, context)?;
-    Ok(())
+    let script = context.eval(Source::from_bytes(CRYPTO_SCRIPT))?;
+    obj.set(js_string!("script"), script, false, context)?;
+    Ok(obj.into())
 }
 
 #[cfg(test)]

@@ -90,6 +90,7 @@ fn set_by_name(
         }
         return Ok(());
     }
+    let shape_before = object_borrowed.shape().to_addr_usize();
     drop(object_borrowed);
 
     let own = receiver
@@ -112,13 +113,17 @@ fn set_by_name(
             .into());
     }
 
-    // Cache the property.
+    // Cache the property unless a setter mutated the object's shape.
     let slot = *context.slot();
     if succeeded && slot.is_cacheable() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
-        ic.set(shape, slot);
+        if shape.to_addr_usize() == shape_before
+            && !(shape.is_unique() && slot.attributes.has_set())
+        {
+            ic.set(shape, slot);
+        }
     }
     if succeeded && let Some(before) = before {
         context.vm.frame().code_block.ic[usize::from(index)].learn(before, &object, &name);

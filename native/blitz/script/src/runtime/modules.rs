@@ -53,6 +53,15 @@ impl BlitzModuleLoader {
         self.modules.borrow().get(url).cloned()
     }
 
+    /// Removes modules that are still unlinked (e.g. after a failed load or link)
+    /// so their parsed ASTs are not kept pinned in the loader cache.
+    fn drop_unlinked(&self) -> bool {
+        let mut modules = self.modules.borrow_mut();
+        let before = modules.len();
+        modules.retain(|_, module| !module.is_unlinked());
+        modules.len() < before
+    }
+
     fn insert(&self, url: Url, module: Module) {
         self.modules.borrow_mut().insert(url, module);
     }
@@ -185,6 +194,11 @@ impl ScriptRuntime {
                 &description,
                 &JsError::from_opaque(reason),
             );
+            drop(promise);
+            drop(module);
+            if self.module_loader.drop_unlinked() {
+                boa_gc::force_collect();
+            }
         }
     }
 }

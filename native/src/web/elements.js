@@ -608,3 +608,35 @@
     add("DOMParser", class DOMParser { parseFromString(text) { return makeDocument(String(text)); } });
     add("XMLSerializer", class XMLSerializer { serializeToString(node) { return (node.documentElement ?? node).outerHTML ?? node.textContent; } });
 
+    // --- Sizes of elements (kept here so canvas.js can load lazily) ---
+    const elementSizeIn = (element, name, normal) => {
+        const digits = /^[ \t\n\f\r]*\+?(\d+)/.exec(element.getAttribute(name) ?? "");
+        return digits ? Math.max(0, Math.min(Math.trunc(Number(digits[1])) || 0, 2 ** 31 - 1)) : normal;
+    };
+    for (const [name, normal] of [["width", 300], ["height", 150]]) {
+        const shown = name === "width" ? "offsetWidth" : "offsetHeight";
+        const natural = name === "width" ? "naturalWidth" : "naturalHeight";
+        Object.defineProperty(elementProto, name, {
+            configurable: true,
+            get() {
+                switch (this.localName) {
+                    case "canvas": return elementSizeIn(this, name, normal);
+                    case "img": return (this.isConnected && this[shown]) || elementSizeIn(this, name, this[natural]);
+                    case "video": case "source": return elementSizeIn(this, name, 0);
+                    case "iframe": case "embed": case "object": case "table": case "td": case "th": case "col": case "hr": case "pre":
+                        return this.getAttribute(name) ?? "";
+                    default: return undefined;
+                }
+            },
+            set(value) {
+                if (/^(canvas|img|video|source)$/.test(this.localName)) {
+                    // Numbers wrap around here, and the ones that are too large count as missing.
+                    const size = Number(value) >>> 0;
+                    this.setAttribute(name, String(size < 2 ** 31 ? size : this.localName === "canvas" ? normal : 0));
+                }
+                else if (/^(iframe|embed|object|table|td|th|col|hr|pre)$/.test(this.localName)) this.setAttribute(name, String(value));
+                else Object.defineProperty(this, name, { value, writable: true, configurable: true, enumerable: true });
+            },
+        });
+    }
+

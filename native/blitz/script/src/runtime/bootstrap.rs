@@ -10,6 +10,8 @@ use crate::dom::node_wrapper;
 use crate::state::DomCtx;
 
 pub(super) const GEOMETRY_JS: &str = include_str!("../geometry.js");
+/// Makes the geometry interfaces when a script first uses one.
+pub(super) const GEOMETRY_LATER_JS: &str = include_str!("../geometry_later.js");
 
 // Concatenate into one IIFE to preserve shared lexical bindings, installation
 // order, and short-circuiting on errors. Geometry remains a separate evaluation.

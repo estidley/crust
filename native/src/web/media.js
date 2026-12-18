@@ -111,7 +111,7 @@
         const picture = new Image();
         picture.src = address;
         try { await picture.decode(); } catch { return; }
-        const found = drawable(picture);
+        const found = loadCanvas().drawable(picture);
         if (!found || !known.player) return;
         film.poster(known.player, found.pixels);
         film.measure(known.player, element);

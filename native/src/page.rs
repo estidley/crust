@@ -22,13 +22,14 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::task::Context;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Browser features the script engine doesn't have yet. One function around
-/// them all, so pages can't reach what they share.
+/// them all, so pages can't reach what they share. Heavy optional APIs
+/// (`WebAssembly`, `crypto.subtle`, `indexedDB`, `canvas` / `WebGL`) load on first access via `lazy_apis.js`.
 const WEB: &str = concat!(
     "(() => { \"use strict\";\n",
     include_str!("web/start.js"),
@@ -38,18 +39,30 @@ const WEB: &str = concat!(
     include_str!("web/shadow.js"),
     include_str!("web/requests.js"),
     include_str!("web/browser.js"),
-    include_str!("web/crypto.js"),
-    include_str!("web/wasm.js"),
     include_str!("web/worker.js"),
-    include_str!("web/database.js"),
-    include_str!("web/canvas.js"),
+    include_str!("web/lazy_apis.js"),
     include_str!("web/media.js"),
+    "})();",
+);
+
+/// Slimmer shim for Web Workers: skips DOM, elements, shadow DOM, canvas, and
+/// media shims that workers never use (~170 KB less JS parsed per worker).
+const WORKER_WEB: &str = concat!(
+    "(() => { \"use strict\";\n",
+    include_str!("web/start.js"),
+    include_str!("web/events.js"),
+    include_str!("web/requests.js"),
+    include_str!("web/worker_env.js"),
+    include_str!("web/worker.js"),
+    include_str!("web/lazy_apis.js"),
     "})();",
 );
 /// Pages run in Crust's own window, so a script that never ends has to be cut off.
 const MOST_LOOPS: u64 = 50_000_000;
 /// What one site may save, in bytes.
 const MOST_SAVED: usize = 10_000_000;
+/// How much a page may allocate before it collects its garbage when it has nothing to do.
+const IDLE_GARBAGE: usize = 1 << 20;
 
 /// How long after a click or a key a page may open another tab.
 const CLICK_LASTS: Duration = Duration::from_secs(3);
@@ -254,7 +267,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         tab,
         page: url.clone(),
     };
-    let mailbox = Mailbox::new();
+    let mailbox = Mailbox::new(fonts.clone());
     let parts = Parts {
         net: Arc::clone(&net),
         page: Some(url.clone()),
@@ -264,6 +277,13 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         window: shell,
         asked: AtomicU64::new(0),
     });
+    static PAGE_CSS: LazyLock<UserAgentStylesheet> =
+        LazyLock::new(|| UserAgentStylesheet::parse(include_str!("web/page.css")));
+    let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet(), PAGE_CSS.clone()];
+    let hiding = net.hiding_rules(&url);
+    if !hiding.is_empty() {
+        ua_stylesheets.push(UserAgentStylesheet::parse(&hiding));
+    }
     let config = DocumentConfig {
         viewport: Some(view),
         base_url: Some(url.to_string()),
@@ -272,11 +292,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         shell_provider: Some(Arc::clone(&shell)),
         html_parser_provider: Some(Arc::new(HtmlProvider)),
         font_ctx: Some(fonts),
-        ua_stylesheets: vec![
-            UserAgentStylesheet::default_sheet(),
-            UserAgentStylesheet::parse(include_str!("web/page.css")),
-            UserAgentStylesheet::parse(&net.hiding_rules(&url)),
-        ],
+        ua_stylesheets,
         style_threading: StyleThreading::Parallel,
         ..Default::default()
     };
@@ -380,6 +396,15 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
 
 /// Adds what the script engine lacks. `about` tells `web/` where it runs.
 pub fn prepare(script: &mut ScriptDocument, about: &Value, most_loops: u64) {
+    prepare_with(script, about, most_loops, WEB);
+}
+
+/// Adds only the non-DOM web shim needed by a Web Worker.
+pub fn prepare_worker(script: &mut ScriptDocument, about: &Value, most_loops: u64) {
+    prepare_with(script, about, most_loops, WORKER_WEB);
+}
+
+fn prepare_with(script: &mut ScriptDocument, about: &Value, most_loops: u64, shim: &str) {
     script
         .runtime_limits_mut()
         .set_loop_iteration_limit(most_loops);
@@ -392,7 +417,7 @@ pub fn prepare(script: &mut ScriptDocument, about: &Value, most_loops: u64) {
     // The engine only shows what its events are made of when something happens.
     script.eval("throw 'hello'");
     let _ = script.take_js_errors();
-    script.eval(WEB);
+    script.eval(shim);
 }
 
 /// Gives scripts what they were waiting for.
@@ -672,6 +697,9 @@ impl Document for Page {
         let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
         if ran {
             self.after_scripts();
+        } else if !changed {
+            // Without this, garbage left by page load stays until enough new allocations happen.
+            boa_gc::collect_when_idle(IDLE_GARBAGE);
         }
         ran || changed
     }

@@ -253,7 +253,7 @@
         #mime = "";
         get responseText() { return this.#text; }
         get response() { return /^(|text)$/.test(this.responseType) ? this.#text : this.#value; }
-        get responseXML() { return this.#text ? makeDocument(this.#text) : null; }
+        get responseXML() { return this.#text && typeof makeDocument === "function" ? makeDocument(this.#text) : null; }
         open(method, url, async = true) {
             this.abort();
             this.#asked = { method, url: new URL(String(url), document.baseURI).href, headers: new Headers(), async };
@@ -286,7 +286,7 @@
                 else if (/x-user-defined/.test(this.#mime)) this.#text = toLetters(await reply.bytes());
                 else this.#text = await reply.text();
                 if (this.responseType === "json") try { this.#value = JSON.parse(this.#text); } catch { this.#value = null; }
-                if (this.responseType === "document") this.#value = makeDocument(this.#text);
+                if (this.responseType === "document") this.#value = typeof makeDocument === "function" ? makeDocument(this.#text) : null;
                 if (stop.signal.aborted) return;
                 this.#end("load");
             }).catch(() => {

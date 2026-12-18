@@ -140,7 +140,7 @@ Still needed
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
-- [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
+- [ ] Compare memory and speed with Chrome, Edge and Opera on every release. *Antigravity, branch `benchmarks-and-docs`*
 - [ ] An installer, automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.
 - [ ] Sync, last, and only if wanted.
@@ -335,8 +335,8 @@ messages, because the history becomes public too.
 - [x] The changed copies of Boa and Blitz keep their license files.
 - [ ] Choose a license for Crust and add it as `LICENSE`. Until then, nobody else
       may use the code.
-- [ ] List the licenses of everything that ships with Crust.
+- [ ] List the licenses of everything that ships with Crust. *Antigravity, branch `benchmarks-and-docs`*
 - [ ] Get the automatic checks in `.github/workflows/ci.yml` to pass on GitHub.
       They haven't run there yet.
-- [ ] Say how to report security problems, in `SECURITY.md`.
+- [ ] Say how to report security problems, in `SECURITY.md`. *Antigravity, branch `benchmarks-and-docs`*
 - [ ] Try the README's build steps on a computer that has never built Crust.

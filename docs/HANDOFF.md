@@ -132,6 +132,10 @@ Started
 - [x] Split screen (native Chromium Split View button pinned by default,
       `Ctrl+Alt+N` / `Alt+Shift+N`, and `--split <left> <right>` CLI support in
       `crates/crust/src/app.rs`, verified with `tools/check_split_screen.py`). *Antigravity, PR #11*
+- [x] Compare memory and speed with Chrome, Edge and Opera on every release
+      (`tools/compare/compare_browsers.py`, `docs/browser_comparison.json`, and
+      honest comparison table in `docs/DESIGN.md`; Opera auto-detected when
+      installed). *Antigravity, PR #12*
 - [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`; note `--disable-component-update` blocks fresh-profile Widevine CDM downloads)*
 - [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
 
@@ -140,7 +144,6 @@ Still needed
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
-- [ ] Compare memory and speed with Chrome, Edge and Opera on every release. *Antigravity, branch `benchmarks-and-docs`*
 - [ ] An installer, automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.
 - [ ] Sync, last, and only if wanted.
@@ -335,8 +338,10 @@ messages, because the history becomes public too.
 - [x] The changed copies of Boa and Blitz keep their license files.
 - [ ] Choose a license for Crust and add it as `LICENSE`. Until then, nobody else
       may use the code.
-- [ ] List the licenses of everything that ships with Crust. *Antigravity, branch `benchmarks-and-docs`*
+- [x] List the licenses of everything that ships with Crust (`THIRD_PARTY_LICENSES.md`,
+      reproducible via `tools/generate_licenses.py`). *Antigravity, PR #12*
 - [ ] Get the automatic checks in `.github/workflows/ci.yml` to pass on GitHub.
-      They haven't run there yet.
-- [ ] Say how to report security problems, in `SECURITY.md`. *Antigravity, branch `benchmarks-and-docs`*
+      They haven't run there yet (GitHub Actions reports an account billing /
+      spending-limit block before steps start; all CI commands pass locally).
+- [x] Say how to report security problems, in `SECURITY.md`. *Antigravity, PR #12*
 - [ ] Try the README's build steps on a computer that has never built Crust.

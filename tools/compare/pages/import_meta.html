@@ -1,0 +1,16 @@
+<!doctype html><html><head><title>import_meta</title></head><body><script type="module">
+import { directUrl, indirectUrl, resolved, literal } from "./meta_child.js";
+const base = new URL(location.href);
+const pathOf = (u) => new URL(u).pathname;
+const R = {
+    inlineUrl: pathOf(import.meta.url),
+    inlineResolve: pathOf(import.meta.resolve("./meta_child.js")),
+    childDirect: pathOf(directUrl),
+    childIndirect: pathOf(indirectUrl),
+    childResolve: pathOf(resolved),
+    literalUntouched: literal,
+    sameOrigin: new URL(directUrl).origin === base.origin,
+};
+document.title = "done";
+fetch("/report?" + encodeURIComponent(JSON.stringify(R)));
+</script></body></html>

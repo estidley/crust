@@ -3,7 +3,7 @@
 use crate::bridge::{Mailbox, Postman, Wish};
 use crate::net::{Net, Parts, Scripts};
 use crate::page::{deliver, prepare};
-use blitz_dom::{Document, DocumentConfig};
+use blitz_dom::{Document, DocumentConfig, FontContext};
 use blitz_traits::net::Url;
 use blitz_vibey_script::ScriptDocument;
 use serde_json::json;
@@ -48,8 +48,8 @@ impl Wake for Wakes {
 
 impl Worker {
     /// `page` gets what the worker says.
-    pub fn start(job: Job, net: Arc<Net>, page: Postman) -> Self {
-        let mailbox = Mailbox::new();
+    pub fn start(job: Job, net: Arc<Net>, page: Postman, fonts: FontContext) -> Self {
+        let mailbox = Mailbox::new(fonts.clone());
         let postman = mailbox.postman.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let over = Arc::clone(&ended);
@@ -60,7 +60,7 @@ impl Worker {
             .stack_size(STACK)
             .spawn(move || {
                 let _inside = runtime.enter();
-                if let Err(error) = run(job, &net, mailbox, &page, &over) {
+                if let Err(error) = run(job, &net, mailbox, &page, &over, fonts) {
                     page.say(json!({ "id": id, "error": error }));
                 }
             });
@@ -88,6 +88,7 @@ fn run(
     mut mailbox: Mailbox,
     page: &Postman,
     ended: &AtomicBool,
+    fonts: FontContext,
 ) -> Result<(), String> {
     let Job {
         id,
@@ -120,6 +121,7 @@ fn run(
     let config = DocumentConfig {
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),
+        font_ctx: Some(fonts),
         // A worker shows nothing, so it doesn't need the browser's own style sheet.
         ua_stylesheets: Vec::new(),
         ..Default::default()

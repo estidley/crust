@@ -41,6 +41,7 @@ fn get_by_name<const LENGTH: bool>(
 
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
     let object_borrowed = object.borrow();
+    let shape_before = object_borrowed.shape().to_addr_usize();
     if let Some(slot) = ic.slot(object_borrowed.shape()) {
         let mut result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
             let prototype = object_borrowed
@@ -72,13 +73,17 @@ fn get_by_name<const LENGTH: bool>(
     let context = &mut InternalMethodPropertyContext::new(context);
     let result = object.__get__(&key, receiver.clone(), context)?;
 
-    // Cache the property.
+    // Cache the property unless a getter mutated the object's shape (e.g. lazy self-replacing properties).
     let slot = *context.slot();
     if slot.is_cacheable() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
-        ic.set(shape, slot);
+        if shape.to_addr_usize() == shape_before
+            && !(shape.is_unique() && slot.attributes.has_get())
+        {
+            ic.set(shape, slot);
+        }
     }
 
     context.vm.set_register(dst.into(), result);

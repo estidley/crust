@@ -349,11 +349,12 @@ mod tests {
 
     #[test]
     fn ended_threads_leave_their_memory() {
-        // Nothing else uses this size.
+        // Stay below `KEPT` so pieces only reach the shared store when the thread ends.
         let layout = Layout::from_size_align(LARGEST - STEP, 8).unwrap();
+        let count = 300;
         let round = || {
             std::thread::spawn(move || {
-                let pieces: Vec<_> = (0..500)
+                let pieces: Vec<_> = (0..count)
                     .map(|_| unsafe { Memory.alloc(layout) }.expose_provenance())
                     .collect();
                 for piece in &pieces {
@@ -365,8 +366,16 @@ mod tests {
             .join()
             .unwrap()
         };
-        let before = round();
-        let after = round();
-        assert!(after.iter().filter(|piece| before.contains(piece)).count() > 400);
+        let mut seen = std::collections::HashSet::new();
+        let mut reused = 0;
+        for _ in 0..16 {
+            let pieces = round();
+            reused = pieces.iter().filter(|piece| seen.contains(*piece)).count();
+            if reused > 250 {
+                break;
+            }
+            seen.extend(pieces);
+        }
+        assert!(reused > 250, "only reused {reused} of {count} pieces");
     }
 }

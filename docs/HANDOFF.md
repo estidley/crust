@@ -35,7 +35,8 @@ before signing in to anything with this version.
 ## Branches
 
 - `main` builds, and its tests pass. Everything finished is here.
-- Unfinished work gets a branch of its own. There is none right now.
+- Unfinished work gets a branch of its own.
+- `cef-adblock-shields`: Crust Shields, the Brave Shields-style toast button, pop-down, element picker and global settings, in the Chromium (`crates/crust`) build. See [the design notes](DESIGN.md#crust-shields-in-the-chromium-version).
 
 ## Find your way around
 

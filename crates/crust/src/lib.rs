@@ -4,12 +4,16 @@
 mod app;
 mod defaults;
 mod filter;
+mod pages;
+mod panel_client;
 mod profile;
+mod renderer;
+mod ui;
 
 use cef::{args::Args, *};
 use std::ffi::c_void;
 
-/// The icon the packaging step adds to `crust.exe`.
+/// The icon the packaging step adds to crust.exe.
 const ICON_ID: i32 = 1;
 
 /// Called by the launcher in the browser process and in every child process.

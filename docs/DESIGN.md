@@ -222,3 +222,53 @@ Each step has to work, with tests, before the next one starts.
 Compare browsers one at a time, with fresh profiles, the same pages and the same
 window size, over several rounds. Report start time, memory, idle CPU and frame
 rate, including the results where Crust loses.
+
+
+## Crust Shields in the Chromium version
+
+The Chromium version has a Brave Shields-style ad and tracker blocker, built on
+the shared `crates/blocker` crate (Brave's adblock-rust). Settings are saved in
+`Shields.json` in the profile folder. Nothing is sent anywhere.
+
+Chromium draws its own toolbar in CEF's Chrome style, and CEF can't add buttons
+to it. So the toast button is a small window of Crust's own that floats over the
+toolbar, near the right end of the address bar. It shows the number of requests
+blocked on the current page, and looks dimmed when Shields are down for the
+site. Clicking it, or pressing `Alt+Shift+S`, opens the Shields pop-down, a
+frameless window showing `crust://shields/panel`.
+
+What the pop-down offers, per site:
+
+- **Shields UP / DOWN**, saved per site. The tab reloads.
+- The number of blocked requests, with a **Details** list of their addresses,
+  kinds and reasons.
+- **Trackers & ads blocking**: Aggressive, Standard or Disabled. Standard leaves
+  a site's own requests alone, like Brave.
+- **Upgrade connections to HTTPS**: HTTP requests are sent to HTTPS instead.
+  If the upgraded main page fails to load, Crust loads the HTTP address again.
+  Localhost is never upgraded.
+- **Block scripts**: script requests are stopped, and Chromium's per-site
+  JavaScript setting is turned off, which also stops inline scripts.
+- **Block cookies**: Cross-site (default), Block all, or Allow all, through
+  CEF's cookie access filter. With Block all, `document.cookie` is also emptied.
+- **Block fingerprinting**: a script that runs before the page's own scripts adds
+  small noise to Canvas 2D readback (`getImageData`, `toDataURL`, `toBlob`), rounds
+  `performance.now()` to 2 ms steps, and reports standard `navigator` and
+  `screen` values. Audio and font fingerprinting are not changed yet.
+- **Block element**: highlights the element under the pointer, and a click asks
+  for an editable selector. The rule is saved as `host##selector` and hides the
+  element on later visits. **Clear blocked elements** removes a site's rules.
+
+**Global Shields settings** are at `crust://settings#shields`: defaults, the
+bundled lists (`starter.txt`, `trackers.txt`, `annoyances.txt`, plus
+`aggressive.txt` in Aggressive mode, and any `.txt` files in the profile's
+`Filter Lists` folder), custom filters, per-site exceptions and blocked elements.
+
+Known limits:
+
+- The toast button's place is measured from the window edges, so it can overlap
+  other toolbar buttons if the toolbar layout changes, for example with many
+  pinned extensions.
+- An upgraded subresource that fails over HTTPS is not retried over HTTP.
+- Cosmetic rules are applied when the page starts loading, not before its first
+  paint.

@@ -108,7 +108,7 @@ Started
 Still needed
 
 - [ ] H.264 and AAC video, which YouTube's films and many other sites need.
-      Needs Crust's own CEF build with these formats, and their licenses checked. *Antigravity, branch `proprietary-codecs`*
+      Needs Crust's own CEF build with these formats, and their licenses checked. *Antigravity, PR #8 (`proprietary-codecs`, open; custom CEF `158.0.7` built and verified with H.264, AAC, MP3, HEVC, MPEG-TS MSE, hardware decode, automatic first-launch Widevine, and Windows 11 hardware-secure PlayReady SL3000; see `docs/MEDIA_CODECS.md`)*
 - [ ] Check that what Chrome brings works, with a test for each: bookmarks,
       history, downloads, printing, find in page, zoom, PDF files, the settings
       pages and browser games.

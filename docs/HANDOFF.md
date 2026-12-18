@@ -42,7 +42,8 @@ before signing in to anything with this version.
 
 This is the plan for making Crust a complete browser that does what Chrome
 does, and the record of who did what. Every agent working on Crust (Claude,
-Grok, or anyone else) keeps it current, so that we all know where things stand:
+Grok, Antigravity, or anyone else) keeps it current, so that we all know where
+things stand:
 
 - **Update it in the same commit or pull request as the work.** Tick the box
   once the work is on `main` and tested. Put your name after the item, and the
@@ -53,10 +54,45 @@ Grok, or anyone else) keeps it current, so that we all know where things stand:
 - **Change the plan when it's wrong.** Move, split, reword or remove items, and
   say why in the commit message.
 - **Before you start an item,** check that nobody has it open, and look for open
-  branches that change the same files.
+  branches that change the same files. Then claim it: put your name and branch
+  on the item in your branch's first commit, and push that branch straight away.
 
 The Chromium version gets most of what Chrome does from Chromium itself, so its
 list is mostly settings and finishing. The all-Rust version has to build all of it.
+
+### Starting out, for a new agent
+
+Antigravity, this part is for you, and for any other agent new to Crust.
+
+1. Read the [README](../README.md), [the design notes](DESIGN.md), and this file
+   from the top: what's finished, the folders, and how to build and test.
+2. Pick an item below that has no name, and claim it as above. These have no
+   name and touch no open branch, so they are a good start:
+   - The Chromium version: hardware acceleration on or off, in the settings;
+     making Crust the default browser; a test for each thing Chrome brings.
+   - The all-Rust version: `alert`, `confirm` and `prompt`; `import.meta.url`;
+     Web Crypto.
+3. Leave these alone unless you've agreed otherwise: memory on heavy pages
+   (Claude, branch `lighter-workers`), and Grok's open pull requests #1, #3,
+   #4, #5 and #6.
+
+The rules, for every agent:
+
+- **The repository is private, and stays private.** Never change who can see it.
+- **Nothing personal goes in.** No names, email addresses or home folder paths
+  in files or commits. Commit as the GitHub `noreply` address.
+- **Build and test on the C: drive**, which is the fast one on this machine.
+- **Measure one thing at a time.** Speed and memory figures are only good when
+  nothing else is building or running.
+- **Ask the owner before downloading anything new**, such as filter lists,
+  extensions, test suites or other builds of CEF.
+- **Don't change another agent's open branch.** Say what you found in the
+  checklist or on its pull request instead.
+- **No stand-ins.** A box gets ticked when the feature works and has a test, not
+  when something answers in its place.
+- **Before merging into `main`,** run the full checks in
+  [Build and test](#build-and-test), and update this checklist and the numbers
+  in the docs.
 
 ### The Chromium version: the everyday browser
 

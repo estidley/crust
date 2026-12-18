@@ -119,6 +119,19 @@ Started
       browser registration, `ms-settings:defaultapps` deep link, and sign-in
       `Run` entry in `crates/crust/src/os.rs`, verified with
       `tools/check_windows_integration.py`). *Antigravity, PR #10*
+- [x] Put idle tabs to sleep, and free memory when Windows runs low (Chromium
+      Memory Saver Balanced + tab freezing + discard rings enabled on new
+      profiles in `crates/crust/src/profile.rs`, Windows low-memory working-set
+      monitor in `crates/crust/src/memory.rs`, verified with
+      `tools/check_memory_saver.py`). *Antigravity, PR #11*
+- [x] Crust's toast colors, icon, and `crust://` internal URLs everywhere (warm
+      toast accent theme `#D87839` seeded in `crates/crust/src/profile.rs`,
+      `crust://` scheme + aliases for built-in Chromium pages in
+      `crates/crust/src/urls.rs` while leaving `crust://shields` for PR #6,
+      verified with `tools/check_branding_and_urls.py`). *Antigravity, PR #11*
+- [x] Split screen (native Chromium Split View button pinned by default,
+      `Ctrl+Alt+N` / `Alt+Shift+N`, and `--split <left> <right>` CLI support in
+      `crates/crust/src/app.rs`, verified with `tools/check_split_screen.py`). *Antigravity, PR #11*
 - [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`; note `--disable-component-update` blocks fresh-profile Widevine CDM downloads)*
 - [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
 
@@ -127,10 +140,7 @@ Still needed
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
-- [ ] Put idle tabs to sleep, and free memory when Windows runs low. *Antigravity, branch `memory-split-and-urls`*
 - [ ] Compare memory and speed with Chrome, Edge and Opera on every release.
-- [ ] Crust's toast colors, icon, and `crust://` internal URLs everywhere (alias or migrate built-in `chrome://` pages such as `chrome://settings`, `chrome://gpu`, and `chrome://newtab` alongside `crust://settings` and `crust://shields`). *Antigravity, branch `memory-split-and-urls`*
-- [ ] Split screen. *Antigravity, branch `memory-split-and-urls`*
 - [ ] An installer, automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.
 - [ ] Sync, last, and only if wanted.

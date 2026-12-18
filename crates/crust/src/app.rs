@@ -1,21 +1,26 @@
 //! How Crust starts, opens windows and filters requests, as CEF callbacks.
 
 use crate::filter::{self, SHIELDS};
-use crate::{defaults, pages, renderer, ui};
+use crate::{cdm, defaults, pages, renderer, ui, urls};
 use cef::*;
 use crust_blocker::shields::CookieBlockLevel;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use url::Url;
 
 const NEW_TAB: &str = "chrome://newtab/";
 /// Chromium's number for its "New tab" command.
 const NEW_TAB_COMMAND: i32 = 34014;
+/// Chromium's number for its "New split view with current tab" command (`IDC_NEW_SPLIT_TAB`).
+const NEW_SPLIT_TAB_COMMAND: i32 = 34057;
 
 /// Open tabs across all windows. Crust exits with the last one.
 static OPEN_TABS: AtomicUsize = AtomicUsize::new(0);
+
+/// When `--split` is passed with two URLs, open the second tab in Split View.
+static OPEN_NEXT_SPLIT: AtomicBool = AtomicBool::new(false);
 
 /// Addresses from the command line that still need a tab.
 static WAITING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
@@ -23,14 +28,27 @@ static WAITING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 /// Tabs Crust knows about, by browser identifier, with the address of their main page.
 static TABS: LazyLock<Mutex<HashMap<i32, String>>> = LazyLock::new(Mutex::default);
 
-/// HTTP addresses whose HTTPS upgrade failed, so the fallback load isn't upgraded again.
-static NO_UPGRADE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+/// Hosts (`host` or `host:port`) whose HTTPS upgrade failed, so neither the
+/// fallback page nor its same-host subresources are upgraded again.
+static NO_UPGRADE_HOSTS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 /// HTTPS addresses Crust upgraded to, with the HTTP address to fall back to.
 static UPGRADED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
+fn upgrade_host_key(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
 /// Hosts whose JavaScript Crust turned off for "Block scripts".
 static SCRIPTS_BLOCKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+/// Hosts whose cookies Crust turned off completely for "Block all cookies".
+static COOKIES_BLOCKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 thread_local! {
     /// The profile, with Crust's request filter attached. UI thread only.
@@ -84,26 +102,87 @@ pub fn profile() -> Option<RequestContext> {
     PROFILE.with_borrow(|profile| profile.clone())
 }
 
+/// Chromium switches that keep it from contacting Google or other services in
+/// the background. Each is one Chromium already knows. See `defaults.rs` for
+/// the matching settings.
+const PRIVATE_SWITCHES: &[&str] = &[
+    // Scheduled work that isn't needed to show a page: periodic component polls,
+    // Safe Browsing list updates, variations and other background requests.
+    // (`--disable-component-update` is intentionally omitted so on-demand
+    // Widevine CDM installation in `cdm.rs` still works on fresh profiles.)
+    "disable-background-networking",
+    // Reports about failed requests to the sites that asked for them.
+    "disable-domain-reliability",
+    // Crash dumps.
+    "disable-breakpad",
+    // Usage statistics are still counted, but never uploaded.
+    "metrics-recording-only",
+    // The extra requests that `<a ping>` links send when clicked.
+    "no-pings",
+    // Signing in to Chrome and syncing with Google.
+    "disable-sync",
+    // Sample extensions that Chrome installs on its own the first time.
+    "disable-default-apps",
+];
+
+/// Chromium features turned off with `--disable-features`.
+const PRIVATE_FEATURES: &[&str] = &[
+    // Downloads of hints from Google's optimization guide.
+    "OptimizationHints",
+    // Queries to Google's autofill server. Autofill from saved data still works.
+    "AutofillServerCommunication",
+    // Cast: looks for Chromecast devices on the local network.
+    "MediaRouter",
+    // Queries to Google's time server.
+    "NetworkTimeServiceQuerying",
+];
+
+/// Adds Crust's privacy switches to `command_line`. Features that the user or
+/// a test already turned off with `--disable-features` stay off.
+fn add_private_switches(command_line: &CommandLine) {
+    for name in PRIVATE_SWITCHES {
+        command_line.append_switch(Some(&CefString::from(*name)));
+    }
+    let name = CefString::from("disable-features");
+    let given = CefString::from(&command_line.switch_value(Some(&name))).to_string();
+    let mut features: Vec<&str> = given.split(',').filter(|f| !f.is_empty()).collect();
+    for feature in PRIVATE_FEATURES {
+        if !features.contains(feature) {
+            features.push(feature);
+        }
+    }
+    let value = CefString::from(features.join(",").as_str());
+    command_line.append_switch_with_value(Some(&name), Some(&value));
+}
+
 wrap_app! {
     pub struct CrustApp;
 
     impl App {
+        // Runs in the browser process and in every child process, before
+        // Chromium reads the command line.
+        fn on_before_command_line_processing(
+            &self,
+            _process_type: Option<&CefString>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            if let Some(command_line) = command_line {
+                add_private_switches(command_line);
+            }
+        }
+
+        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
+            if let Some(registrar) = registrar {
+                urls::register_scheme(registrar);
+            }
+        }
+
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(CrustProcess::new())
         }
 
         fn render_process_handler(&self) -> Option<RenderProcessHandler> {
             Some(renderer::CrustRenderer::new())
-        }
-
-        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
-            if let Some(registrar) = registrar {
-                let options = SchemeOptions::STANDARD.get_raw()
-                    | SchemeOptions::SECURE.get_raw()
-                    | SchemeOptions::CORS_ENABLED.get_raw()
-                    | SchemeOptions::FETCH_ENABLED.get_raw();
-                registrar.add_custom_scheme(Some(&CefString::from("crust")), options);
-            }
         }
     }
 }
@@ -114,6 +193,7 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             filter::prepare();
+            cdm::ensure_widevine();
             let profile = request_context_cef_create_context_shared(
                 request_context_get_global_context().as_mut(),
                 Some(&mut CrustContext::new()),
@@ -129,11 +209,14 @@ wrap_browser_process_handler! {
             apply_script_settings();
             ui::start();
 
+            let split_mode = std::env::args().skip(1).any(|arg| arg == "--split");
             let mut pages: VecDeque<_> = std::env::args()
                 .skip(1)
                 .filter(|arg| !arg.starts_with('-'))
+                .map(|url| urls::resolve(&url).unwrap_or(url))
                 .collect();
             let first = pages.pop_front().unwrap_or_else(|| NEW_TAB.to_owned());
+            OPEN_NEXT_SPLIT.store(split_mode && !pages.is_empty(), Ordering::Relaxed);
             *lock(&WAITING) = pages;
             open_window(&first);
         }
@@ -193,31 +276,48 @@ pub fn reload(browser: &Browser) {
     browser.reload();
 }
 
-/// Applies "Block scripts" as Chromium's per-site JavaScript content setting,
-/// which also stops inline scripts. Sites no longer blocked go back to the default.
+/// Applies per-site Chromium content settings for Shields:
+/// - "Block scripts" -> `JAVASCRIPT = BLOCK` (also stops inline scripts)
+/// - "Block all cookies" -> `COOKIES = BLOCK` (also enforces `document.cookie` / `cookieEnabled`)
 pub fn apply_script_settings() {
     let Some(profile) = profile() else { return };
     let settings = SHIELDS.settings();
     let mut hosts: Vec<String> = settings.site_overrides.keys().cloned().collect();
+    let mut tab_origins: HashMap<String, Vec<String>> = HashMap::new();
     for (_, url) in tabs() {
-        if let Some(host) = Url::parse(&url)
-            .ok()
-            .and_then(|url| crust_blocker::shields::host_key(&url))
+        if let Ok(parsed) = Url::parse(&url)
+            && let Some(host) = crust_blocker::shields::host_key(&parsed)
         {
-            hosts.push(host);
+            hosts.push(host.clone());
+            if let Some(port) = parsed.port() {
+                tab_origins.entry(host).or_default().push(format!(
+                    "{}://{}:{}/",
+                    parsed.scheme(),
+                    parsed.host_str().unwrap_or_default(),
+                    port
+                ));
+            }
         }
     }
-    let previously = lock(&SCRIPTS_BLOCKED).clone();
-    hosts.extend(previously.iter().cloned());
+    let prev_scripts = lock(&SCRIPTS_BLOCKED).clone();
+    let prev_cookies = lock(&COOKIES_BLOCKED).clone();
+    hosts.extend(prev_scripts.iter().cloned());
+    hosts.extend(prev_cookies.iter().cloned());
     hosts.sort();
     hosts.dedup();
-    let mut now = HashSet::new();
+    let mut now_scripts = HashSet::new();
+    let mut now_cookies = HashSet::new();
     for host in &hosts {
-        let block = settings.effective_for(host).should_block_scripts();
-        if block {
-            now.insert(host.clone());
+        let policy = settings.effective_for(host);
+        let block_js = policy.should_block_scripts();
+        let block_all_cookies = !policy.should_allow_script_cookies();
+        if block_js {
+            now_scripts.insert(host.clone());
         }
-        if block || previously.contains(host) {
+        if block_all_cookies {
+            now_cookies.insert(host.clone());
+        }
+        let apply = |kind: ContentSettingTypes, block: bool| {
             let value = if block {
                 ContentSettingValues::BLOCK
             } else {
@@ -225,21 +325,79 @@ pub fn apply_script_settings() {
             };
             for scheme in ["https", "http"] {
                 let url = CefString::from(format!("{scheme}://{host}/").as_str());
-                profile.set_content_setting(
-                    Some(&url),
-                    Some(&url),
-                    ContentSettingTypes::JAVASCRIPT,
-                    value,
-                );
+                profile.set_content_setting(Some(&url), Some(&url), kind, value);
             }
+            if let Some(origins) = tab_origins.get(host) {
+                for origin in origins {
+                    let url = CefString::from(origin.as_str());
+                    profile.set_content_setting(Some(&url), Some(&url), kind, value);
+                }
+            }
+        };
+        if block_js || prev_scripts.contains(host) {
+            apply(ContentSettingTypes::JAVASCRIPT, block_js);
+        }
+        if block_all_cookies || prev_cookies.contains(host) {
+            apply(ContentSettingTypes::COOKIES, block_all_cookies);
         }
     }
-    *lock(&SCRIPTS_BLOCKED) = now;
+    *lock(&SCRIPTS_BLOCKED) = now_scripts;
+    *lock(&COOKIES_BLOCKED) = now_cookies;
 }
 
-/// Tells every tab's renderer about changed Shields settings, and refreshes
-/// the hiding rules and the toolbar button.
-pub fn shields_changed() {
+/// Ensures Chromium's JavaScript and Cookie content settings match Shields before
+/// a navigation commits, including non-default ports.
+fn apply_script_setting_for_url(raw_url: &str) {
+    let Some(profile) = profile() else { return };
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return;
+    };
+    let Some(host) = crust_blocker::shields::host_key(&parsed) else {
+        return;
+    };
+    let policy = SHIELDS.effective_for_url(&parsed);
+    let origin = match parsed.port() {
+        Some(port) => format!(
+            "{}://{}:{}/",
+            parsed.scheme(),
+            parsed.host_str().unwrap_or_default(),
+            port
+        ),
+        None => format!("{}://{}/", parsed.scheme(), host),
+    };
+    let url = CefString::from(origin.as_str());
+
+    let block_js = policy.should_block_scripts();
+    if block_js || lock(&SCRIPTS_BLOCKED).contains(&host) {
+        let value = if block_js {
+            lock(&SCRIPTS_BLOCKED).insert(host.clone());
+            ContentSettingValues::BLOCK
+        } else {
+            lock(&SCRIPTS_BLOCKED).remove(&host);
+            ContentSettingValues::DEFAULT
+        };
+        profile.set_content_setting(
+            Some(&url),
+            Some(&url),
+            ContentSettingTypes::JAVASCRIPT,
+            value,
+        );
+    }
+
+    let block_all_cookies = !policy.should_allow_script_cookies();
+    if block_all_cookies || lock(&COOKIES_BLOCKED).contains(&host) {
+        let value = if block_all_cookies {
+            lock(&COOKIES_BLOCKED).insert(host.clone());
+            ContentSettingValues::BLOCK
+        } else {
+            lock(&COOKIES_BLOCKED).remove(&host);
+            ContentSettingValues::DEFAULT
+        };
+        profile.set_content_setting(Some(&url), Some(&url), ContentSettingTypes::COOKIES, value);
+    }
+}
+
+fn shields_changed_on_ui() {
     apply_script_settings();
     let ids: Vec<i32> = BROWSERS.with_borrow(|all| all.keys().copied().collect());
     for id in ids {
@@ -254,6 +412,37 @@ pub fn shields_changed() {
         }
     }
     ui::refresh();
+}
+
+/// Tells every tab's renderer about changed Shields settings, and refreshes
+/// the hiding rules and the toolbar button. Safe to call from any CEF thread.
+pub fn shields_changed() {
+    on_ui(shields_changed_on_ui);
+}
+
+/// Applies changed Shields settings on the UI thread before reloading `tab`.
+pub fn shields_changed_and_reload(tab: i32) {
+    on_ui(move || {
+        shields_changed_on_ui();
+        // `RequestContext::set_content_setting` posts its HostContentSettingsMap
+        // update asynchronously on the UI thread; delay the reload slightly so
+        // updated JavaScript content settings reach the renderer before reload.
+        post_delayed_task(ThreadId::UI, Some(&mut ReloadTab::new(tab)), 50);
+    });
+}
+
+wrap_task! {
+    struct ReloadTab {
+        tab: i32,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if let Some(browser) = browser_by_id(self.tab) {
+                browser.reload_ignore_cache();
+            }
+        }
+    }
 }
 
 wrap_client! {
@@ -355,20 +544,29 @@ fn open_waiting(browser: &Browser, first: bool) {
         frame.load_url(Some(&CefString::from(url.as_str())));
     }
     if !waiting.is_empty() {
+        let command = if OPEN_NEXT_SPLIT.swap(false, Ordering::Relaxed) {
+            NEW_SPLIT_TAB_COMMAND
+        } else {
+            NEW_TAB_COMMAND
+        };
         // The window isn't ready for commands until this callback has returned.
-        post_task(ThreadId::UI, Some(&mut OpenTab::new(browser.clone())));
+        post_task(
+            ThreadId::UI,
+            Some(&mut OpenTab::new(browser.clone(), command)),
+        );
     }
 }
 
 wrap_task! {
     struct OpenTab {
         browser: Browser,
+        command: i32,
     }
 
     impl Task {
         fn execute(&self) {
             if let Some(host) = self.browser.host() {
-                host.execute_chrome_command(NEW_TAB_COMMAND, WindowOpenDisposition::CURRENT_TAB);
+                host.execute_chrome_command(self.command, WindowOpenDisposition::CURRENT_TAB);
             }
         }
     }
@@ -404,7 +602,8 @@ wrap_display_handler! {
             if frame.is_main() != 0 && !pages::is_panel(browser) {
                 let url = url.map(CefString::to_string).unwrap_or_default();
                 set_tab_url(browser, &url);
-                ui::refresh();
+                ui::mark_active(browser);
+                ui::refresh_buttons();
             }
         }
     }
@@ -450,9 +649,9 @@ wrap_load_handler! {
                 && !pages::is_panel(browser)
             {
                 set_tab_url(browser, &page);
-                SHIELDS.begin_tab_page(browser.identifier());
                 renderer::send_settings(frame);
-                ui::refresh();
+                ui::mark_active(browser);
+                ui::refresh_buttons();
             }
             if let Some(script) = filter::hiding_script(&page) {
                 frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
@@ -470,14 +669,16 @@ wrap_load_handler! {
             };
             if frame.is_main() != 0 {
                 let page = CefString::from(&frame.url()).to_string();
-                // The upgrade worked, so its HTTP address may be upgraded again later.
-                if let Some(http) = lock(&UPGRADED).remove(&page) {
-                    lock(&NO_UPGRADE).remove(&http);
+                // The upgrade worked, so this host may be upgraded again later.
+                if let Some(http) = lock(&UPGRADED).remove(&page)
+                    && let Some(key) = upgrade_host_key(&http)
+                {
+                    lock(&NO_UPGRADE_HOSTS).remove(&key);
                 }
                 if let Some(script) = filter::hiding_script(&page) {
                     frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
                 }
-                ui::refresh();
+                ui::refresh_buttons();
             }
         }
 
@@ -498,7 +699,9 @@ wrap_load_handler! {
             let failed = failed.to_string();
             let fallback = lock(&UPGRADED).remove(&failed);
             if let Some(http) = fallback {
-                lock(&NO_UPGRADE).insert(http.clone());
+                if let Some(key) = upgrade_host_key(&http) {
+                    lock(&NO_UPGRADE_HOSTS).insert(key);
+                }
                 frame.load_url(Some(&CefString::from(http.as_str())));
             }
         }
@@ -509,6 +712,27 @@ wrap_request_handler! {
     struct CrustRequests;
 
     impl RequestHandler {
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: i32,
+            _is_redirect: i32,
+        ) -> i32 {
+            if let (Some(frame), Some(request)) = (frame, request) {
+                let url = CefString::from(&request.url()).to_string();
+                if let Some(target) = urls::resolve(&url) {
+                    frame.load_url(Some(&CefString::from(target.as_str())));
+                    return 1;
+                }
+                if frame.is_main() != 0 {
+                    apply_script_setting_for_url(&url);
+                }
+            }
+            0
+        }
+
         fn resource_request_handler(
             &self,
             browser: Option<&mut Browser>,
@@ -592,10 +816,13 @@ fn shield_request(
     if !main && let Ok(target) = Url::parse(&url) {
         let same = filter::is_same_site(&url, &site);
         block = SHIELDS.check_request(&target, &site_url, filter::name(kind), same, tab);
+        if block.is_some() {
+            on_ui(ui::refresh_buttons);
+        }
     }
 
     let upgrade = if block.is_none() && url.starts_with("http://") {
-        let skip = main && lock(&NO_UPGRADE).contains(&url);
+        let skip = upgrade_host_key(&url).is_some_and(|key| lock(&NO_UPGRADE_HOSTS).contains(&key));
         if skip {
             None
         } else {
@@ -604,6 +831,11 @@ fn shield_request(
     } else {
         None
     };
+    if main && tab >= 0 && upgrade.is_none() {
+        // Reset per-tab blocked log here on the IO thread before this
+        // navigation's subresources start firing (avoids racing with UI on_load_start).
+        SHIELDS.begin_tab_page(tab);
+    }
     if let (Some(https), true) = (&upgrade, main) {
         lock(&UPGRADED).insert(https.clone(), url.clone());
     }

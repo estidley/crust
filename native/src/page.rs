@@ -36,6 +36,7 @@ const WEB: &str = concat!(
     include_str!("web/shadow.js"),
     include_str!("web/requests.js"),
     include_str!("web/browser.js"),
+    include_str!("web/crypto.js"),
     include_str!("web/wasm.js"),
     include_str!("web/worker.js"),
     include_str!("web/database.js"),

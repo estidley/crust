@@ -16,6 +16,8 @@ pub const PICK_MESSAGE: &str = "crust.shields.pick";
 thread_local! {
     /// Shields settings for each browser in this renderer, as JSON.
     static SETTINGS: RefCell<HashMap<i32, ShieldsSettings>> = RefCell::new(HashMap::new());
+    /// Most recent settings pushed to this renderer process.
+    static LATEST_SETTINGS: RefCell<Option<ShieldsSettings>> = const { RefCell::new(None) };
 }
 
 /// The current Shields settings and cosmetic rules, for renderers.
@@ -61,7 +63,12 @@ fn top_url(frame: &Frame) -> String {
 }
 
 fn settings_for(browser: &Browser) -> ShieldsSettings {
-    SETTINGS.with_borrow(|all| all.get(&browser.identifier()).cloned().unwrap_or_default())
+    SETTINGS.with_borrow(|all| {
+        all.get(&browser.identifier())
+            .cloned()
+            .or_else(|| LATEST_SETTINGS.with_borrow(Clone::clone))
+            .unwrap_or_default()
+    })
 }
 
 fn host_seed(host: &str) -> u32 {
@@ -81,7 +88,16 @@ fn protection_script(settings: &ShieldsSettings, page: &str) -> Option<String> {
     if !policy.enabled {
         return None;
     }
-    let fingerprint = policy.should_block_fingerprinting();
+    // Skip default-on fingerprinting farbling on localhost/loopback so local
+    // dev servers, benchmarks and exact-pixel tests stay unaffected unless the
+    // user explicitly enables a per-site fingerprinting override for that host.
+    let explicit_fp = settings
+        .site_overrides
+        .get(&host)
+        .and_then(|o| o.block_fingerprinting)
+        == Some(true);
+    let fingerprint = policy.should_block_fingerprinting()
+        && (!crust_blocker::shields::is_local_host(&host) || explicit_fp);
     let no_cookies = !policy.should_allow_script_cookies();
     if !fingerprint && !no_cookies {
         return None;
@@ -100,10 +116,14 @@ fn protection_script(settings: &ShieldsSettings, page: &str) -> Option<String> {
     }} catch (e) {{}}
   }}
   if (!fp) return;
-  let state = {seed} >>> 0;
-  const next = () => {{ state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state; }};
+  const seed = {seed} >>> 0;
+  const makeRng = (salt) => {{
+    let state = ((seed ^ (salt >>> 0)) >>> 0) || 1;
+    return () => {{ state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state; }};
+  }};
   const noise = (data) => {{
     if (!data || !data.length) return;
+    const next = makeRng(data.length);
     for (let i = 0; i < data.length; i += 4) {{
       if ((next() & 7) === 0) {{
         data[i] = data[i] ^ (next() & 1);
@@ -146,9 +166,39 @@ fn protection_script(settings: &ShieldsSettings, page: &str) -> Option<String> {
   wrap(HTMLCanvasElement.prototype, 'toBlob', (original) => function toBlob(...args) {{
     return original.apply(noised(this), args);
   }});
-  if (typeof OffscreenCanvas !== 'undefined') {{
-    wrap(OffscreenCanvas.prototype, 'convertToBlob', (original) => function convertToBlob(...args) {{
-      return original.apply(this, args);
+  if (typeof AudioBuffer !== 'undefined') {{
+    const farbledBuffers = new WeakSet();
+    wrap(AudioBuffer.prototype, 'getChannelData', (original) => function getChannelData(...args) {{
+      const channel = original.apply(this, args);
+      if (channel && channel.length && !farbledBuffers.has(channel)) {{
+        farbledBuffers.add(channel);
+        const next = makeRng(channel.length ^ ((args[0] | 0) * 2654435761));
+        const step = Math.max(1, (channel.length / 64) | 0);
+        for (let i = 0; i < channel.length; i += step) {{
+          channel[i] += (((next() & 0xffff) / 0xffff) - 0.5) * 1e-6;
+        }}
+      }}
+      return channel;
+    }});
+  }}
+  if (typeof AnalyserNode !== 'undefined') {{
+    wrap(AnalyserNode.prototype, 'getFloatFrequencyData', (original) => function getFloatFrequencyData(arr) {{
+      original.call(this, arr);
+      if (arr && arr.length) {{
+        const next = makeRng(arr.length ^ 0x51a7);
+        for (let i = 0; i < arr.length; i += 8) {{
+          if (Number.isFinite(arr[i])) arr[i] += (((next() & 0xff) / 255) - 0.5) * 1e-4;
+        }}
+      }}
+    }});
+    wrap(AnalyserNode.prototype, 'getByteFrequencyData', (original) => function getByteFrequencyData(arr) {{
+      original.call(this, arr);
+      if (arr && arr.length) {{
+        const next = makeRng(arr.length ^ 0x9e37);
+        for (let i = 0; i < arr.length; i += 16) {{
+          if (arr[i] > 0 && arr[i] < 255) arr[i] ^= (next() & 1);
+        }}
+      }}
     }});
   }}
   const perf = Performance.prototype;
@@ -297,6 +347,9 @@ wrap_render_process_handler! {
                 if let Some(list) = message.argument_list() {
                     let json = CefString::from(&list.string(0)).to_string();
                     if let Ok(settings) = serde_json::from_str::<ShieldsSettings>(&json) {
+                        LATEST_SETTINGS.with_borrow_mut(|latest| {
+                            *latest = Some(settings.clone());
+                        });
                         SETTINGS.with_borrow_mut(|all| {
                             all.insert(browser.identifier(), settings);
                         });

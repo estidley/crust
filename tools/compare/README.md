@@ -23,12 +23,16 @@ Use `--only rust` or `--only chromium` to run just one, and `--rust PATH` or
 |---|---|
 | `features` | Whether the 27 page features exist. Most checks are shallow |
 | `behave` | Requests, cookies, events and other everyday behavior |
+| `lazy` | Functions that are compiled on their first call: their text, names, scopes, errors and `eval` |
 | `shadow` | Shadow DOM |
 | `canvas` | Canvas drawing, down to the pixel |
 | `webgl` | WebGL 1 and 2: shapes, textures, framebuffers, errors and wrong calls |
 | `idb` | IndexedDB |
 | `wasm` | WebAssembly |
 | `worker` | Workers |
+| `crypto` | Web Crypto (`crypto.subtle`): SHA, HMAC, AES-GCM, HKDF, PBKDF2, ECDSA, Ed25519, ECDH |
+| `import_meta` | `import.meta.url` and `import.meta.resolve` in inline and imported ES modules |
+| `dialogs` | Native `alert`, `confirm`, `prompt`, `navigator.permissions`, and `Notification` |
 | `speed` | Five small script tests, in milliseconds |
 
 ## Measure
@@ -57,3 +61,16 @@ time longer. It takes about 15 minutes.
 
 The pages of other people's sites, and the video clips used for testing, aren't
 included.
+
+## Compare against Chrome, Edge, and Opera
+
+`compare_browsers.py` compares Crust against whichever of Chrome, Edge, and
+Opera are installed (or paths passed via `--chrome`, `--edge`, `--opera`),
+measuring start time, script speed, animation frame rate, private memory, and
+idle CPU:
+
+```powershell
+python tools/compare/compare_browsers.py --rounds 5 --memory-rounds 3
+```
+
+Results are written to `docs/browser_comparison.json`.

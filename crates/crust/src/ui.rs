@@ -10,13 +10,14 @@ use crate::pages;
 use cef::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use url::Url;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-    DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, HOLLOW_BRUSH, InvalidateRect,
-    PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, ClientToScreen, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_SINGLELINE,
+    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, HOLLOW_BRUSH,
+    InvalidateRect, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -35,10 +36,23 @@ struct TabUi {
     button: HWND,
     panel: HWND,
     panel_browser: Option<Browser>,
+    last_rect: (i32, i32, i32, i32),
+    visible: bool,
 }
 
 thread_local! {
     static UI: RefCell<HashMap<i32, TabUi>> = RefCell::new(HashMap::new());
+    /// Most recently active tab id for each top-level browser window HWND.
+    static ACTIVE_TAB: RefCell<HashMap<isize, i32>> = RefCell::new(HashMap::new());
+}
+
+pub fn mark_active(browser: &Browser) {
+    let owner = top_window(browser);
+    if !owner.is_null() {
+        ACTIVE_TAB.with_borrow_mut(|active| {
+            active.insert(owner as isize, browser.identifier());
+        });
+    }
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -95,7 +109,12 @@ pub fn close_all() {
             }
         }
     }
-    UI.with_borrow_mut(|all| all.clear());
+    UI.with_borrow_mut(|all| {
+        all.clear();
+    });
+    ACTIVE_TAB.with_borrow_mut(|active| {
+        active.clear();
+    });
 }
 
 pub fn tab_created(browser: &Browser) {
@@ -132,15 +151,32 @@ pub fn tab_created(browser: &Browser) {
                 button,
                 panel: std::ptr::null_mut(),
                 panel_browser: None,
+                last_rect: (0, 0, 0, 0),
+                visible: false,
             },
         );
     });
+    mark_active(browser);
     place_button(id);
 }
 
 pub fn tab_closed(browser: &Browser) {
     let id = browser.identifier();
+    let owner = top_window(browser) as isize;
     let ui = UI.with_borrow_mut(|all| all.remove(&id));
+    ACTIVE_TAB.with_borrow_mut(|active| {
+        if active.get(&owner) == Some(&id) {
+            active.remove(&owner);
+            let replacement = UI.with_borrow(|all| {
+                all.iter()
+                    .find(|(_, item)| top_window(&item.browser) as isize == owner)
+                    .map(|(other_id, _)| *other_id)
+            });
+            if let Some(other_id) = replacement {
+                active.insert(owner, other_id);
+            }
+        }
+    });
     if let Some(ui) = ui {
         unsafe {
             if !ui.panel.is_null() {
@@ -155,39 +191,51 @@ pub fn tab_closed(browser: &Browser) {
 
 /// Places the button over the toolbar, left of Chromium's own right-side buttons.
 fn place_button(id: i32) {
-    UI.with_borrow(|all| {
-        let Some(ui) = all.get(&id) else { return };
+    UI.with_borrow_mut(|all| {
+        let Some(ui) = all.get_mut(&id) else { return };
         let owner = top_window(&ui.browser);
         if owner.is_null() {
             return;
         }
-        let mut rect = RECT {
+        let mut client = RECT {
             left: 0,
             top: 0,
             right: 0,
             bottom: 0,
         };
-        unsafe { GetWindowRect(owner, &mut rect) };
+        let mut origin = POINT { x: 0, y: 0 };
+        unsafe {
+            GetClientRect(owner, &mut client);
+            ClientToScreen(owner, &mut origin);
+        }
         let visible = unsafe { IsWindowVisible(owner) != 0 && IsIconic(owner) == 0 };
         let active = is_active_tab(id, owner);
-        let size = scale(owner, 34);
-        // Right-side Chrome buttons: menu, profile, and window controls.
-        let right = rect.right - scale(owner, 190);
-        let top = rect.top + scale(owner, 88);
-        unsafe {
-            if visible && active {
-                SetWindowPos(
-                    ui.button,
-                    HWND_TOP,
-                    right - size,
-                    top,
-                    size,
-                    size,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            } else {
-                ShowWindow(ui.button, SW_HIDE);
+        let show = visible && active && client.right > scale(owner, 220);
+        let size = scale(owner, 30);
+        // Right-side Chrome toolbar icons: extensions, profile, menu.
+        let x = origin.x + client.right - scale(owner, 132) - size;
+        // Vertically aligned inside Chromium's toolbar row beneath the tab strip.
+        let y = origin.y + scale(owner, 45);
+        let target = (x, y, size, size);
+        if show {
+            if !ui.visible || ui.last_rect != target {
+                unsafe {
+                    SetWindowPos(
+                        ui.button,
+                        std::ptr::null_mut(),
+                        x,
+                        y,
+                        size,
+                        size,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                    );
+                }
+                ui.last_rect = target;
+                ui.visible = true;
             }
+        } else if ui.visible {
+            unsafe { ShowWindow(ui.button, SW_HIDE) };
+            ui.visible = false;
         }
     });
 }
@@ -203,13 +251,17 @@ fn is_active_tab(id: i32, owner: HWND) -> bool {
     };
     let widget = host.window_handle().0 as HWND;
     if widget == owner {
-        // Chrome runtime may report the top window; fall back to comparing titles.
-        return true;
+        // Chrome runtime may report the top window; avoid overlapping buttons.
+        return ACTIVE_TAB.with_borrow(|active| {
+            active
+                .get(&(owner as isize))
+                .is_none_or(|&active_id| active_id == id)
+        });
     }
     unsafe { IsWindowVisible(widget) != 0 }
 }
 
-pub fn refresh() {
+pub fn refresh_buttons() {
     let ids: Vec<i32> = UI.with_borrow(|all| all.keys().copied().collect());
     for id in ids {
         UI.with_borrow(|all| {
@@ -217,9 +269,13 @@ pub fn refresh() {
                 unsafe { InvalidateRect(ui.button, std::ptr::null(), 1) };
             }
         });
-        pages::refresh_panels();
         place_button(id);
     }
+}
+
+pub fn refresh() {
+    refresh_buttons();
+    pages::refresh_panels();
 }
 
 fn tab_for_window(window: HWND) -> i32 {
@@ -238,7 +294,7 @@ fn paint_button(window: HWND) {
             bottom: 0,
         };
         GetClientRect(window, &mut rect);
-        let dark = false;
+        let dark = crate::os::prefers_dark_mode();
         let background = CreateSolidBrush(if dark { 0x00352b24 } else { 0x00f3f3f3 });
         FillRect(dc, &rect, background);
         DeleteObject(background as _);
@@ -406,6 +462,18 @@ unsafe extern "system" fn panel_proc(
             let _ = id;
             0
         }
+        WM_ACTIVATE => {
+            // Dismiss the pop-down when focus moves outside it and its CEF child.
+            if (wparam & 0xFFFF) == 0 {
+                let target = lparam as HWND;
+                let inside = !target.is_null()
+                    && (target == window || unsafe { IsChild(window, target) != 0 });
+                if !inside {
+                    unsafe { ShowWindow(window, SW_HIDE) };
+                }
+            }
+            0
+        }
         WM_CLOSE => {
             unsafe { ShowWindow(window, SW_HIDE) };
             0
@@ -425,29 +493,27 @@ pub fn is_shields_shortcut(event: &KeyEvent) -> bool {
         && event.windows_key_code == 'S' as i32
 }
 
-static mut SHORTCUT_DOWN: bool = false;
+static SHORTCUT_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Polls Alt+Shift+S so the shortcut also works while the toolbar has focus.
 fn check_shortcut() {
     let down = |key: i32| unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 };
     let pressed = down(0x12) && down(0x10) && down('S' as i32);
-    unsafe {
-        if pressed && !SHORTCUT_DOWN {
-            let foreground = GetAncestor(GetForegroundWindow(), GA_ROOT);
-            let id = UI.with_borrow(|all| {
-                all.iter()
-                    .find(|(id, ui)| {
-                        top_window(&ui.browser) == foreground && is_active_tab(**id, foreground)
-                    })
-                    .map(|(id, _)| *id)
-            });
-            if let Some(id) = id
-                && let Some(browser) = app::browser_by_id(id)
-            {
-                toggle_panel(&browser);
-            }
+    let was_down = SHORTCUT_DOWN.swap(pressed, Ordering::Relaxed);
+    if pressed && !was_down {
+        let foreground = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+        let id = UI.with_borrow(|all| {
+            all.iter()
+                .find(|(id, ui)| {
+                    top_window(&ui.browser) == foreground && is_active_tab(**id, foreground)
+                })
+                .map(|(id, _)| *id)
+        });
+        if let Some(id) = id
+            && let Some(browser) = app::browser_by_id(id)
+        {
+            toggle_panel(&browser);
         }
-        SHORTCUT_DOWN = pressed;
     }
 }
 
@@ -492,8 +558,15 @@ fn open_panel(browser: &Browser) {
     if owner.is_null() {
         return;
     }
-    let width = scale(owner, 520);
-    let height = scale(owner, 680);
+    let width = scale(owner, 380);
+    let height = scale(owner, 560);
+    let mut owner_rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe { GetWindowRect(owner, &mut owner_rect) };
     let mut button_rect = RECT {
         left: 0,
         top: 0,
@@ -508,7 +581,7 @@ fn open_panel(browser: &Browser) {
     if !exists.is_null() {
         unsafe { GetWindowRect(exists, &mut button_rect) };
     }
-    let x = button_rect.right - width;
+    let x = (button_rect.right - width).max(owner_rect.left + scale(owner, 8));
     let y = button_rect.bottom + scale(owner, 4);
 
     let panel = UI.with_borrow(|all| {
@@ -592,6 +665,3 @@ pub fn panel_browser_created(browser: &Browser) {
         }
     });
 }
-
-#[allow(dead_code)]
-fn unused(_: POINT) {}

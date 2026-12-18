@@ -30,7 +30,7 @@ starter list, and takes more lists from its profile folder.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/charts/measurements-dark.svg">
-  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 357 ms, all-Rust version 119 ms. First page is done: 696 ms and 962 ms. Script test: 64 ms and 64 ms. Memory: example.com 124 and 110 MB; Hacker News 134 and 119 MB; The Rust book 141 and 134 MB; A GitHub page 228 and 271 MB; A page with workers 143 and 167 MB.">
+  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 285 ms, all-Rust version 100 ms. First page is done: 604 ms and 838 ms. Script test: 57 ms and 56 ms. Memory: example.com 122 and 109 MB; Hacker News 128 and 113 MB; The Rust book 140 and 130 MB; A GitHub page 224 and 230 MB; A page with workers 142 and 157 MB.">
 </picture>
 
 Measured on 17 December 2026 on one Windows 11 computer, with release builds, fresh
@@ -74,8 +74,11 @@ cargo xtask bundle --release
 ```
 
 The first build downloads Chromium's engine (about 170 MB). Set `CEF_PATH` to a
-folder to keep it there and reuse it. Crust ends up in
-`target/bundle/release/crust.exe`. Run the tests with `cargo test --workspace`.
+folder to keep it there and reuse it. To include H.264, AAC, HEVC, Dolby audio,
+and Windows 11 PlayReady SL3000, build Crust's own CEF with
+`tools/build_cef.py` (see [docs/MEDIA_CODECS.md](docs/MEDIA_CODECS.md)). Crust
+ends up in `target/bundle/release/crust.exe`. Run the tests with
+`cargo test --workspace`.
 
 The all-Rust version builds on its own:
 

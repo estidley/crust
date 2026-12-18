@@ -1,0 +1,18 @@
+<!doctype html><html><head><title>dialogs</title></head><body><script>
+(async () => {
+    const R = {};
+    R.alertReturn = alert("hello from crust");
+    R.confirmOk = confirm("proceed?");
+    R.confirmCancel = confirm("cancel?");
+    R.promptVal = prompt("your name?", "default");
+    R.promptCancel = prompt("skip?", "default");
+    const q1 = await navigator.permissions.query({ name: "notifications" });
+    R.permInitial = q1.state;
+    R.notifReq = await Notification.requestPermission();
+    const q2 = await navigator.permissions.query({ name: "notifications" });
+    R.permAfter = q2.state;
+    R.notifProp = Notification.permission;
+    document.title = "done";
+    fetch("/report?" + encodeURIComponent(JSON.stringify(R)));
+})();
+</script></body></html>

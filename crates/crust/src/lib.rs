@@ -2,13 +2,18 @@
 #![cfg(windows)]
 
 mod app;
+mod cdm;
 mod defaults;
 mod filter;
+mod memory;
+mod os;
 mod pages;
 mod panel_client;
 mod profile;
+mod relaunch;
 mod renderer;
 mod ui;
+mod urls;
 
 use cef::{args::Args, *};
 use std::ffi::c_void;
@@ -38,6 +43,11 @@ pub unsafe extern "C" fn RunWinMain(
         return code;
     }
 
+    if let Some(code) = os::handle_cli() {
+        return code;
+    }
+    os::ensure_registered_for_normal_launch();
+
     let Some(profile) = profile::folder() else {
         return 1;
     };
@@ -59,8 +69,14 @@ pub unsafe extern "C" fn RunWinMain(
         // Usually means Crust is already open, and that window took over.
         return get_exit_code();
     }
+    memory::start_monitor();
     run_message_loop();
+    memory::stop_monitor();
+    let restart = relaunch::requested();
     app::release();
     shutdown();
+    if restart {
+        relaunch::spawn();
+    }
     0
 }

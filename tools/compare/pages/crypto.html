@@ -1,0 +1,94 @@
+<!doctype html><html><head><title>crypto</title></head><body><script>
+var R={},P=[];
+function T(n,f){P.push((async()=>{try{R[n]=await f()}catch(e){R[n]="threw "+(e&&e.name||"Error")+": "+(e&&e.message||e)}})())}
+var enc=s=>new TextEncoder().encode(s);
+var hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");
+(async()=>{
+ const s=crypto.subtle;
+ T("exists",()=>[typeof s==="object",typeof s.digest==="function",typeof s.encrypt==="function",typeof s.sign==="function",typeof s.deriveBits==="function"]);
+ T("sha",async()=>[
+  hex(await s.digest("SHA-1",enc("abc"))),
+  hex(await s.digest("SHA-256",enc("abc"))),
+  hex(await s.digest("SHA-384",enc("abc"))),
+  hex(await s.digest("SHA-512",enc("abc"))),
+ ]);
+ T("hmac",async()=>{
+  const k=await s.importKey("raw",enc("Jefe"),{name:"HMAC",hash:"SHA-256"},true,["sign","verify"]);
+  const sig=await s.sign("HMAC",k,enc("what do ya want for nothing?"));
+  const ok=await s.verify("HMAC",k,sig,enc("what do ya want for nothing?"));
+  const bad=await s.verify("HMAC",k,sig,enc("tampered"));
+  const jwk=await s.exportKey("jwk",k);
+  const k2=await s.importKey("jwk",jwk,{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+  const ok2=await s.verify("HMAC",k2,sig,enc("what do ya want for nothing?"));
+  return [hex(sig),ok,bad,jwk.kty,jwk.alg,ok2];
+ });
+ T("aes-gcm",async()=>{
+  const k=await s.generateKey({name:"AES-GCM",length:256},true,["encrypt","decrypt"]);
+  const iv=new Uint8Array(12);for(let i=0;i<12;i++)iv[i]=i+1;
+  const aad=enc("meta");
+  const ct=await s.encrypt({name:"AES-GCM",iv,additionalData:aad},k,enc("hello web crypto"));
+  const pt=await s.decrypt({name:"AES-GCM",iv,additionalData:aad},k,ct);
+  const badCt=new Uint8Array(ct.slice(0));badCt[0]^=1;
+  let tamperThrew=false;
+  try{await s.decrypt({name:"AES-GCM",iv,additionalData:aad},k,badCt)}catch(e){tamperThrew=e.name==="OperationError"}
+  const raw=await s.exportKey("raw",k);
+  const k2=await s.importKey("raw",raw,"AES-GCM",false,["decrypt"]);
+  const pt2=await s.decrypt({name:"AES-GCM",iv,additionalData:aad},k2,ct);
+  return [new TextDecoder().decode(pt),tamperThrew,raw.byteLength,new TextDecoder().decode(pt2)];
+ });
+ T("hkdf",async()=>{
+  const ikm=new Uint8Array(22).fill(0x0b);
+  const salt=new Uint8Array([0,1,2,3,4,5,6,7,8,9,10,11,12]);
+  const info=new Uint8Array([0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9]);
+  const base=await s.importKey("raw",ikm,"HKDF",false,["deriveBits","deriveKey"]);
+  const bits=await s.deriveBits({name:"HKDF",hash:"SHA-256",salt,info},base,42*8);
+  const aes=await s.deriveKey({name:"HKDF",hash:"SHA-256",salt,info},base,{name:"AES-GCM",length:128},true,["encrypt","decrypt"]);
+  const raw=await s.exportKey("raw",aes);
+  return [hex(bits),hex(raw)];
+ });
+ T("pbkdf2",async()=>{
+  const base=await s.importKey("raw",enc("password"),"PBKDF2",false,["deriveBits"]);
+  const bits=await s.deriveBits({name:"PBKDF2",hash:"SHA-1",salt:enc("salt"),iterations:1},base,160);
+  return hex(bits);
+ });
+ T("ecdsa",async()=>{
+  const kp=await s.generateKey({name:"ECDSA",namedCurve:"P-256"},true,["sign","verify"]);
+  const sig=await s.sign({name:"ECDSA",hash:"SHA-256"},kp.privateKey,enc("crust ecdsa"));
+  const ok=await s.verify({name:"ECDSA",hash:"SHA-256"},kp.publicKey,sig,enc("crust ecdsa"));
+  const bad=await s.verify({name:"ECDSA",hash:"SHA-256"},kp.publicKey,sig,enc("other"));
+  const spki=await s.exportKey("spki",kp.publicKey);
+  const pkcs8=await s.exportKey("pkcs8",kp.privateKey);
+  const jwk=await s.exportKey("jwk",kp.publicKey);
+  const pub2=await s.importKey("spki",spki,{name:"ECDSA",namedCurve:"P-256"},true,["verify"]);
+  const pub3=await s.importKey("jwk",jwk,{name:"ECDSA",namedCurve:"P-256"},true,["verify"]);
+  const priv2=await s.importKey("pkcs8",pkcs8,{name:"ECDSA",namedCurve:"P-256"},false,["sign"]);
+  const sig2=await s.sign({name:"ECDSA",hash:"SHA-256"},priv2,enc("round2"));
+  return [sig.byteLength,ok,bad,await s.verify({name:"ECDSA",hash:"SHA-256"},pub2,sig,enc("crust ecdsa")),await s.verify({name:"ECDSA",hash:"SHA-256"},pub3,sig2,enc("round2"))];
+ });
+ T("ed25519",async()=>{
+  const kp=await s.generateKey("Ed25519",true,["sign","verify"]);
+  const sig=await s.sign("Ed25519",kp.privateKey,enc("crust ed25519"));
+  const ok=await s.verify("Ed25519",kp.publicKey,sig,enc("crust ed25519"));
+  const bad=await s.verify("Ed25519",kp.publicKey,sig,enc("bad"));
+  const raw=await s.exportKey("raw",kp.publicKey);
+  const pub2=await s.importKey("raw",raw,"Ed25519",true,["verify"]);
+  return [sig.byteLength,raw.byteLength,ok,bad,await s.verify("Ed25519",pub2,sig,enc("crust ed25519"))];
+ });
+ T("ecdh",async()=>{
+  const a=await s.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);
+  const b=await s.generateKey({name:"ECDH",namedCurve:"P-256"},true,["deriveBits"]);
+  const s1=await s.deriveBits({name:"ECDH",public:b.publicKey},a.privateKey,256);
+  const s2=await s.deriveBits({name:"ECDH",public:a.publicKey},b.privateKey,256);
+  return [s1.byteLength,hex(s1)===hex(s2)];
+ });
+ T("guards",async()=>{
+  const k=await s.generateKey({name:"AES-GCM",length:128},false,["encrypt"]);
+  let expErr="",useErr="";
+  try{await s.exportKey("raw",k)}catch(e){expErr=e.name}
+  try{await s.decrypt({name:"AES-GCM",iv:new Uint8Array(12)},k,new Uint8Array(16))}catch(e){useErr=e.name}
+  return [expErr,useErr];
+ });
+ await Promise.all(P);
+ document.title="done";fetch("/report?"+encodeURIComponent(JSON.stringify(R)));
+})();
+</script></body></html>

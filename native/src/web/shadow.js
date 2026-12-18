@@ -80,7 +80,7 @@
         elementFromPoint(x, y) { return pointed(this, x, y); },
         elementsFromPoint(x, y) { return [...new Set(allAtPoint.call(document, x, y).map((element) => seenFrom(this, element)))].filter((element) => rootOf(element) === this); },
         setHTMLUnsafe(html) { this.innerHTML = html; declared(this); },
-        getHTML() { return this.innerHTML; },
+        getHTML(options) { return serializeHTML(this, options); },
         cloneNode() { throw new DOMException("Shadow roots can't be copied", "NotSupportedError"); },
         toString() { return "[object ShadowRoot]"; },
     });
@@ -151,6 +151,87 @@
         const slot = trees.slotOf(node);
         return slot && shadowRoots.get(rootOf(slot))?.mode === "open" ? slot : null;
     };
+    const escapeAttr = (text) => String(text).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+    const serializeNode = (node, serializable, extraRoots) => {
+        if (node.nodeType === 3) return node.textContent.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        if (node.nodeType === 8) return `<!--${node.textContent}-->`;
+        if (node.nodeType !== 1) return "";
+        const tag = node.localName;
+        let attrs = "";
+        for (const attr of [...(node.attributes ?? [])]) attrs += ` ${attr.name}="${escapeAttr(attr.value)}"`;
+        if (voidElements.has(tag)) return `<${tag}${attrs}>`;
+        let inner = "";
+        const root = shadowOf.get(node);
+        if (root) {
+            const meta = shadowRoots.get(root);
+            if ((serializable && meta.serializable) || extraRoots.has(root)) {
+                let tAttrs = ` shadowrootmode="${meta.mode}"`;
+                if (meta.delegatesFocus) tAttrs += ' shadowrootdelegatesfocus=""';
+                if (meta.clonable) tAttrs += ' shadowrootclonable=""';
+                if (meta.serializable) tAttrs += ' shadowrootserializable=""';
+                inner += `<template${tAttrs}>${serializeChildren(root, serializable, extraRoots)}</template>`;
+            }
+        }
+        inner += serializeChildren(node, serializable, extraRoots);
+        return `<${tag}${attrs}>${inner}</${tag}>`;
+    };
+    const serializeChildren = (container, serializable, extraRoots) => {
+        let out = "";
+        for (const child of [...container.childNodes]) out += serializeNode(child, serializable, extraRoots);
+        return out;
+    };
+    const serializeHTML = (target, options = {}) => {
+        const serializable = Boolean(options?.serializableShadowRoots);
+        const extraRoots = new Set(Array.isArray(options?.shadowRoots) ? options.shadowRoots : []);
+        return serializeChildren(target, serializable, extraRoots);
+    };
+
+    const rawCloneNode = nodeProto.cloneNode;
+    const cloneShadowInto = (source, target) => {
+        if (source.nodeType !== 1) return;
+        const root = shadowOf.get(source);
+        if (root) {
+            const meta = shadowRoots.get(root);
+            if (meta.clonable) {
+                const copy = attach(target, {
+                    mode: meta.mode,
+                    delegatesFocus: meta.delegatesFocus,
+                    slotAssignment: meta.slotAssignment,
+                    clonable: meta.clonable,
+                    serializable: meta.serializable,
+                }, false);
+                for (const child of [...root.childNodes]) copy.append(cloneWithShadows(child, true));
+            }
+        }
+        const srcKids = [...source.childNodes];
+        const dstKids = [...target.childNodes];
+        for (let i = 0; i < srcKids.length && i < dstKids.length; i++) cloneShadowInto(srcKids[i], dstKids[i]);
+    };
+    const cloneWithShadows = (node, deep) => {
+        const copy = rawCloneNode.call(node, Boolean(deep));
+        if (deep) cloneShadowInto(node, copy);
+        return copy;
+    };
+
+    const rawFocus = elementProto.focus;
+    const isFocusable = (el) => {
+        if (!el || el.nodeType !== 1 || el.hasAttribute("disabled") || el.hidden) return false;
+        const tag = el.localName;
+        if (["input", "button", "select", "textarea", "summary", "iframe"].includes(tag)) return true;
+        if ((tag === "a" || tag === "area") && el.hasAttribute("href")) return true;
+        if (el.hasAttribute("tabindex") && !Number.isNaN(Number(el.getAttribute("tabindex")))) return true;
+        if (el.isContentEditable) return true;
+        const root = shadowOf.get(el);
+        return Boolean(root && shadowRoots.get(root).delegatesFocus);
+    };
+    const findFirstFocusable = (root) => {
+        for (const el of root.querySelectorAll("*")) {
+            if (isFocusable(el)) return el;
+        }
+        return null;
+    };
+
     define(elementProto, {
         attachShadow(options) { return attach(this, options, false); },
         get shadowRoot() {
@@ -164,9 +245,18 @@
             settle();
         },
         setHTMLUnsafe(html) { this.innerHTML = html; declared(this); },
-        getHTML() { return this.innerHTML; },
+        getHTML(options) { return serializeHTML(this, options); },
+        focus(options) {
+            const root = shadowOf.get(this);
+            if (root && shadowRoots.get(root).delegatesFocus) {
+                const target = findFirstFocusable(root);
+                if (target) return target.focus(options);
+            }
+            return rawFocus?.call(this, options);
+        },
     });
     define(nodeProto, {
+        cloneNode(deep = false) { return cloneWithShadows(this, deep); },
         get assignedSlot() { return shadowRoots.size ? slotOf(this) : null; },
         getRootNode(options) {
             let root = rootOf(this);
@@ -174,6 +264,16 @@
             return root;
         },
     });
+    const rawImportNode = documentProto.importNode;
+    if (rawImportNode) {
+        define(documentProto, {
+            importNode(node, deep = false) {
+                const copy = rawImportNode.call(this, node, Boolean(deep));
+                if (deep) cloneShadowInto(node, copy);
+                return copy;
+            },
+        });
+    }
 
     // --- Style sheets that scripts make --------------------------------------
     // Each belongs to a <style> element that is in no document.

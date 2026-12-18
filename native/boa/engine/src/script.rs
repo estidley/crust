@@ -136,6 +136,8 @@ impl Script {
             )?;
 
             let spanned_source_text = SpannedSourceText::new_source_only(self.get_source());
+            // Script::parse ran the optimizer with these options.
+            let options = context.optimizer_options();
 
             let mut compiler = ByteCompiler::new(
                 js_string!("<main>"),
@@ -154,6 +156,22 @@ impl Script {
             #[cfg(feature = "annex-b")]
             {
                 compiler.annex_b_function_names = annex_b_function_names;
+            }
+            // A direct `eval` changes how the functions around it are analyzed, so with one,
+            // functions are all compiled now.
+            if !boa_ast::operations::contains(
+                source.statements(),
+                boa_ast::operations::ContainsSymbol::DirectEval,
+            ) {
+                compiler.origin = Some(crate::bytecompiler::Origin {
+                    strict: source.strict(),
+                    module: false,
+                    optimized: if options.is_empty() {
+                        crate::bytecompiler::Optimized::No
+                    } else {
+                        crate::bytecompiler::Optimized::Statements(options)
+                    },
+                });
             }
 
             compiler.global_declaration_instantiation(source);

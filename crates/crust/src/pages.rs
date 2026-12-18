@@ -245,7 +245,7 @@ fn panel_html(tab: i32, details: bool) -> String {
 <div class="row"><div><div class="label">Upgrade connections to HTTPS</div><div class="hint">Tries HTTPS first and falls back to HTTP if it fails. Skips localhost.</div></div>{https}</div>
 <div class="row"><div><div class="label">Block scripts</div><div class="hint">Stops this site's scripts, including inline scripts.</div></div>{scripts}</div>
 <div class="row"><div class="label">Block cookies</div><div class="seg">{c_cross}{c_all}{c_allow}</div></div>
-<div class="row"><div><div class="label">Block fingerprinting</div><div class="hint">Canvas readback noise, 2 ms timer steps, standard navigator and screen. Audio and font fingerprinting aren't changed yet.</div></div>{fp}</div>
+<div class="row"><div><div class="label">Block fingerprinting</div><div class="hint">Canvas &amp; audio readback noise, 2 ms timer steps, standard navigator and screen (font enumeration unchanged).</div></div>{fp}</div>
 </div>
 {pick_form}
 <div class="row"><a class="btn{site_off}" href="{pick}">Block element</a>
@@ -390,7 +390,7 @@ fn settings_html(notice: Option<&str>) -> String {
 <div class="row"><div class="label">Upgrade connections to HTTPS</div><input type="checkbox" name="upgrade_https" value="1" {https}></div>
 <div class="row"><div class="label">Block scripts</div><input type="checkbox" name="block_scripts" value="1" {scripts}></div>
 <div class="row"><div class="label">Block cookies</div><select name="cookie_block">{k1}{k2}{k3}</select></div>
-<div class="row"><div><div class="label">Block fingerprinting</div><div class="sub">Canvas readback noise, 2 ms timer steps, standard navigator and screen. Audio and font fingerprinting aren't changed yet.</div></div><input type="checkbox" name="block_fingerprinting" value="1" {fp}></div>
+<div class="row"><div><div class="label">Block fingerprinting</div><div class="sub">Canvas &amp; audio readback noise, 2 ms timer steps, standard navigator and screen (font enumeration unchanged).</div></div><input type="checkbox" name="block_fingerprinting" value="1" {fp}></div>
 <div class="row"><button class="btn primary" type="submit">Save Shields defaults</button></div></form>
 </section>
 <section><h2>Filter lists</h2>
@@ -402,7 +402,7 @@ fn settings_html(notice: Option<&str>) -> String {
 <div class="row"><button class="btn primary" type="submit">Save filter lists</button></div></form>
 </section>
 <section><h2>Custom filters</h2>
-<form action="crust://shields/action" method="post"><input type="hidden" name="op" value="custom_save">
+<form action="crust://shields/action" method="get"><input type="hidden" name="op" value="custom_save">
 <textarea name="rules" rows="6" aria-label="Custom filters">{custom}</textarea>
 <div class="row"><div class="sub">One Adblock Plus / uBlock Origin rule per line.</div><button class="btn primary" type="submit">Save custom filters</button></div></form>
 </section>
@@ -472,14 +472,19 @@ fn handle(url: &Url, request: &Request) -> Reply {
             let details = param(url, "details").is_some();
             Reply::Html(panel_html(tab, details))
         }
-        "settings" | "settings/" => Reply::Html(settings_html(None)),
+        "shields" | "shields/" | "shields/settings" | "settings" | "settings/" => {
+            Reply::Html(settings_html(None))
+        }
         "shields/action" => action(url, request),
         _ => Reply::Html("<html><body>Not found</body></html>".to_owned()),
     }
 }
 
 fn action(url: &Url, request: &Request) -> Reply {
-    let op = param(url, "op").unwrap_or_default();
+    let body = post_body(request);
+    let op = param(url, "op")
+        .or_else(|| form_value(&body, "op"))
+        .unwrap_or_default();
     let tab = tab_param(url);
     let value = param(url, "v").unwrap_or_default();
     let from_settings = param(url, "from").as_deref() == Some("settings");
@@ -542,23 +547,20 @@ fn action(url: &Url, request: &Request) -> Reply {
             }
             _ => {}
         }
-        if start_picker || reload_tab {
+        if start_picker {
             app::on_ui(move || {
                 let Some(browser) = app::browser_by_id(tab) else {
                     return;
                 };
-                if start_picker {
-                    if let Some(frame) = browser.main_frame() {
-                        crate::renderer::send_pick(&frame);
-                    }
-                    crate::ui::close_panel();
-                } else {
-                    browser.reload_ignore_cache();
+                if let Some(frame) = browser.main_frame() {
+                    crate::renderer::send_pick(&frame);
                 }
+                crate::ui::close_panel();
             });
-        }
-        if start_picker {
             return Reply::Html(String::new());
+        }
+        if reload_tab {
+            app::shields_changed_and_reload(tab);
         }
     }
 
@@ -587,8 +589,9 @@ fn action(url: &Url, request: &Request) -> Reply {
             });
         }
         "custom_save" => {
-            let body = post_body(request);
-            let rules = form_value(&body, "rules").unwrap_or_default();
+            let rules = param(url, "rules")
+                .or_else(|| form_value(&body, "rules"))
+                .unwrap_or_default();
             SHIELDS.update(|s| {
                 s.custom_filters = rules
                     .lines()
@@ -613,7 +616,9 @@ fn action(url: &Url, request: &Request) -> Reply {
         _ => {}
     }
 
-    app::shields_changed();
+    if !reload_tab {
+        app::shields_changed();
+    }
     if from_settings || tab.is_none() {
         return Reply::Redirect("crust://settings#shields".to_owned());
     }
@@ -653,9 +658,18 @@ wrap_scheme_handler_factory! {
             let request = request?;
             let raw = CefString::from(&request.url()).to_string();
             let url = Url::parse(&raw).ok()?;
-            let (status, mime, body, location) = match handle(&url, request) {
-                Reply::Html(html) => (200, "text/html", html, None),
-                Reply::Redirect(to) => (303, "text/plain", String::new(), Some(to)),
+            let (status, mime, body) = match handle(&url, request) {
+                Reply::Html(html) => (200, "text/html", html),
+                Reply::Redirect(to) => {
+                    let safe_attr = escape(&to);
+                    let safe_js = serde_json::to_string(&to).unwrap_or_else(|_| "\"crust://settings#shields\"".to_owned());
+                    let html = format!(
+                        "<!doctype html><html><head><meta charset=\"utf-8\">\
+                         <meta http-equiv=\"refresh\" content=\"0;url={safe_attr}\">\
+                         <script>location.replace({safe_js});</script></head><body></body></html>"
+                    );
+                    (200, "text/html", html)
+                }
             };
             let mut bytes = body.into_bytes();
             let stream = if bytes.is_empty() {
@@ -665,9 +679,6 @@ wrap_scheme_handler_factory! {
             };
             let mut headers = CefStringMultimap::default();
             headers.append("Cache-Control", "no-store");
-            if let Some(location) = location {
-                headers.append("Location", &location);
-            }
             Some(PageResource::new(
                 status,
                 mime.to_owned(),

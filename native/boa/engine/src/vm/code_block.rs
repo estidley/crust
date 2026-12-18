@@ -124,6 +124,16 @@ pub(crate) struct GlobalFunctionBinding {
     pub(crate) function_index: u32,
 }
 
+/// What a script declares in the global scope. Functions declare nothing there, so most code
+/// blocks have none, and keeping these apart makes every code block small enough for the fast
+/// allocator.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GlobalDeclarations {
+    pub(crate) lexs: Box<[u32]>,
+    pub(crate) fns: Box<[GlobalFunctionBinding]>,
+    pub(crate) vars: Box<[u32]>,
+}
+
 /// The internal representation of a JavaScript function.
 ///
 /// A `CodeBlock` is generated for each function compiled by the
@@ -168,9 +178,9 @@ pub struct CodeBlock {
     /// Bytecode to source code mapping.
     pub(crate) source_info: SourceInfo,
 
-    pub(crate) global_lexs: Box<[u32]>,
-    pub(crate) global_fns: Box<[GlobalFunctionBinding]>,
-    pub(crate) global_vars: Box<[u32]>,
+    /// The global declarations of a script.
+    #[unsafe_ignore_trace]
+    pub(crate) globals: Option<Box<GlobalDeclarations>>,
 
     // Used for identifying anonymous functions in compiled output and call frames.
     pub(crate) debug_id: u64,
@@ -231,9 +241,7 @@ impl CodeBlock {
                 name,
                 SpannedSourceText::new_empty(),
             ),
-            global_lexs: Box::default(),
-            global_fns: Box::default(),
-            global_vars: Box::default(),
+            globals: None,
             debug_id: CodeBlock::get_next_codeblock_id(),
             calls: Cell::new(0),
             has_loops: Cell::new(false),
@@ -422,9 +430,7 @@ impl CodeBlock {
                 name,
                 spanned_source_text,
             ),
-            global_lexs: Box::default(),
-            global_fns: Box::default(),
-            global_vars: Box::default(),
+            globals: None,
             debug_id: Self::get_next_codeblock_id(),
             calls: Cell::new(0),
             has_loops: Cell::new(false),
@@ -433,6 +439,21 @@ impl CodeBlock {
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }
+    }
+
+    /// The lexical names a script declares in the global scope.
+    pub(crate) fn global_lexs(&self) -> &[u32] {
+        self.globals.as_deref().map_or(&[], |globals| &globals.lexs)
+    }
+
+    /// The functions a script declares in the global scope.
+    pub(crate) fn global_fns(&self) -> &[GlobalFunctionBinding] {
+        self.globals.as_deref().map_or(&[], |globals| &globals.fns)
+    }
+
+    /// The variables a script declares in the global scope.
+    pub(crate) fn global_vars(&self) -> &[u32] {
+        self.globals.as_deref().map_or(&[], |globals| &globals.vars)
     }
 
     pub(crate) fn get_next_codeblock_id() -> u64 {

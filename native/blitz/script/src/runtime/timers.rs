@@ -1,9 +1,9 @@
 //! Timer bindings and delivery of due callbacks.
 
 use blitz_traits::time::Timestamp;
+use std::sync::atomic::{AtomicU64, Ordering};
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
-use std::sync::atomic::{AtomicU64, Ordering};
 use web_time::Duration;
 
 use super::{ScriptRuntime, events::report_js_error};

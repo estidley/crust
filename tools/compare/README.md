@@ -23,6 +23,7 @@ Use `--only rust` or `--only chromium` to run just one, and `--rust PATH` or
 |---|---|
 | `features` | Whether the 27 page features exist. Most checks are shallow |
 | `behave` | Requests, cookies, events and other everyday behavior |
+| `lazy` | Functions that are compiled on their first call: their text, names, scopes, errors and `eval` |
 | `shadow` | Shadow DOM |
 | `canvas` | Canvas drawing, down to the pixel |
 | `webgl` | WebGL 1 and 2: shapes, textures, framebuffers, errors and wrong calls |

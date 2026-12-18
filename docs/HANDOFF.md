@@ -23,10 +23,10 @@ less memory.
 
 | Goal | State |
 |---|---|
-| Script speed | Even: both 64 ms in the latest measurement, though rounds differ by 10 ms |
-| Window opens | Reached: 119 ms. The first page is done later than in Chromium, though: 962 ms against 696 |
+| Script speed | Reached: 56 ms, and 58 in Chromium, in the latest measurement, though rounds differ by 15 ms |
+| Window opens | Reached: 97 ms. The first page was done after 846 ms, and 1,063 in Chromium, whose rounds varied a lot |
 | Page features | Reached: 27 of 27 |
-| Memory | Better on simple pages. A GitHub page needs 271 MB, Chromium 228 MB, and a page with workers 167 MB, Chromium 143 MB |
+| Memory | Better on simple pages. A GitHub page needs 238 MB, Chromium 227 MB, and a page with workers 162 MB, Chromium 142 MB |
 
 [The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
 list of what doesn't work yet. Read the part about pages sharing one process
@@ -47,7 +47,7 @@ before signing in to anything with this version.
 | `native/src` | The all-Rust version's app |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
 | `native/src/canvas` | Canvas drawing and WebGL |
-| `native/boa` | The script engine, with a compiler added |
+| `native/boa` | The script engine, its parser and its syntax tree, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
 | `native/vello-window` | What draws the window, from AnyRender, with only the shaders Crust uses |
 | `tools/compare` | Opens test pages in both versions and compares them |
@@ -89,7 +89,7 @@ The script engine's own tests need a checkout of the Boa version pinned in
 `core/` folder, then run this there:
 
 ```powershell
-cargo test -p boa_engine -p boa_gc -p boa_string --features annex-b,intl_bundled --lib
+cargo test -p boa_engine -p boa_parser -p boa_ast -p boa_gc -p boa_string --features annex-b,intl_bundled --lib
 ```
 
 [`tools/compare`](../tools/compare/README.md) shows where the all-Rust version
@@ -103,26 +103,32 @@ measure something. Use a release build, and let nothing compile meanwhile.
 
 ### 1. Use less memory on heavy pages
 
-The GitHub page is the one to measure: 271 MB here, 228 MB in Chromium. The
-`worker` page needs 167 MB, and 143 MB in Chromium.
+The GitHub page is the one to measure: 238 MB here, 227 MB in Chromium. The
+`worker` page needs 162 MB, and 142 MB in Chromium.
 
 Already done: pictures keep only their file until they are painted, and their
 pixels go two seconds after they leave the screen (`blitz/dom/src/node/raster.rs`).
 The window prepares one kind of smoothing instead of three (`vello-window`).
 Workers collect their garbage when they are idle, and `JSON.parse` doesn't keep
-the names it reads.
+the names it reads. Functions are compiled on their first call, and the text of
+scripts takes one byte a letter where it can
+(`boa/engine/src/bytecompiler/lazy.rs`, `boa/engine/src/spanned_source_text.rs`).
 
 What's left, largest first:
 
-- **Compiled functions, about 40 MB.** Boa compiles every function when a script
-  loads. Chromium compiles a function the first time it runs. Compiling on first
-  call would save most of it, since pages call few of their functions.
-- **Script text, about 20 MB.** It's kept as UTF-16, two bytes a letter, for
-  `Function.prototype.toString`. Most of it fits in one byte a letter.
 - **Style sheets, about 19 MB.**
+- **Methods, about 4 MB.** The methods of classes and object literals are still
+  compiled when their script loads. They need the same placeholder as functions,
+  read again with their class or object around them. Run with `CRUST_LAZY_CHECK=1`
+  afterwards: it compiles each function both ways and prints any difference.
+- **Workers.** Each worker has a script engine of its own, which is most of the
+  difference on the `worker` page.
 - **The graphics driver, about 60 MB on every page.** Most of a blank page's
   memory. On a first start after a new build the driver compiles its shaders
   again, and a blank page needs about 270 MB once.
+
+A smaller gap found on the way: `import.meta.url` is empty in modules here
+(`blitz/script/src/runtime/modules.rs`).
 
 ### 2. Make more kinds of scripts fast
 

@@ -24,7 +24,10 @@ keeps its own code in Rust.
 Known costs of CEF:
 
 - The ready-made builds leave out the H.264 and AAC formats that many video
-  sites use. Crust will need its own CEF build before release.
+  sites use. Crust will need its own CEF build before release. Protected video
+  works: Chromium fetches Widevine by itself, and a Widevine test stream plays.
+  But YouTube's films ask for H.264 and AAC, so YouTube says the browser can't
+  play them. Ordinary YouTube videos come in VP9 or AV1, and play.
 - Security fixes arrive after CEF picks up each Chromium release, so Crust has
   to follow CEF updates closely.
 
@@ -131,28 +134,28 @@ memory, taken with `tools/compare/measure.py`.
 | | Chromium version | All-Rust version |
 |---|---|---|
 | Page features that work, of 27 | 27 | 27 |
-| Script speed test | 64 ms | 64 ms |
+| Script speed test | 58 ms | **56 ms** |
 | WebGL, 3,000 cubes | **165 frames a second** | 120 |
-| Window opens | 357 ms | **119 ms** |
-| Memory, example.com | 124 MB | **110 MB** |
-| Memory, Hacker News | 134 MB | **119 MB** |
-| Memory, the Rust book | 141 MB | **134 MB** |
-| Memory, a GitHub page | **228 MB** | 271 MB |
-| Memory, a page with workers | **143 MB** | 167 MB |
+| Window opens | 290 ms | **97 ms** |
+| Memory, example.com | 124 MB | **109 MB** |
+| Memory, Hacker News | 127 MB | **113 MB** |
+| Memory, the Rust book | 142 MB | **130 MB** |
+| Memory, a GitHub page | **227 MB** | 238 MB |
+| Memory, a page with workers | **142 MB** | 162 MB |
 | Size on disk | 423 MB | **85 MB** |
 
 The window opens before the graphics are ready, in plain Crust colors, and fills
 in later. `src/app.rs` does this. The first page, a local test page, is done after
-962 ms here and 696 ms in Chromium. While the computer is busy the window takes
+846 ms here and 1,063 ms in Chromium, whose rounds ranged from 597 to 1,605 ms. While the computer is busy the window takes
 closer to 0.2 seconds. The first start after a break is slower, at 0.4 seconds for
 this version and up to 1.3 seconds for Chromium. The first start after a new build
 needs far more memory, about 270 MB on a blank page, because the graphics driver
 compiles its shaders again.
 
 The script test has five parts, and each version wins some. This one is faster at
-long loops (22 ms against 31) and sorting (10 against 19). Chromium is faster at
-building text (8 ms against 16) and changing the page (2 against 11). Single
-rounds took between 55 and 78 ms here, and between 60 and 73 in Chromium. Scripts that
+long loops (20 ms against 29) and sorting (9 against 17). Chromium is faster at
+building text (7 ms against 13) and changing the page (2 against 10). Single
+rounds took between 52 and 69 ms here, and between 54 and 71 in Chromium. Scripts that
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 
@@ -178,6 +181,27 @@ same commit, each figure the middle of three rounds: the `worker` page went from
 from 279 MB to 277 MB, and Chromium needed 238 MB. example.com, Hacker News and
 the Rust book stayed within a few MB of before. The script test took 56 to 65 ms
 both before and after. Other builds were compiling during part of these rounds.
+
+**Functions are compiled on their first call.** Boa compiled every function when
+its script loaded, but the GitHub page calls only about one function in six. Now a
+function starts as a small placeholder that knows where its text is. Its first call
+reads that text again, works out its names in the scopes it was found in,
+simplifies it the way its script was simplified, and compiles it
+(`boa/engine/src/bytecompiler/lazy.rs`). A script with a direct `eval` anywhere is
+compiled whole, as before, because `eval` can reach every name around it. So are
+the methods of classes and object literals, for now. With `CRUST_LAZY_CHECK=1`, each
+function is compiled both ways on its first call, and any difference in the code is
+printed. On the GitHub page, 1,904 functions came out the same. The `lazy` test page
+checks the rest: function text, names, errors, `this`, `super`, private names and
+`eval`. The text of scripts, which every function keeps for
+`Function.prototype.toString`, is now kept in one byte a letter where it can be,
+and as UTF-8 otherwise, instead of two bytes a letter.
+
+Measured with `tools/compare/measure.py`, the GitHub page went from 271 MB to
+238 MB, and Chromium needed 227 MB. The page with workers went from 167 MB to
+162 MB, and Chromium needed 142 MB. The two measurements were taken hours apart,
+and Chromium's figures moved by only a megabyte, so the pages themselves hardly
+changed. The speed test stayed even: 56 ms here, 58 in Chromium.
 The table above comes from an earlier measurement.
 
 **The way forward.** The Chromium version stays the everyday browser. This one

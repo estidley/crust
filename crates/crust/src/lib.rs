@@ -5,6 +5,7 @@ mod app;
 mod defaults;
 mod filter;
 mod profile;
+mod relaunch;
 
 use cef::{args::Args, *};
 use std::ffi::c_void;
@@ -56,7 +57,11 @@ pub unsafe extern "C" fn RunWinMain(
         return get_exit_code();
     }
     run_message_loop();
+    let restart = relaunch::requested();
     app::release();
     shutdown();
+    if restart {
+        relaunch::spawn();
+    }
     0
 }

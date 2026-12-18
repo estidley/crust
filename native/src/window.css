@@ -23,6 +23,9 @@ body {
 
 .win-badge {
     align-self: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     padding: 2px 8px;
     margin-right: 6px;
     border-radius: 10px;
@@ -31,6 +34,8 @@ body {
     font-size: 11px;
     font-weight: 600;
 }
+.tool.tab-search-btn { align-self: center; margin-right: 4px; width: 28px; height: 28px; flex: 0 0 28px; }
+.tool.tab-search-btn svg { width: 15px; height: 15px; }
 
 .tab {
     display: flex;
@@ -260,12 +265,17 @@ body {
     font-size: 13px;
 }
 .menu .item:hover { background: var(--toolbar); }
-.menu .item span, .menu .note { color: var(--muted); font-size: 11px; }
+.menu .item > span, .menu .note { color: var(--muted); font-size: 11px; }
+.item-l { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.menu-ic { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: 0 0 16px; color: var(--text); }
+.menu-ic svg { width: 16px; height: 16px; display: block; }
 .menu .subhead { padding: 4px 14px; font-size: 11px; font-weight: 600; color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; }
 .menu .line { height: 1px; margin: 5px 0; background: var(--border); }
 .menu .zoom-row { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; }
 .menu .zoom-btns { display: flex; align-items: center; gap: 6px; }
-.menu .zbtn { padding: 2px 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--toolbar); color: var(--text); }
+.menu .zbtn { display: inline-flex; align-items: center; justify-content: center; padding: 2px 8px; border-radius: 5px; border: 1px solid var(--border); background: var(--toolbar); color: var(--text); }
+.menu .zbtn.zicon { padding: 4px 6px; }
+.menu .zbtn.zicon svg { width: 14px; height: 14px; display: block; }
 .menu .zbtn:hover { border-color: var(--accent); }
 .menu .prof-row { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
 .menu .prof-row:hover { background: var(--toolbar); }
@@ -307,7 +317,8 @@ body {
 /* Crust Shields toast button & badge */
 .tool.shields-btn { position: relative; color: var(--accent); }
 .shields-icon { display: flex; align-items: center; justify-content: center; pointer-events: none; }
-.tool.shields-btn.shields-down { color: var(--muted); opacity: 0.65; }
+.shields-icon svg { width: 20px; height: 20px; display: block; }
+.tool.shields-btn.shields-down { color: var(--muted); opacity: 0.8; }
 .shields-badge {
     position: absolute;
     right: 1px;
@@ -329,7 +340,7 @@ body {
 .menu.pop-shields { right: 122px; width: 332px; padding: 10px 0 6px 0; }
 .sh-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 14px 10px 14px; }
 .sh-site { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.sh-site svg { width: 22px; height: 22px; flex: 0 0 22px; color: var(--accent); }
+.sh-site .sh-toast, .sh-site svg { width: 24px; height: 24px; flex: 0 0 24px; display: inline-flex; align-items: center; justify-content: center; }
 .sh-host { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sh-sub { font-size: 11px; color: var(--muted); }
 .sh-toggle {
@@ -373,7 +384,7 @@ body {
 .sh-list-kind { color: var(--muted); flex: 0 0 auto; }
 .sh-ctl { padding: 7px 14px; display: flex; flex-direction: column; gap: 5px; }
 .sh-ctl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 14px; }
-.sh-label { font-size: 12px; font-weight: 600; color: var(--text); }
+.sh-label { font-size: 12px; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
 .sh-hint { font-size: 10px; color: var(--muted); line-height: 1.35; }
 .sh-seg { display: flex; gap: 4px; }
 .sh-seg-btn {

@@ -54,6 +54,21 @@ macro_rules! icon {
     };
 }
 
+macro_rules! brand {
+    ($name:literal) => {
+        include_str!(concat!("../../assets/brand/", $name, ".svg"))
+    };
+}
+
+/// Chrome's vertical three-dot menu icon (used instead of the pack's horizontal hamburger `menu.svg`).
+const MENU_THREE_DOTS: &str = concat!(
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">",
+    "<circle cx=\"12\" cy=\"5.5\" r=\"1.8\" fill=\"currentColor\"/>",
+    "<circle cx=\"12\" cy=\"12\" r=\"1.8\" fill=\"currentColor\"/>",
+    "<circle cx=\"12\" cy=\"18.5\" r=\"1.8\" fill=\"currentColor\"/>",
+    "</svg>"
+);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popout {
     None,
@@ -762,6 +777,13 @@ pub fn Window() -> Element {
     } else {
         "tool shields-btn"
     };
+    let shields_toast_svg = if current_host.is_some() && !site_shields.enabled {
+        brand!("crust-burnt")
+    } else if tab_blocked > 0 {
+        brand!("crust-toasted")
+    } else {
+        brand!("crust")
+    };
     let bookmarks = shelves.bookmarks();
     let pinned_exts: Vec<_> = cur_settings
         .extensions
@@ -783,8 +805,19 @@ pub fn Window() -> Element {
 
         // Tab strip (horizontal tabs when vertical_tabs is off; window title/controls always here)
         div { class: "strip", onpointerdown: move |_| press_strip(()),
+            Tool {
+                icon: icon!("tabs"),
+                class: "tab-search-btn",
+                onpress: move |()| {
+                    popout.set(Popout::None);
+                    modal.set(if modal() == Modal::TabSearch { Modal::None } else { Modal::TabSearch });
+                },
+            }
             if incognito {
-                span { class: "win-badge", "Incognito" }
+                span { class: "win-badge",
+                    span { class: "menu-ic", dangerous_inner_html: icon!("private-window") }
+                    "Incognito"
+                }
             }
             if let Some(wname) = &cur_settings.window_name {
                 if !wname.trim().is_empty() {
@@ -834,7 +867,7 @@ pub fn Window() -> Element {
             Tool { icon: icon!("close-window"), class: "frame close", onpress: quit }
         }
 
-        // Toolbar: nav + address bar + pinned extensions + Extensions button + Profile button + 3-dot menu
+        // Toolbar: nav + home + address bar + Shields toast + pinned extensions + Extensions + Profile + 3-dot menu
         div { class: "toolbar",
             Tool { icon: icon!("back"), off: !can_go_back, onpress: move |()| step(-1) }
             Tool { icon: icon!("forward"), off: !can_go_forward, onpress: move |()| step(1) }
@@ -842,6 +875,15 @@ pub fn Window() -> Element {
                 Tool { icon: icon!("stop"), onpress: stop }
             } else {
                 Tool { icon: icon!("reload"), onpress: move |()| step(0) }
+            }
+            if cur_settings.appearance.show_home_button {
+                Tool {
+                    icon: icon!("home"),
+                    onpress: move |()| {
+                        let home = crate::address::own(NEW_TAB);
+                        go((active(), Request::get(home), None));
+                    },
+                }
             }
             div { class: "address",
                 span { class: "icon security", dangerous_inner_html: secure }
@@ -878,7 +920,7 @@ pub fn Window() -> Element {
                 }
                 Tool { icon: icon!("bookmark"), class: star_class, onpress: star }
             }
-            // Crust Shields (toast icon) with live blocked-count badge
+            // Crust Shields (official brand toast icon) with live blocked-count badge
             div {
                 class: "{shields_btn_class}",
                 onpointerdown: move |e| e.stop_propagation(),
@@ -886,7 +928,7 @@ pub fn Window() -> Element {
                     e.stop_propagation();
                     popout.set(if popout() == Popout::Shields { Popout::None } else { Popout::Shields });
                 },
-                span { class: "shields-icon", dangerous_inner_html: icon!("toast") }
+                span { class: "shields-icon", dangerous_inner_html: shields_toast_svg }
                 if tab_blocked > 0 {
                     span { class: "shields-badge", "{badge_text}" }
                 }
@@ -912,19 +954,19 @@ pub fn Window() -> Element {
                     popout.set(if popout() == Popout::Extensions { Popout::None } else { Popout::Extensions });
                 },
             }
-            // Local Profile avatar button
+            // Local Profile avatar button (uses pack `profile.svg` in Incognito)
             div {
-                class: "tool avatar-btn",
+                class: if incognito { "tool" } else { "tool avatar-btn" },
                 onpointerdown: move |e| e.stop_propagation(),
                 onclick: move |e| {
                     e.stop_propagation();
                     popout.set(if popout() == Popout::Profile { Popout::None } else { Popout::Profile });
                 },
-                dangerous_inner_html: settings::avatar_svg(&cur_profile.avatar_id),
+                dangerous_inner_html: if incognito { icon!("profile") } else { settings::avatar_svg(&cur_profile.avatar_id) },
             }
-            // 3-dot Menu button
+            // Chrome-style 3-dot Menu button (vertical dots, not the pack's horizontal hamburger)
             Tool {
-                icon: icon!("menu"),
+                icon: MENU_THREE_DOTS,
                 onpress: move |()| {
                     popout.set(if popout() == Popout::Menu { Popout::None } else { Popout::Menu });
                 },
@@ -962,6 +1004,7 @@ pub fn Window() -> Element {
         // Inline Find Bar
         if find_open() {
             div { class: "findbar",
+                span { class: "menu-ic", dangerous_inner_html: icon!("search") }
                 span { "Find:" }
                 input {
                     r#type: "text",
@@ -1082,7 +1125,7 @@ pub fn Window() -> Element {
                     div { class: "menu pop-shields",
                         div { class: "sh-head",
                             div { class: "sh-site",
-                                span { dangerous_inner_html: icon!("toast") }
+                                span { class: "sh-toast", dangerous_inner_html: shields_toast_svg }
                                 div {
                                     div { class: "sh-host", "{host_label}" }
                                     div { class: "sh-sub",
@@ -1181,7 +1224,10 @@ pub fn Window() -> Element {
                             // Upgrade connections to HTTPS
                             div { class: "sh-ctl-row",
                                 div {
-                                    div { class: "sh-label", "Upgrade connections to HTTPS" }
+                                    div { class: "sh-label",
+                                        span { class: "menu-ic", dangerous_inner_html: icon!("lock") }
+                                        "Upgrade connections to HTTPS"
+                                    }
                                     div { class: "sh-hint", "Attempts HTTPS first, falls back on TLS failure" }
                                 }
                                 div {
@@ -1322,7 +1368,10 @@ pub fn Window() -> Element {
                                 popout.set(Popout::None);
                                 open_own("crust:settings#shields");
                             },
-                            "Global Shields settings"
+                            div { class: "item-l",
+                                span { class: "menu-ic", dangerous_inner_html: icon!("settings") }
+                                "Global Shields settings"
+                            }
                             span { "crust://settings#shields" }
                         }
                     }
@@ -1473,8 +1522,18 @@ pub fn Window() -> Element {
                     span { class: "prof-av", dangerous_inner_html: settings::avatar_svg(&cur_profile.avatar_id) }
                     div { "{cur_profile.name}" }
                 }
-                div { class: "item", onclick: move |_| open_own("crust:settings#profiles"), "Customize profile" }
-                div { class: "item", onclick: move |_| open_own("crust:settings#autofill"), "Passwords and autofill" }
+                div { class: "item", onclick: move |_| open_own("crust:settings#profiles"),
+                    div { class: "item-l",
+                        span { class: "menu-ic", dangerous_inner_html: icon!("profile") }
+                        "Customize profile"
+                    }
+                }
+                div { class: "item", onclick: move |_| open_own("crust:settings#autofill"),
+                    div { class: "item-l",
+                        span { class: "menu-ic", dangerous_inner_html: icon!("lock") }
+                        "Passwords and autofill"
+                    }
+                }
                 div { class: "line" }
                 div { class: "subhead", "Other local profiles" }
                 for p in cur_profiles.profiles.iter() {
@@ -1497,50 +1556,95 @@ pub fn Window() -> Element {
                         }
                     }
                 }
-                div { class: "item", onclick: move |_| open_own("crust:settings#profiles"), "+ Add local profile" }
+                div { class: "item", onclick: move |_| open_own("crust:settings#profiles"),
+                    div { class: "item-l",
+                        span { class: "menu-ic", dangerous_inner_html: icon!("profile") }
+                        "Add local profile"
+                    }
+                }
             }
         }
 
         // Chrome-layout 3-Dot Menu
         if popout() == Popout::Menu {
             div { class: "menu",
-                div { class: "item", onclick: move |_| open_own(NEW_TAB), "New tab" span { "Ctrl+T" } }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); spawn_crust_window(false); }, "New window" span { "Ctrl+N" } }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); spawn_crust_window(true); }, "New Incognito window" span { "Ctrl+Shift+N" } }
+                div { class: "item", onclick: move |_| open_own(NEW_TAB),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("new-tab") } "New tab" }
+                    span { "Ctrl+T" }
+                }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); spawn_crust_window(false); },
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("tabs") } "New window" }
+                    span { "Ctrl+N" }
+                }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); spawn_crust_window(true); },
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("private-window") } "New Incognito window" }
+                    span { "Ctrl+Shift+N" }
+                }
                 div { class: "line" }
                 div { class: "prof-row", onclick: move |_| open_own("crust:settings#profiles"),
                     span { class: "prof-av", dangerous_inner_html: settings::avatar_svg(&cur_profile.avatar_id) }
                     div { "{cur_profile.name} (Local)" }
                 }
                 div { class: "line" }
-                div { class: "item", onclick: move |_| open_own("crust:settings#autofill"), "Passwords and autofill" }
-                div { class: "item", onclick: move |_| open_own(HISTORY), "History" span { "Ctrl+H" } }
-                div { class: "item", onclick: move |_| open_own(DOWNLOADS), "Downloads" span { "Ctrl+J" } }
-                div { class: "item", onclick: move |_| open_own(BOOKMARKS), "Bookmarks and lists" span { "Ctrl+Shift+B" } }
-                div { class: "item", onclick: move |_| toggle_tab_group(()), "Tab groups (toggle group)" }
-                div { class: "item", onclick: move |_| open_own(EXTENSIONS), "Extensions" }
-                div { class: "item", onclick: move |_| clear_browsing_data(()), "Delete browsing data" span { "Ctrl+Shift+Del" } }
+                div { class: "item", onclick: move |_| open_own("crust:settings#autofill"),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("lock") } "Passwords and autofill" }
+                }
+                div { class: "item", onclick: move |_| open_own(HISTORY),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("history") } "History" }
+                    span { "Ctrl+H" }
+                }
+                div { class: "item", onclick: move |_| open_own(DOWNLOADS),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("downloads") } "Downloads" }
+                    span { "Ctrl+J" }
+                }
+                div { class: "item", onclick: move |_| open_own(BOOKMARKS),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("bookmark") } "Bookmarks and lists" }
+                    span { "Ctrl+Shift+B" }
+                }
+                div { class: "item", onclick: move |_| toggle_tab_group(()),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("tabs") } "Tab groups (toggle group)" }
+                }
+                div { class: "item", onclick: move |_| open_own(EXTENSIONS),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("extensions") } "Extensions" }
+                }
+                div { class: "item", onclick: move |_| clear_browsing_data(()),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("clear-browsing-data") } "Delete browsing data" }
+                    span { "Ctrl+Shift+Del" }
+                }
                 div { class: "line" }
                 div { class: "zoom-row",
                     span { "Zoom" }
                     div { class: "zoom-btns",
-                        div { class: "zbtn", onclick: move |_| adjust_zoom(-10), "-" }
+                        div { class: "zbtn zicon", onclick: move |_| adjust_zoom(-10), dangerous_inner_html: icon!("zoom-out") }
                         div { class: "zbtn", onclick: move |_| adjust_zoom(0), "{zoom}%" }
-                        div { class: "zbtn", onclick: move |_| adjust_zoom(10), "+" }
-                        div { class: "zbtn", onclick: move |_| { popout.set(Popout::None); toggle_fullscreen(()); }, "F11" }
+                        div { class: "zbtn zicon", onclick: move |_| adjust_zoom(10), dangerous_inner_html: icon!("zoom-in") }
+                        div { class: "zbtn zicon", onclick: move |_| { popout.set(Popout::None); toggle_fullscreen(()); }, dangerous_inner_html: icon!("fullscreen") }
                     }
                 }
                 div { class: "line" }
                 div { class: "item", onclick: move |_| trigger_print(()), "Print…" span { "Ctrl+P" } }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); find_open.toggle(); }, "Find and edit" span { "Ctrl+F" } }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); find_open.toggle(); },
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("search") } "Find and edit" }
+                    span { "Ctrl+F" }
+                }
                 div { class: "subhead", "Cast, save, and share" }
-                div { class: "item", onclick: move |_| save_page(()), "Save page as…" span { "Ctrl+S" } }
-                div { class: "item", onclick: move |_| copy_link(()), "Copy link" }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::Qr); }, "Create QR code" }
+                div { class: "item", onclick: move |_| save_page(()),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("downloads") } "Save page as…" }
+                    span { "Ctrl+S" }
+                }
+                div { class: "item", onclick: move |_| copy_link(()),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("share") } "Copy link" }
+                }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::Qr); },
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("share") } "Create QR code" }
+                }
                 div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::Cast); }, "Cast…" span { "Local" } }
                 div { class: "line" }
                 div { class: "subhead", "More tools" }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::TabSearch); }, "Tab search" span { "Ctrl+Shift+A" } }
+                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::TabSearch); },
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("tabs") } "Tab search" }
+                    span { "Ctrl+Shift+A" }
+                }
                 div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::NameWindow); }, "Name window…" }
                 div { class: "item", onclick: move |_| toggle_vertical_tabs(()), if vert_tabs { "Show tabs horizontally" } else { "Show tabs vertically" } }
                 div { class: "item", onclick: move |_| open_own("crust:settings#profiles"), "Customize Crust" }
@@ -1549,8 +1653,12 @@ pub fn Window() -> Element {
                 div { class: "item", onclick: move |_| open_own(TASK_MANAGER), "Task manager" span { "Shift+Esc" } }
                 div { class: "item", onclick: move |_| { popout.set(Popout::None); devtools_open.toggle(); }, "Developer tools" span { "Ctrl+Shift+I" } }
                 div { class: "line" }
-                div { class: "item", onclick: move |_| open_own(SETTINGS), "Settings" }
-                div { class: "item", onclick: move |_| open_own("crust:settings#about"), "About Crust" }
+                div { class: "item", onclick: move |_| open_own(SETTINGS),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("settings") } "Settings" }
+                }
+                div { class: "item", onclick: move |_| open_own("crust:settings#about"),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: brand!("crust") } "About Crust" }
+                }
                 div {
                     class: "item",
                     onclick: move |_| {
@@ -1563,7 +1671,9 @@ pub fn Window() -> Element {
                 }
                 div { class: "line" }
                 div { class: "note", "{blocked} ads and trackers blocked" }
-                div { class: "item", onclick: move |_| quit(()), "Exit" }
+                div { class: "item", onclick: move |_| quit(()),
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("close-window") } "Exit" }
+                }
             }
         }
 

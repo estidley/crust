@@ -463,6 +463,7 @@ pub enum FontSize {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub show_bookmarks_bar: bool,
+    pub show_home_button: bool,
     pub vertical_tabs: bool,
     pub default_zoom: u16,
     pub font_size: FontSize,
@@ -472,6 +473,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             show_bookmarks_bar: true,
+            show_home_button: true,
             vertical_tabs: false,
             default_zoom: 100,
             font_size: FontSize::Medium,

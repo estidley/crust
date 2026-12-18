@@ -95,6 +95,13 @@ fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+const TOAST_FRESH_SVG: &str = include_str!("../../../assets/brand/crust.svg");
+const TOAST_TOASTED_SVG: &str = include_str!("../../../assets/brand/crust-toasted.svg");
+const TOAST_BURNT_SVG: &str = include_str!("../../../assets/brand/crust-burnt.svg");
+const ICON_LOCK: &str = include_str!("../../../assets/toolbar/lock.svg");
+const ICON_CLEAR: &str = include_str!("../../../assets/toolbar/clear-browsing-data.svg");
+const ICON_SETTINGS: &str = include_str!("../../../assets/toolbar/settings.svg");
+
 const STYLE: &str = r#"
 <style>
 :root { color-scheme: light dark; --bg:#fff8f1; --card:#fff; --text:#2b2118; --muted:#7a6a5c; --accent:#d2691e; --line:#eadfD3; --strip:#f6ece2; }
@@ -103,10 +110,15 @@ const STYLE: &str = r#"
 html, body { overflow-x: hidden; } body { margin:0; font: 13px "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
 a { color: var(--accent); }
 .panel { padding: 12px 14px 10px; max-width: 100vw; overflow-x: hidden; }
-.head { display:flex; flex-direction:column; align-items:flex-start; gap:8px; }
+.head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.brand-row { display:flex; align-items:center; gap:10px; min-width:0; }
+.toast-mark { width:28px; height:28px; flex:0 0 28px; display:inline-flex; align-items:center; justify-content:center; }
+.toast-mark svg { width:28px; height:28px; display:block; }
+.ic { width:15px; height:15px; display:inline-flex; align-items:center; justify-content:center; vertical-align:-2px; margin-right:5px; }
+.ic svg { width:15px; height:15px; display:block; }
 .host { font-weight:600; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sub { color: var(--muted); font-size:12px; }
-.toggle { border:0; border-radius:999px; padding:6px 14px; font-weight:700; cursor:pointer; background: var(--strip); color: var(--muted); text-decoration:none; }
+.toggle { border:0; border-radius:999px; padding:6px 14px; font-weight:700; cursor:pointer; background: var(--strip); color: var(--muted); text-decoration:none; flex:0 0 auto; }
 .toggle.up { background: var(--accent); color:#fff; }
 .count { display:flex; flex-direction:column; align-items:flex-start; gap:6px; margin:12px 0 6px; padding:8px 10px; background: var(--card); border:1px solid var(--line); border-radius:10px; }
 .num { font-size:22px; font-weight:700; }
@@ -118,7 +130,7 @@ a { color: var(--accent); }
 .seg a.on { background: var(--accent); color:#fff; }
 .sw { text-decoration:none; border-radius:999px; padding:3px 10px; background: var(--strip); color: var(--muted); font-weight:600; }
 .sw.on { background: var(--accent); color:#fff; }
-.btn { display:inline-block; text-decoration:none; border:1px solid var(--line); border-radius:8px; padding:5px 10px; color: var(--text); background: var(--card); cursor:pointer; }
+.btn { display:inline-flex; align-items:center; text-decoration:none; border:1px solid var(--line); border-radius:8px; padding:5px 10px; color: var(--text); background: var(--card); cursor:pointer; }
 .btn.primary { background: var(--accent); color:#fff; border-color: var(--accent); }
 .list { max-height:150px; overflow:auto; border:1px solid var(--line); border-radius:8px; background: var(--card); margin-bottom:6px; }
 .item { padding:4px 8px; border-bottom:1px solid var(--line); }
@@ -127,7 +139,7 @@ a { color: var(--accent); }
 input[type=text], textarea, select { width:100%; font: inherit; background: var(--card); color: var(--text); border:1px solid var(--line); border-radius:6px; padding:5px; }
 .settings { max-width: 860px; margin: 0 auto; padding: 24px; }
 section { background: var(--card); border:1px solid var(--line); border-radius:12px; padding: 14px 18px; margin: 14px 0; }
-h1 { font-size: 22px; } h2 { font-size: 17px; margin-top: 0; }
+h1 { font-size: 22px; display:flex; align-items:center; gap:10px; } h2 { font-size: 17px; margin-top: 0; }
 </style>"#;
 
 fn tab_param(url: &Url) -> Option<i32> {
@@ -233,24 +245,32 @@ fn panel_html(tab: i32, details: bool) -> String {
         None => String::new(),
     };
 
+    let toast_svg = if is_site && !up {
+        TOAST_BURNT_SVG
+    } else if log.total > 0 {
+        TOAST_TOASTED_SVG
+    } else {
+        TOAST_FRESH_SVG
+    };
+
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Crust Shields</title>{STYLE}</head><body><div class="panel">
-<div class="head"><div><div class="host">{host}</div><div class="sub">{state}</div></div>
+<div class="head"><div class="brand-row"><span class="toast-mark">{toast_svg}</span><div style="min-width:0"><div class="host">{host}</div><div class="sub">{state}</div></div></div>
 {toggle}</div>
 <div class="count"><div><div class="num">{count}</div><div class="sub">Trackers, ads &amp; scripts blocked on this page</div></div>
 {details_btn}</div>
 {list}
 <div class="{off}">
 <div class="row"><div class="label">Trackers &amp; ads blocking</div><div class="seg">{agg}{std}{dis}</div></div>
-<div class="row"><div><div class="label">Upgrade connections to HTTPS</div><div class="hint">Tries HTTPS first and falls back to HTTP if it fails. Skips localhost.</div></div>{https}</div>
+<div class="row"><div><div class="label"><span class="ic">{ICON_LOCK}</span>Upgrade connections to HTTPS</div><div class="hint">Tries HTTPS first and falls back to HTTP if it fails. Skips localhost.</div></div>{https}</div>
 <div class="row"><div><div class="label">Block scripts</div><div class="hint">Stops this site's scripts, including inline scripts.</div></div>{scripts}</div>
 <div class="row"><div class="label">Block cookies</div><div class="seg">{c_cross}{c_all}{c_allow}</div></div>
 <div class="row"><div><div class="label">Block fingerprinting</div><div class="hint">Canvas &amp; audio readback noise, 2 ms timer steps, standard navigator and screen (font enumeration unchanged).</div></div>{fp}</div>
 </div>
 {pick_form}
 <div class="row"><a class="btn{site_off}" href="{pick}">Block element</a>
-<a class="btn" href="{clear}">Clear blocked elements ({cosmetic})</a></div>
-<div class="row"><a href="crust://settings#shields" target="_blank">Global Shields settings</a><span class="sub">Alt+Shift+S</span></div>
+<a class="btn" href="{clear}"><span class="ic">{ICON_CLEAR}</span>Clear blocked elements ({cosmetic})</a></div>
+<div class="row"><a href="crust://settings#shields" target="_blank"><span class="ic">{ICON_SETTINGS}</span>Global Shields settings</a><span class="sub">Alt+Shift+S</span></div>
 </div></body></html>"#,
         host = escape(&host_label),
         state = if !is_site {
@@ -380,9 +400,9 @@ fn settings_html(notice: Option<&str>) -> String {
     }
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>Crust Settings · Shields</title>{STYLE}</head><body><div class="settings">
-<h1>Settings</h1>
+<h1><span class="toast-mark">{TOAST_FRESH_SVG}</span><span>Settings</span></h1>
 {notice}
-<section id="shields"><h2>Shields (Ad &amp; tracker blocker)</h2>
+<section id="shields"><h2><span class="ic">{ICON_SETTINGS}</span>Shields (Ad &amp; tracker blocker)</h2>
 <p class="sub">Powered locally by Brave's adblock-rust engine. Nothing is sent anywhere.</p>
 <form action="crust://shields/action" method="get"><input type="hidden" name="op" value="defaults_save">
 <div class="row"><div class="label">Enable Shields by default</div><input type="checkbox" name="enabled" value="1" {enabled}></div>

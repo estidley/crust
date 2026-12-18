@@ -17,6 +17,12 @@ const HOME: &str = include_str!("home.html");
 const LOGO: &str = include_str!("../../assets/brand/crust.svg");
 const HOME_BOOKMARKS: usize = 8;
 
+macro_rules! icon {
+    ($name:literal) => {
+        include_str!(concat!("../../assets/toolbar/", $name, ".svg"))
+    };
+}
+
 /// Result of handling a `crust:` URL: rendered HTML plus whether browser chrome should refresh.
 pub struct InternalReply {
     pub html: String,
@@ -337,6 +343,7 @@ async fn apply_action(
             };
             store.update_settings(|s| {
                 s.appearance.show_bookmarks_bar = is_on("show_bookmarks_bar");
+                s.appearance.show_home_button = is_on("show_home_button");
                 s.appearance.vertical_tabs = is_on("vertical_tabs");
                 s.appearance.default_zoom = zoom;
                 s.appearance.font_size = font;
@@ -631,9 +638,15 @@ fn base_css(t: &ThemePalette) -> String {
         a:hover {{ text-decoration: underline; }}
         .shell {{ display: flex; min-height: 100vh; }}
         .sidebar {{ width: 250px; flex: 0 0 250px; padding: 18px 12px; background: {surface}; border-right: 1px solid {border}; position: sticky; top: 0; height: 100vh; overflow-y: auto; }}
-        .sidebar h1 {{ margin: 0 12px 14px; font-size: 18px; font-weight: 600; }}
-        .nav a {{ display: block; padding: 8px 12px; border-radius: 8px; color: {text}; font-size: 13px; margin-bottom: 2px; }}
+        .sidebar h1 {{ margin: 0 12px 14px; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 8px; }}
+        .sidebar h1 .brand-ic {{ width: 24px; height: 24px; flex: 0 0 24px; display: inline-flex; }}
+        .sidebar h1 .brand-ic svg {{ width: 24px; height: 24px; display: block; }}
+        .nav a {{ display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px; color: {text}; font-size: 13px; margin-bottom: 2px; }}
+        .nav a .ic {{ width: 16px; height: 16px; flex: 0 0 16px; display: inline-flex; align-items: center; justify-content: center; }}
+        .nav a .ic svg {{ width: 16px; height: 16px; display: block; }}
         .nav a:hover {{ background: {toolbar}; text-decoration: none; }}
+        .section h2 .ic {{ width: 18px; height: 18px; display: inline-flex; vertical-align: -3px; margin-right: 7px; }}
+        .section h2 .ic svg {{ width: 18px; height: 18px; display: block; }}
         .main {{ flex: 1 1 auto; padding: 20px 36px 64px; max-width: 920px; }}
         .topbar {{ display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }}
         .searchbox {{ width: 100%; max-width: 560px; height: 38px; padding: 0 16px; border-radius: 19px; border: 1px solid {border}; background: {surface}; color: {text}; font: 14px "Segoe UI", sans-serif; }}
@@ -914,24 +927,24 @@ fn render_settings(
 <style>{css}</style>
 <div class="shell">
   <aside class="sidebar">
-    <h1>Settings</h1>
+    <h1><span class="brand-ic">{logo}</span><span>Settings</span></h1>
     <nav class="nav">
-      <a href="#profiles">You and Crust</a>
-      <a href="#autofill">Autofill and passwords</a>
-      <a href="#privacy">Privacy and security</a>
-      <a href="#shields">Shields (Ad blocker)</a>
-      <a href="#performance">Performance</a>
-      <a href="#appearance">Appearance</a>
-      <a href="#search">Search engine</a>
-      <a href="#default-browser">Default browser</a>
-      <a href="#startup">On startup</a>
-      <a href="#languages">Languages</a>
-      <a href="#downloads">Downloads</a>
-      <a href="#accessibility">Accessibility</a>
-      <a href="#system">System</a>
-      <a href="#reset">Reset settings</a>
-      <a href="crust:extensions">Extensions</a>
-      <a href="#about">About Crust</a>
+      <a href="#profiles"><span class="ic">{ic_profile}</span>You and Crust</a>
+      <a href="#autofill"><span class="ic">{ic_lock}</span>Autofill and passwords</a>
+      <a href="#privacy"><span class="ic">{ic_clear}</span>Privacy and security</a>
+      <a href="#shields"><span class="ic">{logo}</span>Shields (Ad blocker)</a>
+      <a href="#performance"><span class="ic">{ic_settings}</span>Performance</a>
+      <a href="#appearance"><span class="ic">{ic_home}</span>Appearance</a>
+      <a href="#search"><span class="ic">{ic_search}</span>Search engine</a>
+      <a href="#default-browser"><span class="ic">{ic_site_info}</span>Default browser</a>
+      <a href="#startup"><span class="ic">{ic_tabs}</span>On startup</a>
+      <a href="#languages"><span class="ic">{ic_site_info}</span>Languages</a>
+      <a href="#downloads"><span class="ic">{ic_downloads}</span>Downloads</a>
+      <a href="#accessibility"><span class="ic">{ic_zoom_in}</span>Accessibility</a>
+      <a href="#system"><span class="ic">{ic_settings}</span>System</a>
+      <a href="#reset"><span class="ic">{ic_reload}</span>Reset settings</a>
+      <a href="crust:extensions"><span class="ic">{ic_extensions}</span>Extensions</a>
+      <a href="#about"><span class="ic">{logo}</span>About Crust</a>
     </nav>
   </aside>
   <main class="main">
@@ -1079,7 +1092,7 @@ fn render_settings(
 
     <!-- 3b. Shields (Ad & Tracker Blocker) -->
     <section id="shields" class="section" data-search="shields adblock ad blocker brave trackers filters cosmetic element picker https scripts cookies fingerprinting">
-      <h2>Shields (Ad &amp; tracker blocker)</h2>
+      <h2><span class="ic">{logo}</span>Shields (Ad &amp; tracker blocker)</h2>
       <div class="card">
         <h3>Global defaults</h3>
         <form method="GET" action="crust:action">
@@ -1210,6 +1223,10 @@ fn render_settings(
           <div class="row">
             <div><strong>Show bookmarks / favorites bar</strong><div class="muted">Shortcut: Ctrl+Shift+B</div></div>
             <input type="checkbox" name="show_bookmarks_bar" value="1" {show_bar}>
+          </div>
+          <div class="row">
+            <div><strong>Show Home button</strong><div class="muted">Displays the Home icon on the toolbar</div></div>
+            <input type="checkbox" name="show_home_button" value="1" {show_home}>
           </div>
           <div class="row">
             <div><strong>Show tabs vertically</strong><div class="muted">Move the tab strip to a left sidebar</div></div>
@@ -1449,6 +1466,19 @@ box.addEventListener("input", () => {{
 </script>
 "##,
         css = base_css(theme),
+        logo = LOGO,
+        ic_profile = icon!("profile"),
+        ic_lock = icon!("lock"),
+        ic_clear = icon!("clear-browsing-data"),
+        ic_settings = icon!("settings"),
+        ic_home = icon!("home"),
+        ic_search = icon!("search"),
+        ic_site_info = icon!("site-info"),
+        ic_tabs = icon!("tabs"),
+        ic_downloads = icon!("downloads"),
+        ic_zoom_in = icon!("zoom-in"),
+        ic_reload = icon!("reload"),
+        ic_extensions = icon!("extensions"),
         notice = notice,
         active_avatar = settings::avatar_svg(&active.avatar_id),
         active_name = escape(&active.name),
@@ -1486,6 +1516,7 @@ box.addEventListener("input", () => {{
         worker_threads = s.performance.worker_threads,
         theme_name = escape(theme.name),
         show_bar = checked(s.appearance.show_bookmarks_bar),
+        show_home = checked(s.appearance.show_home_button),
         vert_tabs = checked(s.appearance.vertical_tabs),
         zoom = s.appearance.default_zoom,
         fs_s = selected(s.appearance.font_size == FontSize::Small),
@@ -1598,11 +1629,11 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
 <style>{css}</style>
 <div class="shell">
   <aside class="sidebar">
-    <h1>Extensions</h1>
+    <h1><span class="brand-ic">{logo}</span><span>Extensions</span></h1>
     <nav class="nav">
-      <a href="crust:extensions">My extensions</a>
-      <a href="#shortcuts">Keyboard shortcuts</a>
-      <a href="crust:settings">Back to Settings</a>
+      <a href="crust:extensions"><span class="ic">{ic_extensions}</span>My extensions</a>
+      <a href="#shortcuts"><span class="ic">{ic_settings}</span>Keyboard shortcuts</a>
+      <a href="crust:settings"><span class="ic">{ic_back}</span>Back to Settings</a>
     </nav>
   </aside>
   <main class="main">
@@ -1623,6 +1654,10 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
   </main>
 </div>"##,
         css = base_css(theme),
+        logo = LOGO,
+        ic_extensions = icon!("extensions"),
+        ic_settings = icon!("settings"),
+        ic_back = icon!("back"),
         notice = notice,
         cards = cards,
     )

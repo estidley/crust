@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use url::Url;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, HOLLOW_BRUSH,
-    InvalidateRect, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, ClientToScreen, CreateCompatibleDC,
+    CreateFontW, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GetDIBits, GetObjectW, InvalidateRect,
+    PAINTSTRUCT, RoundRect, SelectObject, SetBkMode, SetDIBits, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -27,6 +27,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const BUTTON_CLASS: &str = "CrustShieldsButton";
 const PANEL_CLASS: &str = "CrustShieldsPanel";
 const TIMER_ID: usize = 1;
+const TOAST_PNG_64: &[u8] = include_bytes!("../../../assets/brand/crust/64.png");
+const TOAST_PNG_32: &[u8] = include_bytes!("../../../assets/brand/crust/32.png");
 
 /// The tab whose button was clicked last, used to match a new panel to its tab.
 static OPEN_PANEL_TAB: AtomicIsize = AtomicIsize::new(-1);
@@ -40,10 +42,19 @@ struct TabUi {
     visible: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ToastState {
+    Fresh,
+    Toasted,
+    Burnt,
+}
+
 thread_local! {
     static UI: RefCell<HashMap<i32, TabUi>> = RefCell::new(HashMap::new());
     /// Most recently active tab id for each top-level browser window HWND.
     static ACTIVE_TAB: RefCell<HashMap<isize, i32>> = RefCell::new(HashMap::new());
+    /// Cached alpha-blended toast icons decoded from the brand pack, keyed by (state, px).
+    static TOAST_ICONS: RefCell<HashMap<(ToastState, i32), HICON>> = RefCell::new(HashMap::new());
 }
 
 pub fn mark_active(browser: &Browser) {
@@ -114,6 +125,14 @@ pub fn close_all() {
     });
     ACTIVE_TAB.with_borrow_mut(|active| {
         active.clear();
+    });
+    TOAST_ICONS.with_borrow_mut(|icons| {
+        for icon in icons.values().copied() {
+            if !icon.is_null() {
+                unsafe { DestroyIcon(icon) };
+            }
+        }
+        icons.clear();
     });
 }
 
@@ -282,6 +301,133 @@ fn tab_for_window(window: HWND) -> i32 {
     unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) as i32 }
 }
 
+/// Decodes the official brand toast PNG into a native alpha-blended `HICON`,
+/// applying toasted or burnt color grading to match `crust-toasted.svg` / `crust-burnt.svg`.
+fn toast_icon(state: ToastState, size: i32) -> HICON {
+    let size = size.clamp(16, 64);
+    TOAST_ICONS.with_borrow_mut(|cache| {
+        if let Some(&icon) = cache.get(&(state, size)) {
+            return icon;
+        }
+        let png = if size <= 32 {
+            TOAST_PNG_32
+        } else {
+            TOAST_PNG_64
+        };
+        let raw = unsafe {
+            CreateIconFromResourceEx(
+                png.as_ptr(),
+                png.len() as u32,
+                1,
+                0x0003_0000,
+                size,
+                size,
+                LR_DEFAULTCOLOR,
+            )
+        };
+        let icon = if raw.is_null() || state == ToastState::Fresh {
+            raw
+        } else {
+            let tinted = tint_icon(raw, state);
+            if !tinted.is_null() {
+                unsafe { DestroyIcon(raw) };
+                tinted
+            } else {
+                raw
+            }
+        };
+        cache.insert((state, size), icon);
+        icon
+    })
+}
+
+fn tint_icon(icon: HICON, state: ToastState) -> HICON {
+    unsafe {
+        let mut info: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(icon, &mut info) == 0 {
+            return std::ptr::null_mut();
+        }
+        let mut bmp: BITMAP = std::mem::zeroed();
+        let got_bmp = !info.hbmColor.is_null()
+            && GetObjectW(
+                info.hbmColor as _,
+                std::mem::size_of::<BITMAP>() as i32,
+                &mut bmp as *mut _ as _,
+            ) != 0;
+        let mut out = std::ptr::null_mut();
+        if got_bmp && bmp.bmWidth > 0 && bmp.bmHeight > 0 {
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: bmp.bmWidth,
+                biHeight: -bmp.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            let pixel_count = (bmp.bmWidth as usize) * (bmp.bmHeight as usize);
+            let mut pixels = vec![0u8; pixel_count * 4];
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if !dc.is_null() {
+                let rows = GetDIBits(
+                    dc,
+                    info.hbmColor,
+                    0,
+                    bmp.bmHeight as u32,
+                    pixels.as_mut_ptr() as _,
+                    &mut bi,
+                    DIB_RGB_COLORS,
+                );
+                if rows > 0 {
+                    // BGRA premultiplied/straight pixels; grade to match brand toast states.
+                    for px in pixels.as_chunks_mut::<4>().0 {
+                        let a = px[3] as f32;
+                        if a == 0.0 {
+                            continue;
+                        }
+                        let (b, g, r) = (px[0] as f32, px[1] as f32, px[2] as f32);
+                        match state {
+                            ToastState::Toasted => {
+                                px[2] = (r * 0.92).min(a) as u8;
+                                px[1] = (g * 0.78).min(a) as u8;
+                                px[0] = (b * 0.58).min(a) as u8;
+                            }
+                            ToastState::Burnt => {
+                                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                                px[2] = ((r * 0.35 + luma * 0.65) * 0.68).min(a) as u8;
+                                px[1] = ((g * 0.30 + luma * 0.70) * 0.62).min(a) as u8;
+                                px[0] = ((b * 0.25 + luma * 0.75) * 0.58).min(a) as u8;
+                            }
+                            ToastState::Fresh => {}
+                        }
+                    }
+                    if SetDIBits(
+                        dc,
+                        info.hbmColor,
+                        0,
+                        bmp.bmHeight as u32,
+                        pixels.as_ptr() as _,
+                        &bi,
+                        DIB_RGB_COLORS,
+                    ) > 0
+                    {
+                        out = CreateIconIndirect(&info);
+                    }
+                }
+                DeleteDC(dc);
+            }
+        }
+        if !info.hbmColor.is_null() {
+            DeleteObject(info.hbmColor as _);
+        }
+        if !info.hbmMask.is_null() {
+            DeleteObject(info.hbmMask as _);
+        }
+        out
+    }
+}
+
 fn paint_button(window: HWND) {
     let id = tab_for_window(window);
     let mut ps = PAINTSTRUCT::default();
@@ -310,43 +456,32 @@ fn paint_button(window: HWND) {
             }
             None => (0, false),
         };
-        let color = if down { 0x00808080 } else { 0x001e69d2 };
-        let pen = CreatePen(PS_SOLID, scale(window, 2).max(1), color);
-        let old_pen = SelectObject(dc, pen as _);
-        let old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
         let w = rect.right;
         let h = rect.bottom;
-        // Toast: a rounded slice with a rounded top crust.
-        RoundRect(
-            dc,
-            w * 22 / 100,
-            h * 40 / 100,
-            w * 72 / 100,
-            h * 82 / 100,
-            6,
-            6,
-        );
-        RoundRect(
-            dc,
-            w * 16 / 100,
-            h * 18 / 100,
-            w * 78 / 100,
-            h * 48 / 100,
-            10,
-            10,
-        );
-        RoundRect(
-            dc,
-            w * 38 / 100,
-            h * 50 / 100,
-            w * 58 / 100,
-            h * 68 / 100,
-            3,
-            3,
-        );
-        SelectObject(dc, old_brush);
-        SelectObject(dc, old_pen);
-        DeleteObject(pen as _);
+        let state = if down {
+            ToastState::Burnt
+        } else if count > 0 {
+            ToastState::Toasted
+        } else {
+            ToastState::Fresh
+        };
+        let icon_sz = (h * 76 / 100).clamp(16, 36);
+        let icon = toast_icon(state, icon_sz);
+        if !icon.is_null() {
+            let ix = ((w - icon_sz) / 2).max(0);
+            let iy = ((h - icon_sz) / 2).max(0);
+            DrawIconEx(
+                dc,
+                ix,
+                iy,
+                icon,
+                icon_sz,
+                icon_sz,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
+        }
 
         if count > 0 {
             let text = if count > 99 {

@@ -156,13 +156,13 @@ rounds took between 55 and 78 ms here, and between 60 and 73 in Chromium. Script
 mostly use objects and classes gain less from compiling, so a busy web app still
 runs faster in Chromium.
 
-Scripts aren't what makes the GitHub page heavy: without them it needs just as
-much. Styles and pictures take about 45 MB each, and most of the rest is in the
-engine's layout and drawing.
-
-Profiling the script engine's memory on the GitHub page found that most of it is
-compiled code: bytecode, the caches for looking up properties, and the text of
-scripts, which every function keeps for `Function.prototype.toString`.
+Scripts are most of what makes the GitHub page heavy. With its module scripts
+turned off, the page needed 166 MB instead of 277 MB. The text of a script is
+already kept once per script: every function points to it (`Option<Rc<Inner>>` in
+`boa/engine/src/spanned_source_text.rs`) and remembers where in it the function
+starts and ends. Most of the script memory is the compiled functions: bytecode,
+the maps from bytecode to source positions, the caches for looking up properties,
+and the parsed trees of modules that failed to link.
 
 Each worker has a script engine of its own. Garbage was only collected once
 enough had been allocated, so a worker that had finished its work kept what it no
@@ -179,6 +179,32 @@ from 279 MB to 277 MB, and Chromium needed 238 MB. example.com, Hacker News and
 the Rust book stayed within a few MB of before. The script test took 56 to 65 ms
 both before and after. Other builds were compiling during part of these rounds.
 The table above comes from an earlier measurement.
+
+
+Three more changes aim at the script memory of the GitHub page. The text kept for
+`Function.prototype.toString` is stored one byte a letter when every letter fits
+in one byte, and otherwise exactly as long as the text. When a module script fails
+to load or link, the modules that are still unlinked are dropped from the module
+loader, and garbage is collected. Workers use the fonts of the page instead of
+looking up the fonts of the computer again.
+
+Measured on the version before these changes and on this one, both built from the
+same commit, taking turns, each figure the middle of three rounds:
+
+| Memory | Before | After | Chromium version |
+|---|---|---|---|
+| example.com | 111 MB | 110 MB | 121 MB |
+| Hacker News | 115 MB | 114 MB | 125 MB |
+| The Rust book | 134 MB | 134 MB | 139 MB |
+| A GitHub page | 270 MB | 267 MB | 224 MB |
+| `github.com/rust-lang/rust` | 270 MB | 271 MB | 232 MB |
+| A page with workers | 167 MB | 168 MB | 143 MB |
+
+The script test took 54 ms before and 55 ms after, and 57 ms in the Chromium
+version. So these changes don't measurably reduce memory. The modules that stay
+unlinked after a failure are apparently not what the GitHub page keeps, and the
+script text is a small part of the whole. Another browser was open during part of
+these rounds.
 
 **The way forward.** The Chromium version stays the everyday browser. This one
 could replace it when it keeps pages in their own processes and passes the same

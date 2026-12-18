@@ -111,14 +111,20 @@ pixels go two seconds after they leave the screen (`blitz/dom/src/node/raster.rs
 The window prepares one kind of smoothing instead of three (`vello-window`).
 Workers collect their garbage when they are idle, and `JSON.parse` doesn't keep
 the names it reads.
+Workers now use the fonts of the page, and modules that are still unlinked after
+a module script fails are dropped. Neither changed the measured memory.
 
 What's left, largest first:
 
 - **Compiled functions, about 40 MB.** Boa compiles every function when a script
   loads. Chromium compiles a function the first time it runs. Compiling on first
   call would save most of it, since pages call few of their functions.
-- **Script text, about 20 MB.** It's kept as UTF-16, two bytes a letter, for
-  `Function.prototype.toString`. Most of it fits in one byte a letter.
+  Scripts account for about 111 MB of the GitHub page: without its module
+  scripts it needed 166 MB instead of 277 MB. Finding out why a failed module
+  script keeps so much is the next thing to check.
+- **Script text.** It's already kept once per script, not once per function.
+  It's now stored one byte a letter when every letter fits in one byte, which
+  didn't change the measured memory of the GitHub page.
 - **Style sheets, about 19 MB.**
 - **The graphics driver, about 60 MB on every page.** Most of a blank page's
   memory. On a first start after a new build the driver compiles its shaders

@@ -750,6 +750,15 @@ impl Module {
     pub fn path(&self) -> Option<&Path> {
         self.inner.path.as_deref()
     }
+
+    /// Returns `true` if this module is a source-text module that has not been linked yet.
+    #[must_use]
+    pub fn is_unlinked(&self) -> bool {
+        match self.kind() {
+            ModuleKind::SourceText(src) => src.is_unlinked(),
+            ModuleKind::Synthetic(_) => false,
+        }
+    }
 }
 
 impl PartialEq for Module {

@@ -5,6 +5,7 @@ use crate::canvas::pictures::{self, Album, Loose};
 use crate::media;
 use crate::net::{Net, Reply, origin_of};
 use crate::worker::{Job, Worker};
+use blitz_dom::FontContext;
 use blitz_traits::net::{Request, Url};
 use image::ImageReader;
 use serde::Deserialize;
@@ -144,6 +145,7 @@ pub struct Mailbox {
     letters: UnboundedReceiver<Mail>,
     sockets: HashMap<u64, UnboundedSender<Sent>>,
     workers: HashMap<u64, Worker>,
+    fonts: FontContext,
 }
 
 impl Drop for Mailbox {
@@ -153,7 +155,7 @@ impl Drop for Mailbox {
 }
 
 impl Mailbox {
-    pub fn new() -> Self {
+    pub fn new(fonts: FontContext) -> Self {
         let (sender, letters) = unbounded_channel();
         let postman = Postman {
             letters: sender,
@@ -166,6 +168,7 @@ impl Mailbox {
             letters,
             sockets: HashMap::new(),
             workers: HashMap::new(),
+            fonts,
         }
     }
 
@@ -217,7 +220,12 @@ impl Mailbox {
                     module,
                     code,
                 };
-                let worker = Worker::start(job, Arc::clone(net), self.postman.clone());
+                let worker = Worker::start(
+                    job,
+                    Arc::clone(net),
+                    self.postman.clone(),
+                    self.fonts.clone(),
+                );
                 self.workers.insert(id, worker);
             }
             // A worker's own page or worker has the number 0.

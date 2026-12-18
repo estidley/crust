@@ -197,7 +197,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         tab,
         page: url.clone(),
     };
-    let mailbox = Mailbox::new();
+    let mailbox = Mailbox::new(fonts.clone());
     let parts = Parts {
         net: Arc::clone(&net),
         page: Some(url.clone()),

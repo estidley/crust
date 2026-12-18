@@ -209,7 +209,7 @@
         };
         object.dispatchEvent = function (event) { return dispatch(this ?? globalThis, event); };
     };
-    follow(nodeProto);
+    if (!worker) follow(nodeProto);
     follow(globalThis);
     class EventTarget {
         addEventListener(type, callback, options) { remember(this, String(type), callback, options); }
@@ -217,13 +217,15 @@
         dispatchEvent(event) { return dispatch(this, event); }
     }
     add("EventTarget", EventTarget);
-    document.createEvent = (name) => {
-        const type = globalThis[String(name).replace(/^HTMLEvents$|s$/, "")];
-        return new (type?.prototype instanceof Event ? type : Event)("");
-    };
-    extend(elementProto, {
-        click() { this.dispatchEvent(new Mouse("click", { bubbles: true, cancelable: true, composed: true })); },
-    });
+    if (!worker) {
+        document.createEvent = (name) => {
+            const type = globalThis[String(name).replace(/^HTMLEvents$|s$/, "")];
+            return new (type?.prototype instanceof Event ? type : Event)("");
+        };
+        extend(elementProto, {
+            click() { this.dispatchEvent(new Mouse("click", { bubbles: true, cancelable: true, composed: true })); },
+        });
+    }
 
     // --- Stopping things -----------------------------------------------------
     class AbortSignal extends EventTarget {

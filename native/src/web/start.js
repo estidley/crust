@@ -19,9 +19,9 @@
         }
     };
 
-    const documentProto = Object.getPrototypeOf(document);
-    const nodeProto = Object.getPrototypeOf(documentProto);
-    const elementProto = Object.getPrototypeOf(document.documentElement ?? document.createElement("html"));
+    const documentProto = worker ? null : Object.getPrototypeOf(document);
+    const nodeProto = worker ? null : Object.getPrototypeOf(documentProto);
+    const elementProto = worker ? null : Object.getPrototypeOf(document.documentElement ?? document.createElement("html"));
 
     // --- Talking to Crust ----------------------------------------------------
     const tell = (wish, fields) => send(JSON.stringify({ do: wish, ...fields }));

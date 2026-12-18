@@ -1,8 +1,6 @@
 
     // --- IndexedDB -------------------------------------------------------------
     // `database.rs` keeps the records. Here are the rules around them.
-    if (site && missing("indexedDB")) {
-        const shelf = tools.database;
         const END = "￿";
         const ALL = 0xffffffff;
         const wrong = (name, text) => new DOMException(text, name);
@@ -818,4 +816,3 @@
         }
         const factory = make(IDBFactory, {});
         Object.defineProperty(globalThis, "indexedDB", { get: () => factory, enumerable: true, configurable: true });
-    }

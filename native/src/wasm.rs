@@ -5,7 +5,7 @@ use boa_engine::object::builtins::{JsArray, JsArrayBuffer, JsFunction, JsUint8Ar
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::{
     Context, JsArgs, JsBigInt, JsData, JsError, JsNativeError, JsResult, JsString, JsValue,
-    NativeFunction, js_string,
+    NativeFunction, Source, js_string,
 };
 use boa_gc::{Finalize, Trace};
 use serde_json::json;
@@ -396,8 +396,23 @@ struct Tools(JsObject);
 
 type Work = fn(&Rc<Machine>, &[JsValue], &mut Context) -> JsResult<JsValue>;
 
-/// Adds the functions for `web/wasm.js` to an object.
+const WASM_SCRIPT: &str = concat!(
+    "(function(tools, add) { \"use strict\";\n",
+    include_str!("web/wasm.js"),
+    "\n})",
+);
+
+/// Adds a lazy loader for `web/wasm.js` and its Wasmtime backing functions.
 pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
+    let loader = NativeFunction::from_copy_closure(|_, _, context| build_wasm_tools(context));
+    let loader = FunctionObjectBuilder::new(context.realm(), loader)
+        .name(js_string!("wasm"))
+        .build();
+    tools.set(js_string!("wasm"), loader, true, context)?;
+    Ok(())
+}
+
+fn build_wasm_tools(context: &mut Context) -> JsResult<JsValue> {
     const ALL: [(&str, Work); 15] = [
         ("validate", |_, arguments, context| {
             Ok(Module::validate(engine(), &bytes(arguments, context)?)
@@ -515,16 +530,19 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
             Ok(JsValue::undefined())
         }),
     ];
+    let wasm_tools = JsObject::with_null_proto();
     for (name, work) in ALL {
         let function = move |_: &JsValue, arguments: &[JsValue], context: &mut Context| {
             work(&Machine::of(context), arguments, context)
         };
         let function = NativeFunction::from_copy_closure(function);
         let function = FunctionObjectBuilder::new(context.realm(), function).build();
-        tools.set(JsString::from(name), function, true, context)?;
+        wasm_tools.set(JsString::from(name), function, true, context)?;
     }
-    context.insert_data(Tools(tools.clone()));
-    Ok(())
+    context.insert_data(Tools(wasm_tools.clone()));
+    let script = context.eval(Source::from_bytes(WASM_SCRIPT))?;
+    wasm_tools.set(js_string!("script"), script, true, context)?;
+    Ok(wasm_tools.into())
 }
 
 fn outside() -> JsError {

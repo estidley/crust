@@ -165,4 +165,4 @@
         Object.defineProperty(assembly, name, { value, writable: true, configurable: true });
         if (value.prototype) Object.defineProperty(value.prototype, Symbol.toStringTag, { value: `WebAssembly.${name}`, configurable: true });
     }
-    if (missing("WebAssembly")) add("WebAssembly", assembly);
+    add("WebAssembly", assembly);

@@ -1,6 +1,4 @@
     // --- Web Crypto (`crypto.subtle`) ----------------------------------------
-    const nativeCrypto = tools?.crypto;
-    if (nativeCrypto && globalThis.crypto && !globalThis.crypto.subtle) {
         const keyData = new WeakMap();
         class CryptoKey {
             constructor(type, extractable, algorithm, usages, material) {
@@ -367,4 +365,3 @@
             },
         };
         Object.defineProperty(globalThis.crypto, "subtle", { value: subtle, enumerable: true, configurable: true });
-    }

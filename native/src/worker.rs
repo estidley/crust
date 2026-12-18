@@ -2,7 +2,7 @@
 
 use crate::bridge::{Mailbox, Postman, Wish};
 use crate::net::{Net, Parts, Scripts};
-use crate::page::{deliver, prepare};
+use crate::page::{deliver, prepare_worker};
 use blitz_dom::{Document, DocumentConfig, FontContext};
 use blitz_traits::net::Url;
 use blitz_vibey_script::ScriptDocument;
@@ -134,7 +134,7 @@ fn run(
         names: HashMap::new(),
     };
     let mut script = ScriptDocument::from_markup("", config).with_fetcher(scripts);
-    prepare(
+    prepare_worker(
         &mut script,
         &json!({ "saved": {}, "web": true, "site": site, "worker": { "name": name, "module": module } }),
         MOST_LOOPS,

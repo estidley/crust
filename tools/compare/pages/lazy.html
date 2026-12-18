@@ -80,6 +80,16 @@ T("eval beside a function", () => { function e() { eval("") } const f = (x) => {
 T("Function constructor", () => new Function("a", "return (() => a * 2)()")(4) === 8);
 T("syntax error inside a new function", () => { try { new Function("return () => { let let = 1 }"); return "no error" } catch (e) { return e instanceof SyntaxError } });
 </script>
+<script>
+// The geometry interfaces are made when a script first uses one.
+T("geometry: DOMRect on first use", () => { const r = new DOMRect(1, 2, 3, 4); return r.right === 4 && r.bottom === 6 && r instanceof DOMRectReadOnly });
+T("geometry: DOMMatrix", () => { const m = new DOMMatrix([1, 0, 0, 1, 5, 6]); return m.e === 5 && m.is2D && new DOMMatrix().isIdentity });
+T("geometry: interface property", () => { const made = typeof DOMQuad === "function"; const d = Object.getOwnPropertyDescriptor(globalThis, "DOMQuad"); return made && d.writable && !d.enumerable && d.configurable });
+T("geometry: structuredClone keeps the kind", () => { const p = structuredClone(new DOMPoint(1, 2)); return p instanceof DOMPoint && p.y === 2 });
+T("geometry: MessageChannel", () => new Promise(done => { const c = new MessageChannel(); c.port2.onmessage = e => done(e.data === 5); c.port1.postMessage(5) }));
+T("geometry: element rectangles", () => { const r = document.body.getBoundingClientRect(), list = document.body.getClientRects(); return r instanceof DOMRect && typeof r.toJSON === "function" && list instanceof DOMRectList && list.length >= 1 && list[0] instanceof DOMRect });
+T("geometry: in a worker", () => new Promise(done => { const w = new Worker(URL.createObjectURL(new Blob(["postMessage([typeof DOMMatrix, new DOMMatrix().isIdentity, new DOMPoint(3).x])"], { type: "text/javascript" }))); w.onmessage = e => { w.terminate(); done(JSON.stringify(e.data) === '["function",true,3]') }; w.onerror = () => done(false) }));
+</script>
 <script type="module">
 // Modules run after the other scripts. Their functions are read again as module code.
 function where() { return typeof import.meta }

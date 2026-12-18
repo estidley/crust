@@ -114,7 +114,7 @@ Still needed
       pages and browser games.
 - [ ] Passwords and autofill.
 - [ ] Make Crust the default browser, and start it with Windows.
-- [ ] Hardware acceleration on or off, in the settings (`chrome://settings/system` toggle + Relaunch handling in `crates/crust/src/relaunch.rs`, verified end-to-end with `tools/check_hardware_acceleration.py`). *Antigravity, branch `hardware-acceleration` (tested, ready to merge)*
+- [ ] Hardware acceleration on or off, in the settings (`chrome://settings/system` toggle + Relaunch handling in `crates/crust/src/relaunch.rs`, verified end-to-end with `tools/check_hardware_acceleration.py`). *Antigravity, PR #7 (`hardware-acceleration`, open; tested, ready to merge)*
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first.

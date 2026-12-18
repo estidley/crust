@@ -120,6 +120,8 @@ fn run(
     let config = DocumentConfig {
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),
+        // A worker shows nothing, so it doesn't need the browser's own style sheet.
+        ua_stylesheets: Vec::new(),
         ..Default::default()
     };
     let scripts = Scripts {

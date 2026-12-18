@@ -30,6 +30,9 @@ Use `--only rust` or `--only chromium` to run just one, and `--rust PATH` or
 | `idb` | IndexedDB |
 | `wasm` | WebAssembly |
 | `worker` | Workers |
+| `crypto` | Web Crypto (`crypto.subtle`): SHA, HMAC, AES-GCM, HKDF, PBKDF2, ECDSA, Ed25519, ECDH |
+| `import_meta` | `import.meta.url` and `import.meta.resolve` in inline and imported ES modules |
+| `dialogs` | Native `alert`, `confirm`, `prompt`, `navigator.permissions`, and `Notification` |
 | `speed` | Five small script tests, in milliseconds |
 
 ## Measure

@@ -187,18 +187,18 @@ Still needed for a complete browser, most important first
 - [ ] Downloads, file uploads, printing, find in page, zoom, PDF files and
       viewing a page's source.
 - [ ] Questions that pages ask in a pop-up window (`alert`, `confirm`, `prompt`),
-      and asking before a site may use the camera, the location and so on.
+      and asking before a site may use the camera, the location and so on. *Antigravity, branch `native-web-apis`*
 - [ ] Video that scripts put together (MediaSource), which YouTube needs.
 - [ ] Protected video. Widevine is licensed by Google, so this may not be possible.
 - [ ] Sound from scripts (Web Audio), which games and music sites need.
-- [ ] Web Crypto (`crypto.subtle`), which many sign-ins need.
+- [ ] Web Crypto (`crypto.subtle`), which many sign-ins need. *Antigravity, branch `native-web-apis`*
 - [ ] Service workers, working offline, and notifications.
 - [ ] Shared memory, message channels, `BroadcastChannel` and shared workers.
 - [ ] Camera, microphone and video calls (WebRTC).
 - [ ] Fullscreen, picture-in-picture, game controllers and pointer lock.
 - [ ] WebGPU, compressed textures, and WebGL on drivers without OpenGL ES 3.
-- [ ] Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`.
-- [ ] `import.meta.url` in modules (`blitz/script/src/runtime/modules.rs`).
+- [ ] Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`. *Antigravity, branch `native-web-apis`*
+- [ ] `import.meta.url` in modules (`blitz/script/src/runtime/modules.rs`). *Antigravity, branch `native-web-apis`*
 - [ ] Extensions.
 - [ ] Passwords and autofill.
 - [ ] Developer tools.

@@ -122,9 +122,7 @@ each time.
 **What it can't do yet.**
 
 - Video that scripts put together (MediaSource).
-- Copies of shadow trees (`clonable`, `serializable`) and `delegatesFocus`.
-- Downloads, file uploads, extensions, printing, and questions that pages ask in
-  a pop-up window.
+- Downloads, file uploads, extensions, and printing.
 - Remember cookies, `localStorage` and databases after it closes.
 - Keep pages apart. They run in the same process as the window, so a page that
   crashes or hangs takes all of Crust with it. It also ignores a site's content

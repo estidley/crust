@@ -115,12 +115,15 @@ Started
 - [x] Passwords and autofill (`chrome://password-manager/passwords`,
       `chrome://settings/addresses`, `chrome://settings/payments`, `Login Data`
       and `Web Data` persistence verified with `tools/check_passwords_autofill.py`). *Antigravity, PR #9*
+- [x] Make Crust the default browser, and start it with Windows (per-user HKCU
+      browser registration, `ms-settings:defaultapps` deep link, and sign-in
+      `Run` entry in `crates/crust/src/os.rs`, verified with
+      `tools/check_windows_integration.py`). *Antigravity, PR #10*
 - [ ] Turn off Chromium's background services and reporting. *Grok, PR #1 (`privacy-defaults`, open; ready to rebase and merge onto `main`; note `--disable-component-update` blocks fresh-profile Widevine CDM downloads)*
 - [ ] A Shields-style panel and settings for the ad blocker (floating toast toolbar button + badge, `crust://shields/panel`, `crust://settings#shields`, per-site UP/DOWN, HTTPS upgrade with main-page fallback, script/cookie/fingerprinting controls, interactive element picker, shared policy in `crates/blocker`). *Grok, PR #6 (`cef-adblock-shields`, open; smoke-launched on Ars Technica, needs manual click-through of element picker, settings page, HTTPS fallback, and script/cookie toggles before merge; audio/font fingerprinting labeled un-enforced)*
 
 Still needed
 
-- [ ] Make Crust the default browser, and start it with Windows. *Antigravity, branch `windows-integration`*
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Turn the ad blocker off for one site. *Covered by Grok, PR #6, open*
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*

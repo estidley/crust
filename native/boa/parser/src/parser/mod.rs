@@ -20,7 +20,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{
-    Position, StatementList,
+    Expression, LinearPosition, Position, Spanned, StatementList,
     function::{FormalParameterList, FunctionBody},
     operations::{
         ContainsSymbol, all_private_identifiers_valid, check_labels, contains,
@@ -248,6 +248,42 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         let mut parser = FunctionStatementList::new(allow_yield, allow_await, "function body");
         parser.parse_full_input(true);
         parser.parse(&mut self.cursor, interner)
+    }
+
+    /// Parses one function of a script again, to compile it when it's first called.
+    ///
+    /// The source must hold exactly the text of the function, which starts at `start` and
+    /// `linear_start` in its script. `strict`, `allow_yield` and `allow_await` describe the code
+    /// around the function.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` on any parsing error, including when anything follows the function.
+    pub fn parse_lazy_function(
+        &mut self,
+        start: Position,
+        linear_start: LinearPosition,
+        strict: bool,
+        module: bool,
+        allow_yield: bool,
+        allow_await: bool,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression> {
+        self.cursor.set_start(start, linear_start);
+        self.cursor.set_strict(strict);
+        if module {
+            self.cursor.set_module();
+        }
+        self.cursor.set_goal(InputElement::RegExp);
+        let function = expression::AssignmentExpression::new(true, allow_yield, allow_await)
+            .parse(&mut self.cursor, interner)?;
+        if let Some(token) = self.cursor.peek(0, interner)? {
+            return Err(Error::general(
+                "the function was followed by more text",
+                token.span().start(),
+            ));
+        }
+        Ok(function)
     }
 
     /// Parses the full input as an [ECMAScript `FormalParameterList`][spec] into the boa AST representation.

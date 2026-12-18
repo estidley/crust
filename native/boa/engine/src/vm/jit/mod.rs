@@ -383,7 +383,8 @@ fn compile_loop(context: &mut Context, key: (usize, u32)) -> Option<LoopEntry> {
 
 /// Whether calling a function does nothing but run its code.
 fn is_simple(code: &CodeBlock) -> bool {
-    code.handlers.is_empty()
+    code.lazy.is_none()
+        && code.handlers.is_empty()
         && code.register_count <= 64
         && !code.has_function_scope()
         && !code.has_binding_identifier()

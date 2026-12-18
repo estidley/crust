@@ -316,8 +316,10 @@ fn set_internal_method() {
     assert_eq!(context.slot().index, slot.index);
 }
 
-fn get_codeblock(value: &JsValue) -> Option<(JsObject, Gc<CodeBlock>)> {
+/// The code of a function, which is compiled when it's first called, so it is compiled here.
+fn get_codeblock(value: &JsValue, context: &mut Context) -> Option<(JsObject, Gc<CodeBlock>)> {
     let object = value.as_object()?.clone();
+    crate::bytecompiler::compile_waiting(&object, context).ok()?;
     let code = object.downcast_ref::<OrdinaryFunction>()?.code.clone();
 
     Some((object, code))
@@ -327,7 +329,7 @@ fn get_codeblock(value: &JsValue) -> Option<(JsObject, Gc<CodeBlock>)> {
 fn set_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
     let context = &mut Context::default();
     let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
-    let (function, code) = get_codeblock(&function).unwrap();
+    let (function, code) = get_codeblock(&function, context).unwrap();
 
     assert_eq!(code.ic.len(), 1);
     assert_eq!(code.ic[0].entries.borrow().len(), 0);
@@ -356,7 +358,7 @@ fn set_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
 fn get_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
     let context = &mut Context::default();
     let function = context.eval(Source::from_bytes("(function (o) { o.test = 30; })"))?;
-    let (function, code) = get_codeblock(&function).unwrap();
+    let (function, code) = get_codeblock(&function, context).unwrap();
 
     assert_eq!(code.ic.len(), 1);
     assert_eq!(code.ic[0].entries.borrow().len(), 0);
@@ -385,7 +387,7 @@ fn get_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
 fn test_polymorphic_inline_cache() -> JsResult<()> {
     let context = &mut Context::default();
     let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
-    let (function, code) = get_codeblock(&function).unwrap();
+    let (function, code) = get_codeblock(&function, context).unwrap();
 
     assert_eq!(code.ic.len(), 1);
     assert_eq!(code.ic[0].entries.borrow().len(), 0);
@@ -423,7 +425,7 @@ fn test_polymorphic_inline_cache() -> JsResult<()> {
 fn test_megamorphic_inline_cache() -> JsResult<()> {
     let context = &mut Context::default();
     let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
-    let (function, code) = get_codeblock(&function).unwrap();
+    let (function, code) = get_codeblock(&function, context).unwrap();
 
     let shapes = vec![
         ObjectInitializer::new(context)

@@ -72,6 +72,7 @@ windows-sys = { version = "0.61", features = [
 
 # The script engine with a compiler and faster text, number and list handling.
 [patch."https://github.com/DioxusLabs/boa"]
+boa_ast = { path = "boa/ast" }
 boa_engine = { path = "boa/engine" }
 boa_gc = { path = "boa/gc" }
 boa_parser = { path = "boa/parser" }

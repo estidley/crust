@@ -1,4 +1,4 @@
-use super::{BindingAccessOpcode, ByteCompiler, Literal, Register, ToJsString};
+use super::{BindingAccessOpcode, ByteCompiler, Literal, NodeKind, Register, ToJsString};
 use crate::{
     js_string,
     vm::{CodeBlock, CodeBlockFlags, opcode::BindingOpcode},
@@ -90,6 +90,13 @@ impl ByteCompiler<'_> {
             .map_or(Sym::EMPTY_STRING, Identifier::sym)
             .to_js_string(self.interner());
 
+        // A class declaration is reached as a statement.
+        let kind = if dst.is_none() {
+            NodeKind::Declaration
+        } else {
+            NodeKind::Expression
+        };
+        let origin = self.origin.map(|origin| origin.inner(kind));
         let outer_scope = self.push_declarative_scope(class.name_scope);
 
         // The new span is not the same as the parent `ByteCompiler` have.
@@ -107,6 +114,7 @@ impl ByteCompiler<'_> {
             spanned_source_text,
             self.source_path.clone(),
         );
+        compiler.origin = origin;
 
         compiler.code_block_flags |= CodeBlockFlags::IS_CLASS_CONSTRUCTOR;
 
@@ -222,7 +230,7 @@ impl ByteCompiler<'_> {
                 ClassElement::MethodDefinition(m) => match m.name() {
                     ClassElementName::PropertyName(PropertyName::Literal(name)) => {
                         let index = self.get_or_insert_name(name.sym());
-                        let method = self.method(m.into());
+                        let method = self.method(m.into(), origin);
 
                         let object_register = if m.is_static() {
                             &class_register
@@ -282,7 +290,7 @@ impl ByteCompiler<'_> {
                         self.compile_expr(name, &key);
                         self.bytecode
                             .emit_to_property_key(key.variable(), key.variable());
-                        let method = self.method(m.into());
+                        let method = self.method(m.into(), origin);
                         let object_register = if m.is_static() {
                             &class_register
                         } else {
@@ -339,7 +347,7 @@ impl ByteCompiler<'_> {
                     }
                     ClassElementName::PrivateName(name) => {
                         let index = self.get_or_insert_private_name(*name);
-                        let method = self.method(m.into());
+                        let method = self.method(m.into(), origin);
                         match (m.is_static(), m.kind()) {
                             (true, MethodDefinitionKind::Get) => {
                                 self.bytecode.emit_set_private_getter(
@@ -418,6 +426,7 @@ impl ByteCompiler<'_> {
                         self.spanned_source_text.clone_only_source(),
                         self.source_path.clone(),
                     );
+                    field_compiler.origin = origin;
 
                     // Function environment
                     field_compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
@@ -469,6 +478,7 @@ impl ByteCompiler<'_> {
                         self.spanned_source_text.clone_only_source(),
                         self.source_path.clone(),
                     );
+                    field_compiler.origin = origin;
                     field_compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
                     let _ = field_compiler.push_scope(field.scope());
                     let value = field_compiler.register_allocator.alloc();
@@ -521,6 +531,7 @@ impl ByteCompiler<'_> {
                         self.spanned_source_text.clone_only_source(),
                         self.source_path.clone(),
                     );
+                    field_compiler.origin = origin;
                     field_compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
                     let _ = field_compiler.push_scope(field.scope());
                     let value = field_compiler.register_allocator.alloc();
@@ -565,6 +576,7 @@ impl ByteCompiler<'_> {
                         self.spanned_source_text.clone_only_source(),
                         self.source_path.clone(),
                     );
+                    field_compiler.origin = origin;
                     field_compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
                     let _ = field_compiler.push_scope(field.scope());
                     let value = field_compiler.register_allocator.alloc();
@@ -608,6 +620,7 @@ impl ByteCompiler<'_> {
                         self.spanned_source_text.clone_only_source(),
                         self.source_path.clone(),
                     );
+                    compiler.origin = origin;
                     compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
                     let _ = compiler.push_scope(block.scopes().function_scope());
 

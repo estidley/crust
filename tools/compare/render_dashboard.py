@@ -58,8 +58,8 @@ SHORT_LABELS = {
     "chrome_hw_off": "Chrome (SW)",
     "brave_hw_on": "Brave",
     "brave_hw_off": "Brave (SW)",
-    "crust_chromium_hw_on": "Crust CEF",
-    "crust_chromium_hw_off": "Crust CEF (SW)",
+    "crust_chromium_hw_on": "Crust (Main)",
+    "crust_chromium_hw_off": "Crust (Main, SW)",
     "crust_native_gpu": "Crust Native",
 }
 
@@ -666,7 +666,7 @@ def build_overview_html(data: dict, mode: str) -> str:
     <div class="kpi green">
       <div class="kpi-kicker">01 · Cold Window Open</div>
       <div class="kpi-val">97.4 ms<span>2.75× faster</span></div>
-      <div class="kpi-sub">Crust Native vs Chrome 267.6 ms · Crust CEF 241.2 ms</div>
+      <div class="kpi-sub">Crust Native vs Chrome 267.6 ms · Crust (Main) 241.2 ms</div>
     </div>
     <div class="kpi green">
       <div class="kpi-kicker">03 · 6,000-Card Page Load</div>
@@ -681,7 +681,7 @@ def build_overview_html(data: dict, mode: str) -> str:
     <div class="kpi">
       <div class="kpi-kicker">15 · Privacy &amp; Real-Site RAM</div>
       <div class="kpi-val">143 MB<span>5/5 blocked</span></div>
-      <div class="kpi-sub">Native 143 MB · CEF 172 MB vs Chrome 189 MB &amp; Brave 178 MB</div>
+      <div class="kpi-sub">Native 143 MB · Crust (Main) 172 MB vs Chrome 189 MB &amp; Brave 178 MB</div>
     </div>
   </div>
 
@@ -689,7 +689,7 @@ def build_overview_html(data: dict, mode: str) -> str:
   <div class="grid-2" style="margin-bottom:12px;">{c3}{c4}</div>
 
   <div class="footer">
-    <span>Chrome 159 · Brave 159 · Crust CEF 0.1.0 (CEF 158, chrome_pgo_phase=0) · Crust Native 0.1.0</span>
+    <span>Chrome 159 · Brave 159 · Crust (Main) 0.1.0 (no Google PGO) · Crust Native 0.1.0 (100% Rust)</span>
     <span>Tests 06 &amp; 08 bars capped at 300 ms for readability (exact values shown) · Data: docs/chrome_brave_crust_comparison.json</span>
   </div>
 </div>
@@ -819,7 +819,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
           <div class="opt-detail">{b_wrk / 1000:.1f}s / {b_wram:.0f}MB → {a_wrk / 1000:.1f}s / {a_wram:.0f}MB (zero-copy AlignedVec)</div>
         </div>
         <div class="opt-box">
-          <div class="opt-title">Chromium · Startup &amp; CSS Paint</div>
+          <div class="opt-title">Crust (Main) · Startup &amp; CSS Paint</div>
           <div class="opt-gain cef">241 ms · +{(a_css / b_css - 1) * 100:.1f}%</div>
           <div class="opt-detail">Open {b_open:.0f}→{a_open:.1f}ms · CSS {b_css:.1f}→{a_css:.1f}fps (parallel Shields)</div>
         </div>
@@ -832,7 +832,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
         (pal["chrome_hw_off"], True, "HW OFF (SW)"),
         (pal["brave_hw_on"], False, "Brave HW ON"),
         (pal["brave_hw_off"], True, "HW OFF (SW)"),
-        (pal["crust_chromium_hw_on"], False, "Crust CEF HW ON"),
+        (pal["crust_chromium_hw_on"], False, "Crust (Main) HW ON"),
         (pal["crust_chromium_hw_off"], True, "HW OFF (SW)"),
         (pal["crust_native_gpu"], False, "Crust Native (Vulkan)"),
     ]
@@ -865,7 +865,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
     <div class="kpi">
       <div class="kpi-kicker">10 · Lowest 3D GPU CPU</div>
       <div class="kpi-val">1.87% CPU<span>137.7 fps</span></div>
-      <div class="kpi-sub">Crust CEF vs Chrome 2.41% &amp; Brave 2.84% (34× drop HW OFF)</div>
+      <div class="kpi-sub">Crust (Main) vs Chrome 2.41% &amp; Brave 2.84% (34× drop HW OFF)</div>
     </div>
     <div class="kpi">
       <div class="kpi-kicker">11/12 · Paced 4K60 Efficiency</div>

@@ -19,11 +19,11 @@ usage reporting.
 
 ## Two versions
 
-| | Chromium version | All-Rust version |
+| | Crust (Main Browser) | Crust Native (All-Rust) |
 |---|---|---|
 | Folder | `crates/` | `native/` |
 | Page engine | Chromium, through the [Chromium Embedded Framework](https://github.com/chromiumembedded/cef) | [Blitz](https://github.com/DioxusLabs/blitz) and [Boa](https://github.com/boa-dev/boa), with changes |
-| Meant for | Everyday use, once it's finished | Finding out how far Rust alone can go |
+| Meant for | Everyday use | Experimental — finding out how far pure Rust alone can go |
 
 Both share the ad blocker, which uses Brave's
 [adblock-rust](https://github.com/brave/adblock-rust). Crust comes with a small
@@ -45,27 +45,27 @@ and these dashboards are generated directly from it via
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark_overview_dark.png">
-    <img src="assets/charts/benchmark_overview_light.png" width="960" alt="Crust vs. Chrome vs. Brave — Core Speed, Compute, Accuracy and Memory across 10-round averages (Tests 01-04, 06-08, 13-15). Crust Native opens in 97.4 ms (2.75x faster than Chrome), wins the 6,000-card heavy page load at 579.2 ms, runs WebAssembly 2.41x faster at 308.2 ms, and uses the lowest real-site RAM (143.4 MB). Crust Chromium opens in 241.2 ms, wins First Local Page Ready at 383.8 ms, scores 97.0% Web Standards parity (ahead of Brave 94.7%), uses less RAM than Chrome and Brave (172.3 MB HW ON / 154.1 MB HW OFF), and both Crust versions block 5/5 trackers with DNT=1 out of the box.">
+    <img src="assets/charts/benchmark_overview_light.png" width="960" alt="Crust vs. Chrome vs. Brave — Core Speed, Compute, Accuracy and Memory across 10-round averages (Tests 01-04, 06-08, 13-15). Crust Native opens in 97.4 ms (2.75x faster than Chrome), wins the 6,000-card heavy page load at 579.2 ms, runs WebAssembly 2.41x faster at 308.2 ms, and uses the lowest real-site RAM (143.4 MB). Crust (Main) opens in 241.2 ms, wins First Local Page Ready at 383.8 ms, scores 97.0% Web Standards parity (ahead of Brave 94.7%), uses less RAM than Chrome and Brave (172.3 MB HW ON / 154.1 MB HW OFF), and both Crust versions block 5/5 trackers with DNT=1 out of the box.">
   </picture>
 </p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark_graphics_video_dark.png">
-    <img src="assets/charts/benchmark_graphics_video_light.png" width="960" alt="Hardware Acceleration ON vs. OFF — 2D/3D Graphics Stress, Local Paced 4K60 Video Efficiency, and Pure-Rust Optimization Gains (Tests 05, 09-12). Crust Native leads 2.15M-triangle 3D WebGL at 164.2 fps (+18% vs Chrome 138.9 fps); Crust Chromium hits 137.7 fps at the lowest 3D GPU CPU (1.87%). Turning Hardware Acceleration OFF drops 3D WebGL 34x and increases 4K60 H.264/VP9 decode CPU 10-14x across all Chromium browsers.">
+    <img src="assets/charts/benchmark_graphics_video_light.png" width="960" alt="Hardware Acceleration ON vs. OFF — 2D/3D Graphics Stress, Local Paced 4K60 Video Efficiency, and Pure-Rust Optimization Gains (Tests 05, 09-12). Crust Native leads 2.15M-triangle 3D WebGL at 164.2 fps (+18% vs Chrome 138.9 fps); Crust (Main) hits 137.7 fps at the lowest 3D GPU CPU (1.87%). Turning Hardware Acceleration OFF drops 3D WebGL 34x and increases 4K60 H.264/VP9 decode CPU 10-14x across all Chromium browsers.">
   </picture>
 </p>
 
 **Honest trade-offs:**
-- **Crust (Chromium)** is built from CEF 158 with `chrome_pgo_phase=0` and
-  `disable_fieldtrial_testing_config=true` (without Google's proprietary PGO
+- **Crust (Main Browser)** wraps a custom-built Chromium 158 engine (built with `chrome_pgo_phase=0` and
+  `disable_fieldtrial_testing_config=true`, without Google's proprietary PGO
   profile), so CPU-bound Blink/V8 workloads (`Heavy Page Load`, `DOM Thrash`,
   `JS Compute`, `CSS Paint`, `2D Canvas`, `Crypto+IDB`) currently trail PGO
   Chrome 159 and Brave 159 even as Crust leads on cold open (`241 ms`), first
   page ready (`384 ms`), 3D GPU CPU efficiency (`1.87%`), 4K60 VP9 efficiency vs
   Chrome, Web Standards parity vs Brave (`97.0%` vs `94.7%`), real-world memory
   (`172 MB` HW ON / `154 MB` HW OFF), and out-of-the-box tracker blocking (`5/5`).
-- **Crust (All-Rust Native)** wins Cold Open (`97.4 ms`), 6,000-Card Page Load
+- **Crust Native (All-Rust)** wins Cold Open (`97.4 ms`), 6,000-Card Page Load
   (`579 ms`), WebAssembly (`308 ms`), 2.15M-tri 3D WebGL (`164.2 fps`), and
   real-site memory (`143 MB`), while trailing V8 on heavy JS/worker loops and
   running CPU `tiny-skia` for 2D Canvas. It is still experimental (no process

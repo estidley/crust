@@ -214,7 +214,7 @@ Fast, privacy-first, Chrome-compatible browser built in Rust for Windows.
 
 | File | Description |
 | :--- | :--- |
-| **`CrustSetup.exe`** | Standalone Windows installer, updater, and uninstaller for **Crust (Chromium engine)** with native toast branding, Crust Shields ad/tracker/fingerprinting protection, and built-in updater (`setup.exe --update`). |
+| **`CrustSetup.exe`** | Standalone Windows installer, updater, and uninstaller for **Crust (Main Browser)** with native toast branding, Crust Shields ad/tracker/fingerprinting protection, and built-in updater (`setup.exe --update`). |
 | **`crust-native.exe`** | Portable experimental **All-Rust** browser (`Blitz + Boa + Stylo + wgpu`, zero Chromium). |
 | **`SHA256SUMS.txt`** | Mandatory SHA-256 checksum manifest automatically verified by Crust's updater before executing any update. |
 

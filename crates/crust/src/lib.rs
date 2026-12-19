@@ -8,10 +8,10 @@ mod filter;
 mod memory;
 mod os;
 mod pages;
-mod panel_client;
 mod profile;
 mod relaunch;
 mod renderer;
+mod shields_ext;
 mod ui;
 mod urls;
 

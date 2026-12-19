@@ -228,7 +228,12 @@ fn perform_install(opts: &Options, hwnd: isize) -> Result<(), String> {
 
     if opts.launch_after {
         set_state(hwnd, None, "Launching Crust...", 100);
-        let _ = Command::new(&crust_exe).current_dir(install_dir).spawn();
+        let _ = Command::new(&crust_exe)
+            .current_dir(install_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
         thread::sleep(std::time::Duration::from_millis(500));
     } else {
         set_state(hwnd, None, "Crust is installed.", 100);

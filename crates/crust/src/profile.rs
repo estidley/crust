@@ -23,7 +23,8 @@ pub fn folder() -> Option<PathBuf> {
 /// - Pins Chromium's native Split View button on the toolbar.
 const FIRST_SETTINGS: &str = concat!(
     r#"{"browser":{"pin_split_tab_button":true,"theme":{"color_variant2":1,"follows_system_colors":false,"user_color2":-2590663}},"#,
-    r#""extensions":{"block_external_extensions":true,"theme":{"id":"user_color_theme_id"}}}"#,
+    r#""crust":{"shields_pinned":true},"#,
+    r#""extensions":{"block_external_extensions":true,"pinned_extensions":["kmcenknephakmmelhejgkeahggkfmifg"],"theme":{"id":"user_color_theme_id"}}}"#,
 );
 
 /// Local State settings seeded once for a brand-new profile directory.
@@ -33,16 +34,66 @@ const FIRST_SETTINGS: &str = concat!(
 /// the user to change or disable them anytime in `chrome://settings/performance`.
 const FIRST_LOCAL_STATE: &str = r#"{"performance_tuning":{"discard_ring_treatment":{"enabled":true},"high_efficiency_mode":{"aggressiveness":1,"state":2},"tab_freezing":{"enabled":true}}}"#;
 
-/// Gives a brand new profile its first settings.
+/// Gives a brand new profile its first settings, materializes the built-in
+/// Crust Shields toolbar extension, and pins it once on existing profiles.
 pub fn prepare(folder: &Path) {
+    let _ = crate::shields_ext::prepare(folder);
     let local_state = folder.join("Local State");
     if !local_state.exists() && fs::create_dir_all(folder).is_ok() {
         let _ = fs::write(local_state, FIRST_LOCAL_STATE);
     }
     let default = folder.join("Default");
     let settings = default.join("Preferences");
-    if !settings.exists() && fs::create_dir_all(&default).is_ok() {
-        // Without it Crust still works, so there is nothing to report.
-        let _ = fs::write(settings, FIRST_SETTINGS);
+    if !settings.exists() {
+        if fs::create_dir_all(&default).is_ok() {
+            // Without it Crust still works, so there is nothing to report.
+            let _ = fs::write(settings, FIRST_SETTINGS);
+        }
+    } else {
+        ensure_shields_pinned_once(&settings);
+    }
+}
+
+/// Pins the built-in Crust Shields toast button once on pre-existing profiles
+/// while respecting the user's choice if they later unpin it.
+fn ensure_shields_pinned_once(preferences: &Path) {
+    let Ok(raw) = fs::read_to_string(preferences) else {
+        return;
+    };
+    let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let Some(root) = doc.as_object_mut() else {
+        return;
+    };
+    let already_migrated = root
+        .get("crust")
+        .and_then(|c| c.get("shields_pinned"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if already_migrated {
+        return;
+    }
+
+    let ext_id = crate::shields_ext::EXT_ID;
+    let ext_obj = root
+        .entry("extensions")
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(ext_map) = ext_obj.as_object_mut() {
+        let pinned = ext_map
+            .entry("pinned_extensions")
+            .or_insert_with(|| serde_json::json!([]));
+        if let Some(arr) = pinned.as_array_mut()
+            && !arr.iter().any(|v| v.as_str() == Some(ext_id))
+        {
+            arr.insert(0, serde_json::Value::String(ext_id.to_owned()));
+        }
+    }
+    let crust_obj = root.entry("crust").or_insert_with(|| serde_json::json!({}));
+    if let Some(crust_map) = crust_obj.as_object_mut() {
+        crust_map.insert("shields_pinned".to_owned(), serde_json::Value::Bool(true));
+    }
+    if let Ok(updated) = serde_json::to_string(&doc) {
+        let _ = fs::write(preferences, updated);
     }
 }

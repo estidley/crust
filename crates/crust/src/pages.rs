@@ -32,10 +32,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub fn expect_panel_for(tab: i32) {
-    *lock(&NEXT_PANEL) = Some(tab);
-}
-
 static NEXT_PANEL: LazyLock<Mutex<Option<i32>>> = LazyLock::new(Mutex::default);
 
 pub fn panel_created(browser: &Browser) {
@@ -475,6 +471,7 @@ fn form_value(body: &str, name: &str) -> Option<String> {
 
 enum Reply {
     Html(String),
+    Json(String),
     Redirect(String),
 }
 
@@ -482,6 +479,133 @@ fn host_of_tab(tab: i32) -> Option<String> {
     let url = Url::parse(&app::tab_url_by_id(tab)?).ok()?;
     let host = host_key(&url)?;
     Some(host)
+}
+
+/// Resolves a CEF tab identifier from an explicit `tab=` parameter or by matching
+/// the extension's active tab `url=` against open CEF tabs.
+fn resolve_tab(explicit_tab: Option<i32>, url_hint: Option<&str>) -> Option<i32> {
+    if let Some(tab) = explicit_tab
+        && app::tab_url_by_id(tab).is_some()
+    {
+        return Some(tab);
+    }
+    let tabs = app::tabs();
+    if let Some(wanted) = url_hint.filter(|u| !u.is_empty()) {
+        if let Some((id, _)) = tabs.iter().find(|(_, u)| u == wanted) {
+            return Some(*id);
+        }
+        if let Some(wanted_host) = Url::parse(wanted).ok().and_then(|u| host_key(&u))
+            && let Some((id, _)) = tabs.iter().find(|(_, u)| {
+                Url::parse(u).ok().and_then(|p| host_key(&p)) == Some(wanted_host.clone())
+            })
+        {
+            return Some(*id);
+        }
+    }
+    if tabs.len() == 1 {
+        return Some(tabs[0].0);
+    }
+    tabs.iter().max_by_key(|(id, _)| *id).map(|(id, _)| *id)
+}
+
+fn badge_json(url: &Url) -> String {
+    let url_hint = param(url, "url");
+    let tab = resolve_tab(tab_param(url), url_hint.as_deref());
+    let page = tab
+        .and_then(app::tab_url_by_id)
+        .or(url_hint)
+        .unwrap_or_default();
+    let parsed = Url::parse(&page).ok();
+    let host = parsed.as_ref().and_then(host_key);
+    let settings = SHIELDS.settings();
+    let policy = parsed
+        .as_ref()
+        .map(|u| settings.effective_for_url(u))
+        .unwrap_or_else(|| settings.effective_for(""));
+    let count = tab.map(|id| SHIELDS.log_for_tab(id).total).unwrap_or(0);
+    let pending_pick = tab
+        .map(|id| lock(&PENDING_PICKS).contains_key(&id))
+        .unwrap_or(false);
+    serde_json::json!({
+        "tab": tab.unwrap_or(-1),
+        "is_site": host.is_some(),
+        "up": policy.enabled,
+        "count": count,
+        "pending_pick": pending_pick,
+    })
+    .to_string()
+}
+
+fn state_json(explicit_tab: Option<i32>, url_hint: Option<&str>) -> String {
+    let tab = resolve_tab(explicit_tab, url_hint);
+    let page = tab
+        .and_then(app::tab_url_by_id)
+        .or_else(|| url_hint.map(str::to_owned))
+        .unwrap_or_default();
+    let parsed = Url::parse(&page).ok();
+    let host = parsed.as_ref().and_then(host_key);
+    let settings = SHIELDS.settings();
+    let policy = parsed
+        .as_ref()
+        .map(|u| settings.effective_for_url(u))
+        .unwrap_or_else(|| settings.effective_for(""));
+    let log = tab.map(|id| SHIELDS.log_for_tab(id)).unwrap_or_default();
+    let cosmetic = host
+        .as_deref()
+        .map(|h| settings.site_cosmetic_filters_for(h).len())
+        .unwrap_or(0);
+    let pending_pick = tab.and_then(|id| lock(&PENDING_PICKS).get(&id).map(|(_, s)| s.clone()));
+    let items: Vec<_> = log
+        .items
+        .iter()
+        .map(|item| {
+            serde_json::json!({
+                "url": item.url,
+                "kind": item.kind,
+                "reason": item.reason.label(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "tab": tab.unwrap_or(-1),
+        "host": host.clone().unwrap_or_else(|| if page.is_empty() { "Crust".to_owned() } else { page.clone() }),
+        "is_site": host.is_some(),
+        "up": policy.enabled,
+        "count": log.total,
+        "items": items,
+        "ad_block": policy.ad_block.as_str(),
+        "upgrade_https": policy.upgrade_https,
+        "block_scripts": policy.block_scripts,
+        "cookie_block": policy.cookie_block.as_str(),
+        "block_fingerprinting": policy.block_fingerprinting,
+        "cosmetic": cosmetic,
+        "pending_pick": pending_pick,
+    })
+    .to_string()
+}
+
+/// Handles a Shields JSON API request from the built-in pinned toolbar
+/// extension (`shields_ext.rs`) over its authenticated loopback channel.
+pub fn handle_extension_api(path_and_query: &str) -> (u16, String) {
+    let synthetic = format!("crust://shields{path_and_query}");
+    let Ok(url) = Url::parse(&synthetic) else {
+        return (400, r#"{"error":"bad request"}"#.to_owned());
+    };
+    match url.path() {
+        "/badge" => (200, badge_json(&url)),
+        "/state" => {
+            let url_hint = param(&url, "url");
+            (200, state_json(tab_param(&url), url_hint.as_deref()))
+        }
+        "/action" => match action_from_url(&url, "") {
+            Reply::Json(json) => (200, json),
+            _ => (
+                200,
+                state_json(tab_param(&url), param(&url, "url").as_deref()),
+            ),
+        },
+        _ => (404, r#"{"error":"not found"}"#.to_owned()),
+    }
 }
 
 fn handle(url: &Url, request: &Request) -> Reply {
@@ -492,20 +616,29 @@ fn handle(url: &Url, request: &Request) -> Reply {
             let details = param(url, "details").is_some();
             Reply::Html(panel_html(tab, details))
         }
+        "shields/badge" => Reply::Json(badge_json(url)),
+        "shields/state" => {
+            let url_hint = param(url, "url");
+            Reply::Json(state_json(tab_param(url), url_hint.as_deref()))
+        }
         "shields" | "shields/" | "shields/settings" | "settings" | "settings/" => {
             Reply::Html(settings_html(None))
         }
-        "shields/action" => action(url, request),
+        "shields/action" => action_from_url(url, &post_body(request)),
         _ => Reply::Html("<html><body>Not found</body></html>".to_owned()),
     }
 }
 
-fn action(url: &Url, request: &Request) -> Reply {
-    let body = post_body(request);
+fn action_from_url(url: &Url, body: &str) -> Reply {
     let op = param(url, "op")
-        .or_else(|| form_value(&body, "op"))
+        .or_else(|| form_value(body, "op"))
         .unwrap_or_default();
-    let tab = tab_param(url);
+    let tab = if tab_param(url).is_some() || param(url, "url").is_some() {
+        resolve_tab(tab_param(url), param(url, "url").as_deref())
+    } else {
+        None
+    };
+    let ajax = param(url, "ajax").as_deref() == Some("1");
     let value = param(url, "v").unwrap_or_default();
     let from_settings = param(url, "from").as_deref() == Some("settings");
     let on = value == "1";
@@ -577,7 +710,11 @@ fn action(url: &Url, request: &Request) -> Reply {
                 }
                 crate::ui::close_panel();
             });
-            return Reply::Html(String::new());
+            return if ajax {
+                Reply::Json(state_json(Some(tab), param(url, "url").as_deref()))
+            } else {
+                Reply::Html(String::new())
+            };
         }
         if reload_tab {
             app::shields_changed_and_reload(tab);
@@ -610,7 +747,7 @@ fn action(url: &Url, request: &Request) -> Reply {
         }
         "custom_save" => {
             let rules = param(url, "rules")
-                .or_else(|| form_value(&body, "rules"))
+                .or_else(|| form_value(body, "rules"))
                 .unwrap_or_default();
             SHIELDS.update(|s| {
                 s.custom_filters = rules
@@ -638,6 +775,9 @@ fn action(url: &Url, request: &Request) -> Reply {
 
     if !reload_tab {
         app::shields_changed();
+    }
+    if ajax {
+        return Reply::Json(state_json(tab, param(url, "url").as_deref()));
     }
     if from_settings || tab.is_none() {
         return Reply::Redirect("crust://settings#shields".to_owned());
@@ -680,6 +820,7 @@ wrap_scheme_handler_factory! {
             let url = Url::parse(&raw).ok()?;
             let (status, mime, body) = match handle(&url, request) {
                 Reply::Html(html) => (200, "text/html", html),
+                Reply::Json(json) => (200, "application/json", json),
                 Reply::Redirect(to) => {
                     let safe_attr = escape(&to);
                     let safe_js = serde_json::to_string(&to).unwrap_or_else(|_| "\"crust://settings#shields\"".to_owned());

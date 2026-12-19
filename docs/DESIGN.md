@@ -327,12 +327,17 @@ The Chromium version has a Brave Shields-style ad and tracker blocker, built on
 the shared `crates/blocker` crate (Brave's adblock-rust). Settings are saved in
 `Shields.json` in the profile folder. Nothing is sent anywhere.
 
-Chromium draws its own toolbar in CEF's Chrome style, and CEF can't add buttons
-to it. So the toast button is a small window of Crust's own that floats over the
-toolbar, near the right end of the address bar. It shows the number of requests
-blocked on the current page, and looks dimmed when Shields are down for the
-site. Clicking it, or pressing `Alt+Shift+S`, opens the Shields pop-down, a
-frameless window showing `crust://shields/panel`.
+Chromium draws its own toolbar in CEF's Chrome style, so Crust registers a
+built-in MV3 toolbar extension (`Crust Shields`, pinned directly to the right
+of the address bar by default via `extensions.pinned_extensions`) backed by a
+per-launch token-authenticated `127.0.0.1` loopback bridge (`crates/crust/src/shields_ext.rs`).
+Because it is a real Chromium toolbar action, the official Crust toast icon
+sits natively inside the toolbar with transparent theme blending, native hover
+highlighting, zero floating windows, and a live orange blocked-request badge
+(graded to toasted when blocking and burnt when Shields are down for a site).
+Clicking it, or pressing `Alt+Shift+S`, opens the native Shields pop-down
+bubble anchored directly beneath the toast icon (with `crust://shields/panel`
+kept as an internal page route as well).
 
 What the pop-down offers, per site:
 
@@ -367,9 +372,6 @@ blocked elements.
 
 Known limits:
 
-- The toast button's place is measured from the window edges, so it can overlap
-  other toolbar buttons if the toolbar layout changes, for example with many
-  pinned extensions.
 - An upgraded subresource that fails over HTTPS is not retried over HTTP.
 - Cosmetic rules are applied when the page starts loading, not before its first
   paint.

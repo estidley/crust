@@ -68,20 +68,6 @@ pub fn release() {
     PROFILE.take();
 }
 
-/// The address of the main page open in a tab.
-pub fn tab_url(browser: &Browser) -> String {
-    let id = browser.identifier();
-    if let Some(url) = lock(&TABS).get(&id)
-        && !url.is_empty()
-    {
-        return url.clone();
-    }
-    browser
-        .main_frame()
-        .map(|frame| CefString::from(&frame.url()).to_string())
-        .unwrap_or_default()
-}
-
 fn set_tab_url(browser: &Browser, url: &str) {
     lock(&TABS).insert(browser.identifier(), url.to_owned());
 }
@@ -155,6 +141,32 @@ fn add_private_switches(command_line: &CommandLine) {
     command_line.append_switch_with_value(Some(&name), Some(&value));
 }
 
+/// Loads Crust's built-in pinned Shields toolbar extension alongside any
+/// user-specified `--load-extension` paths (unless `--disable-extensions-except`
+/// explicitly isolates extensions, as in extension harness tests).
+fn add_shields_extension(command_line: &CommandLine) {
+    if command_line.has_switch(Some(&CefString::from("disable-extensions-except"))) != 0 {
+        return;
+    }
+    let Some(ext_dir) = crate::shields_ext::prepared_dir() else {
+        return;
+    };
+    let ext_path = ext_dir.to_string_lossy();
+    let switch = CefString::from("load-extension");
+    let existing = CefString::from(&command_line.switch_value(Some(&switch))).to_string();
+    let combined = if existing.is_empty() {
+        ext_path.into_owned()
+    } else if existing
+        .split(',')
+        .any(|p| p.eq_ignore_ascii_case(&ext_path))
+    {
+        existing
+    } else {
+        format!("{existing},{ext_path}")
+    };
+    command_line.append_switch_with_value(Some(&switch), Some(&CefString::from(combined.as_str())));
+}
+
 wrap_app! {
     pub struct CrustApp;
 
@@ -163,11 +175,17 @@ wrap_app! {
         // Chromium reads the command line.
         fn on_before_command_line_processing(
             &self,
-            _process_type: Option<&CefString>,
+            process_type: Option<&CefString>,
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(command_line) = command_line {
                 add_private_switches(command_line);
+                let is_browser_process = process_type
+                    .map(CefString::to_string)
+                    .is_none_or(|t| t.is_empty());
+                if is_browser_process {
+                    add_shields_extension(command_line);
+                }
             }
         }
 
@@ -194,8 +212,16 @@ wrap_browser_process_handler! {
         fn on_context_initialized(&self) {
             filter::prepare();
             cdm::ensure_widevine();
+            let mut global = request_context_get_global_context();
+            if let Some(global_ctx) = global.as_ref() {
+                global_ctx.register_scheme_handler_factory(
+                    Some(&CefString::from("crust")),
+                    None,
+                    Some(&mut pages::CrustScheme::new()),
+                );
+            }
             let profile = request_context_cef_create_context_shared(
-                request_context_get_global_context().as_mut(),
+                global.as_mut(),
                 Some(&mut CrustContext::new()),
             );
             if let Some(profile) = profile.as_ref() {
@@ -800,7 +826,7 @@ fn shield_request(
 ) -> Option<ResourceRequestHandler> {
     let request = request?;
     let url = CefString::from(&request.url()).to_string();
-    if !filter::is_web(&url) {
+    if !filter::is_web(&url) || crate::shields_ext::is_bridge_url(&url) {
         return None;
     }
     let kind = request.resource_type();
@@ -932,10 +958,6 @@ wrap_cookie_access_filter! {
             cookie_allowed(self.level, &self.site, request).into()
         }
     }
-}
-
-pub fn profile_ref(f: impl FnOnce(&mut Option<RequestContext>)) {
-    PROFILE.with_borrow_mut(|profile| f(profile));
 }
 
 /// The main page address of the tab with this browser identifier, from any thread.

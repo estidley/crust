@@ -373,32 +373,3 @@ fn notify_associations_changed() {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, ptr::null(), ptr::null());
     }
 }
-
-/// Returns `true` when Windows is configured to use dark app theme.
-pub fn prefers_dark_mode() -> bool {
-    const REG_DWORD: u32 = 4;
-    let sub_w = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-    let mut key: Hkey = ptr::null_mut();
-    let open = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut key) };
-    if open != ERROR_SUCCESS {
-        return false;
-    }
-    let name_w = wide("AppsUseLightTheme");
-    let mut kind: u32 = 0;
-    let mut value: u32 = 1;
-    let mut bytes: u32 = size_of::<u32>() as u32;
-    let read = unsafe {
-        RegQueryValueExW(
-            key,
-            name_w.as_ptr(),
-            ptr::null_mut(),
-            &mut kind,
-            (&mut value as *mut u32).cast::<u8>(),
-            &mut bytes,
-        )
-    };
-    unsafe {
-        RegCloseKey(key);
-    }
-    read == ERROR_SUCCESS && kind == REG_DWORD && value == 0
-}

@@ -82,6 +82,7 @@ fn bundle(release: bool) -> Result<PathBuf> {
             brand::replace_logos(name, pak)?;
             if name == "resources.pak" {
                 brand::remove_ai_settings(pak)?;
+                brand::rename_webui_resources(pak)?;
             }
             Ok(())
         })?;

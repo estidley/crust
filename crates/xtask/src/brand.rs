@@ -116,30 +116,216 @@ const SVG_LOGOS: [u16; 5] = [15154, 15155, 52272, 52664, 52665];
 const SETTINGS_CODE: u16 = 22387;
 const SHOW_AI: &str = r#"loadTimeData.getBoolean("showAiPage")"#;
 
-/// Replaces Chromium's name in one language's text.
+/// Replaces Chromium, Google Chrome, and Chrome browser self-references in one
+/// language's locale `.pak` text while preserving URLs, HTML attributes,
+/// external third-party names (`Chrome Web Store`, `ChromeOS`, `Chromebook`,
+/// `Chromecast`, `Chrome Root Store`), and Chromium open-source credits.
 pub fn rename(pak: &mut Pak) {
     for (id, text) in &mut pak.items {
         if !CREDITS.contains(id)
             && let Ok(old) = std::str::from_utf8(text)
-            && old.contains("Chromium")
+            && (old.contains("Chromium") || old.contains("Chrome") || old.contains("chrome"))
         {
-            *text = renamed(old).into_bytes();
+            let updated = renamed(old);
+            if updated != old {
+                *text = updated.into_bytes();
+            }
         }
     }
 }
 
-fn renamed(text: &str) -> String {
-    let mut parts = text.split("Chromium");
-    let mut new = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        // Keep the link to the Chromium project, and the name of its OS.
-        let keep = ["</a>", "OS", " OS", " Authors", " open source"]
-            .iter()
-            .any(|next| part.starts_with(next));
-        new += if keep { "Chromium" } else { "Crust" };
-        new += part;
+fn is_word_or_url_before(before: &str) -> bool {
+    let mut chars = before.chars().rev();
+    let Some(prev) = chars.next() else {
+        return false;
+    };
+    // Allow Chromium message placeholders like `$1Chromium` or `$1Chrome`.
+    if prev.is_ascii_digit() && chars.next() == Some('$') {
+        return false;
     }
-    new
+    prev.is_ascii_alphanumeric() || matches!(prev, '_' | '-' | '.' | '/' | ':' | '@')
+}
+
+fn is_word_or_url_after(after: &str) -> bool {
+    let mut chars = after.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if first.is_ascii_alphanumeric() || matches!(first, '_' | '-' | '/') {
+        return true;
+    }
+    if after.starts_with("://") {
+        return true;
+    }
+    if first == '.' && chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return true;
+    }
+    false
+}
+
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn is_preserved_chrome_suffix(after: &str) -> bool {
+    [
+        " OS",
+        " Web Store",
+        " Webstore",
+        " Root Store",
+        " Root Program",
+    ]
+    .iter()
+    .any(|suffix| starts_with_ignore_ascii_case(after, suffix))
+}
+
+fn is_preserved_chromium_suffix(prev: Option<char>, after: &str) -> bool {
+    (prev == Some('>') && after.starts_with("</a>"))
+        || [" OS", " Authors", " open source", "</a> open source"]
+            .iter()
+            .any(|suffix| after.starts_with(suffix))
+}
+
+fn renamed(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let mut in_tag = false;
+    let mut prev: Option<char> = None;
+
+    while i < text.len() {
+        let rest = &text[i..];
+        if in_tag {
+            let ch = rest.chars().next().unwrap();
+            if ch == '>' {
+                in_tag = false;
+            }
+            out.push(ch);
+            prev = Some(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if rest.starts_with('<') {
+            in_tag = true;
+            out.push('<');
+            prev = Some('<');
+            i += 1;
+            continue;
+        }
+
+        if !is_word_or_url_before(&text[..i]) {
+            if let Some(after) = rest.strip_prefix("Google Chrome")
+                && !is_word_or_url_after(after)
+                && !is_preserved_chrome_suffix(after)
+            {
+                out.push_str("Crust");
+                prev = Some('t');
+                i += "Google Chrome".len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("google chrome")
+                && !is_word_or_url_after(after)
+                && !is_preserved_chrome_suffix(after)
+            {
+                out.push_str("crust");
+                prev = Some('t');
+                i += "google chrome".len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("Chromium")
+                && !is_word_or_url_after(after)
+                && !is_preserved_chromium_suffix(prev, after)
+            {
+                out.push_str("Crust");
+                prev = Some('t');
+                i += "Chromium".len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("Chrome")
+                && !is_word_or_url_after(after)
+                && !is_preserved_chrome_suffix(after)
+            {
+                out.push_str("Crust");
+                prev = Some('t');
+                i += "Chrome".len();
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("chrome")
+                && !is_word_or_url_after(after)
+                && !is_preserved_chrome_suffix(after)
+            {
+                out.push_str("crust");
+                prev = Some('t');
+                i += "chrome".len();
+                continue;
+            }
+        }
+
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        prev = Some(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Exact hardcoded user-visible UI labels embedded inside gzipped WebUI HTML/JS
+/// files in `resources.pak` (outside the `.pak` locale tables).
+const WEBUI_TEXT_REPLACEMENTS: &[(&str, &str)] = &[
+    ("<title>Chrome URLs</title>", "<title>Crust URLs</title>"),
+    ("<h2>List of Chrome URLs</h2>", "<h2>List of Crust URLs</h2>"),
+    ("<h2>Chrome Native UI:</h2>", "<h2>Crust Native UI:</h2>"),
+    (
+        "Accessibility features in Chrome",
+        "Accessibility features in Crust",
+    ),
+    (
+        "internal representation of accessibility in\n    Chrome.",
+        "internal representation of accessibility in\n    Crust.",
+    ),
+    (
+        "<title>Inspect with Chrome Developer Tools</title>",
+        "<title>Inspect with Crust Developer Tools</title>",
+    ),
+    (
+        "network activity from all of Chrome,",
+        "network activity from all of Crust,",
+    ),
+    ("\"Chrome Version: \"", "\"Crust Version: \""),
+];
+
+/// Rebrands hardcoded user-visible Chrome headings/titles inside gzipped WebUI
+/// bundles in `resources.pak` without altering JS APIs or URLs.
+pub fn rename_webui_resources(pak: &mut Pak) -> Result<(), String> {
+    for raw in pak.items.values_mut() {
+        if !raw.starts_with(&[0x1f, 0x8b]) {
+            continue;
+        }
+        let mut text = String::new();
+        if GzDecoder::new(raw.as_slice())
+            .read_to_string(&mut text)
+            .is_err()
+        {
+            continue;
+        }
+        if !WEBUI_TEXT_REPLACEMENTS
+            .iter()
+            .any(|(needle, _)| text.contains(needle))
+        {
+            continue;
+        }
+        let mut updated = text.clone();
+        for (needle, replacement) in WEBUI_TEXT_REPLACEMENTS {
+            if updated.contains(needle) {
+                updated = updated.replace(needle, replacement);
+            }
+        }
+        if updated != text {
+            *raw = gzip_bytes(updated.as_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 /// Replaces Chromium's logo in one of the image files.
@@ -286,8 +472,42 @@ mod tests {
             renamed("Chromium is made possible by the <a>Chromium</a> open source project"),
             "Crust is made possible by the <a>Chromium</a> open source project"
         );
+        assert_eq!(
+            renamed("Chrome is made possible by the Chromium open source project"),
+            "Crust is made possible by the Chromium open source project"
+        );
         assert_eq!(renamed("The Chromium Authors"), "The Chromium Authors");
-        assert_eq!(renamed("About Chrome"), "About Chrome");
+        assert_eq!(
+            renamed("<a href='$1'>sign in to Chromium</a>"),
+            "<a href='$1'>sign in to Crust</a>"
+        );
+        assert_eq!(renamed("About Chrome"), "About Crust");
+        assert_eq!(renamed("Customize Chrome."), "Customize Crust.");
+        assert_eq!(renamed("Chrome Colors"), "Crust Colors");
+        assert_eq!(renamed("Chrome Panels"), "Crust Panels");
+        assert_eq!(renamed("Chrome's strongest security"), "Crust's strongest security");
+        assert_eq!(
+            renamed("Google Chrome is trying to fill your password on $1."),
+            "Crust is trying to fill your password on $1."
+        );
+        assert_eq!(
+            renamed("manage chrome settings, google chrome history"),
+            "manage crust settings, crust history"
+        );
+        // Preserves URLs, HTML tags/attributes, and external third-party brands
+        assert_eq!(
+            renamed("Find extensions in <a href=\"https://chrome.google.com/webstore\" id=\"chromeWebstoreLink\">Chrome Web Store</a>"),
+            "Find extensions in <a href=\"https://chrome.google.com/webstore\" id=\"chromeWebstoreLink\">Chrome Web Store</a>"
+        );
+        assert_eq!(
+            renamed("Visit <strong>chrome://extensions</strong> and ChromeOS on your Chromebook or Chromecast"),
+            "Visit <strong>chrome://extensions</strong> and ChromeOS on your Chromebook or Chromecast"
+        );
+        assert_eq!(
+            renamed("This file may be dangerous$1Chromium can check it"),
+            "This file may be dangerous$1Crust can check it"
+        );
+        assert_eq!(renamed("Chrome Root Store"), "Chrome Root Store");
     }
 
     #[test]

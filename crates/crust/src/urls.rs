@@ -69,7 +69,11 @@ pub fn resolve(raw: &str) -> Option<String> {
         let host_lower = rest[..host_end].to_ascii_lowercase();
         let suffix = clean_subpage_suffix(&rest[host_end..]);
         return match host_lower.as_str() {
-            "help" => Some(format!("chrome://settings/help{suffix}")),
+            "crust-urls" => Some(format!(
+            "chrome://chrome-urls{}",
+            clean_subpage_suffix(suffix)
+        )),
+        "help" => Some(format!("chrome://settings/help{suffix}")),
             "performance" => Some(format!("chrome://settings/performance{suffix}")),
             "passwords" => Some(format!("chrome://password-manager/passwords{suffix}")),
             _ => None,
@@ -85,6 +89,10 @@ pub fn resolve(raw: &str) -> Option<String> {
     let host_lower = host.to_ascii_lowercase();
 
     match host_lower.as_str() {
+        "crust-urls" => Some(format!(
+            "chrome://chrome-urls{}",
+            clean_subpage_suffix(suffix)
+        )),
         "help" => Some(format!(
             "chrome://settings/help{}",
             clean_subpage_suffix(suffix)
@@ -116,6 +124,10 @@ mod tests {
 
     #[test]
     fn resolves_help_and_shorthand_aliases() {
+        assert_eq!(
+            resolve("crust://crust-urls").as_deref(),
+            Some("chrome://chrome-urls")
+        );
         assert_eq!(
             resolve("chrome://help").as_deref(),
             Some("chrome://settings/help")

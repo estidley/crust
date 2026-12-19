@@ -60,7 +60,7 @@ def main():
             if theme_id != "user_color_theme_id":
                 failures.append(f"Expected extensions.theme.id == 'user_color_theme_id', got {theme_id!r}")
 
-            # Check Crust product branding in chrome://settings/help
+            # Check Crust product branding in chrome://settings/help, appearance, and chrome-urls
             ws_help, tid_help = open_tab(port, "crust://settings/help", settle=1.5)
             try:
                 help_url = ws_help.js("location.href")
@@ -71,6 +71,29 @@ def main():
             finally:
                 ws_help.close()
                 close_tab(port, tid_help)
+
+            ws_app, tid_app = open_tab(port, "crust://settings/appearance", settle=1.5)
+            try:
+                app_text = ws_app.shadow_text()
+                has_crust_colors = "Crust Colors" in app_text
+                has_chrome_leak = "Chrome Colors" in app_text or "Chrome Panels" in app_text
+                print(f"3b. crust://settings/appearance -> has_crust_colors={has_crust_colors}, has_chrome_leak={has_chrome_leak}")
+                if has_chrome_leak or not has_crust_colors:
+                    failures.append(f"Appearance branding check failed: has_crust_colors={has_crust_colors}, has_chrome_leak={has_chrome_leak}")
+            finally:
+                ws_app.close()
+                close_tab(port, tid_app)
+
+            ws_urls, tid_urls = open_tab(port, "crust://crust-urls", settle=1.5)
+            try:
+                urls_title = ws_urls.js("document.title") or ""
+                urls_text = ws_urls.shadow_text()
+                print(f"3c. crust://crust-urls -> title={urls_title!r}, has_crust_heading={'List of Crust URLs' in urls_text}")
+                if "Crust URLs" not in urls_title or "List of Crust URLs" not in urls_text:
+                    failures.append(f"crust://crust-urls branding failed: title={urls_title!r}")
+            finally:
+                ws_urls.close()
+                close_tab(port, tid_urls)
 
             # 4. Test navigating to crust:// internal URLs and chrome:// shorthand aliases
             routes = [

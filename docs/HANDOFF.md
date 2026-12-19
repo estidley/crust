@@ -130,10 +130,7 @@ Started
 - [x] Split screen (native Chromium Split View button pinned by default,
       `Ctrl+Alt+N` / `Alt+Shift+N`, and `--split <left> <right>` CLI support in
       `crates/crust/src/app.rs`, verified with `tools/check_split_screen.py`). *Antigravity, PR #11*
-- [x] Compare memory and speed with Chrome, Edge and Opera on every release
-      (`tools/compare/compare_browsers.py`, `docs/browser_comparison.json`, and
-      honest comparison table in `docs/DESIGN.md`; Opera auto-detected when
-      installed). *Antigravity, PR #12*
+- [x] Compare memory and speed with Chrome, Edge, Brave, and both Crust variations on every release (`tools/compare/compare_browsers.py`, `docs/browser_comparison.json`, 15-test 10-round max-intensity suite in `tools/compare/stress_suite.py` + `tools/compare/stress_charts.py`, `docs/chrome_brave_crust_comparison.json`, light/dark charts in `assets/charts/stress_*.svg`, and honest tables in `docs/DESIGN.md`). *Antigravity, PR #12 + pure-Rust optimization pass*
 - [x] Turn off Chromium's background services and reporting (7 privacy switches + 4 disabled Chromium features in `crates/crust/src/app.rs` and 14 privacy prefs in `crates/crust/src/defaults.rs`, preserving fresh-profile Widevine CDM installation and local autofill/spellcheck, verified with `tools/check_privacy_defaults.py` and `tools/check_media_codecs.py`). *Grok & Antigravity, PR #1*
 - [x] A Shields-style panel and settings for the ad blocker (native pinned Chromium toolbar toast button + orange badge + anchored pop-down bubble via built-in MV3 extension and authenticated loopback bridge in `crates/crust/src/shields_ext.rs`, `crust://shields/panel`, `crust://settings#shields`, `crust://shields`, per-site UP/DOWN, host-level HTTPS upgrade with HTTP fallback, native script & cookie blocking controls, canvas + Web Audio + timer fingerprinting protection, interactive element picker, custom filters, and shared policy in `crates/blocker`, verified end-to-end with `tools/check_cef_shields.py`). *Grok & Antigravity, PR #6*
 - [x] Turn the ad blocker off for one site (per-site Shields UP/DOWN toggle persisted in `Shields.json`, verified with `tools/check_cef_shields.py`). *Grok & Antigravity, PR #6*
@@ -142,8 +139,8 @@ Still needed
 
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
-- [x] Chrome-style standalone Windows installer (`CrustSetup.exe` via `crates/installer` and `cargo xtask installer --release`, official toast icon, Desktop/Start Menu shortcuts, Windows Installed Apps + Default Apps registration, PlayReady AppContainer ACLs, and uninstaller stub; verified end-to-end with `tools/check_installer.py`). *Antigravity*
-- [ ] Automatic updates and signed releases.
+- [x] Chrome-style standalone Windows installer & GitHub Releases updater (`CrustSetup.exe` / `setup.exe` via `crates/installer` and `cargo xtask installer --release`, official toast icon, Desktop/Start Menu shortcuts, Windows Installed Apps + Default Apps registration, PlayReady AppContainer ACLs, uninstaller stub, and pure-Rust SHA-256 verified `--check-update` / `--update` GitHub Releases updater in `crates/installer/src/updater.rs`; verified end-to-end with `tools/check_installer.py` and shipped in `v0.1.0` Release). *Antigravity*
+- [ ] Code-signed Authenticode releases (awaits Windows code-signing certificate).
 - [ ] Follow CEF's security updates closely.
 - [ ] Sync, last, and only if wanted.
 

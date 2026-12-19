@@ -113,11 +113,11 @@ fn run(
             .block_on(net.script(url.clone(), &url))
             .map_err(|error| error.to_string())?,
     };
-    let parts = Parts {
-        net: Arc::clone(net),
-        page: Some(url.clone()),
-        postman: Some(mailbox.postman.clone()),
-    };
+    let parts = Parts::new(
+        Arc::clone(net),
+        Some(url.clone()),
+        Some(mailbox.postman.clone()),
+    );
     let config = DocumentConfig {
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),

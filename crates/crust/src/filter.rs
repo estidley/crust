@@ -2,7 +2,7 @@
 
 use crate::profile;
 use cef::ResourceType;
-use crust_blocker::shields::{Shields, https_version, same_site};
+use crust_blocker::shields::{Shields, same_site, same_site_urls};
 use std::sync::LazyLock;
 use url::Url;
 
@@ -25,6 +25,7 @@ pub fn is_web(url: &str) -> bool {
 }
 
 /// Script that hides the page's leftover ad boxes and the elements picked on this site.
+/// Deduplicated per document so `on_load_end` never injects a duplicate stylesheet.
 pub fn hiding_script(page: &str) -> Option<String> {
     let page = Url::parse(page).ok()?;
     let css = SHIELDS.hiding_rules(&page);
@@ -33,19 +34,12 @@ pub fn hiding_script(page: &str) -> Option<String> {
     }
     // One rule each, so a selector Chromium doesn't know can't cancel the rest.
     Some(format!(
-        "{{const s=new CSSStyleSheet();s.replaceSync({css:?});document.adoptedStyleSheets.push(s)}}"
+        "{{const c={css:?};if(window.__crustHideCss!==c){{window.__crustHideCss=c;const s=window.__crustHideSheet||(window.__crustHideSheet=new CSSStyleSheet());s.replaceSync(c);if(!document.adoptedStyleSheets.includes(s))document.adoptedStyleSheets.push(s);}}}}"
     ))
 }
 
-/// The HTTPS address to load instead of this HTTP one, if this site's Shields say so.
-pub fn upgrade_target(url: &str, site: &str) -> Option<String> {
-    let parsed = Url::parse(url).ok()?;
-    let site_url = Url::parse(site).ok()?;
-    let policy = SHIELDS.effective_for_url(&site_url);
-    policy
-        .should_upgrade_https(&parsed)
-        .then(|| https_version(url))
-        .flatten()
+pub fn is_same_site_urls(a: &Url, b: &Url) -> bool {
+    same_site_urls(a, b)
 }
 
 pub fn is_same_site(a: &str, b: &str) -> bool {

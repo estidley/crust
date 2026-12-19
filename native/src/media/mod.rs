@@ -22,7 +22,7 @@ use screen::Screen;
 use serde_json::json;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -145,6 +145,10 @@ pub struct Shared {
     news: Condvar,
     /// There's something that the window hasn't shown yet.
     pub fresh: AtomicBool,
+    /// Count of decoded video frames transferred for `getVideoPlaybackQuality()`.
+    pub frames: AtomicU64,
+    /// Estimated skipped presentation intervals during playback.
+    pub dropped: AtomicU64,
     shell: Arc<dyn ShellProvider>,
 }
 
@@ -231,6 +235,8 @@ impl Player {
             state: Mutex::default(),
             news: Condvar::new(),
             fresh: AtomicBool::new(false),
+            frames: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
             shell,
         });
         let ear = Ear {
@@ -260,6 +266,7 @@ impl Player {
             shared: Arc::clone(&shared),
             easel: None,
             last: -1,
+            step: 0,
         };
         let thread = thread::Builder::new().name("crust-media".to_owned());
         let thread = thread.spawn(move || projector.run());
@@ -468,8 +475,10 @@ struct Projector {
     engine: mf::IMFMediaEngineEx,
     shared: Arc<Shared>,
     easel: Option<Easel>,
-    /// The time of the last frame.
+    /// The time of the last frame (in 100-ns Media Foundation ticks).
     last: i64,
+    /// Minimum observed frame interval (in 100-ns ticks) for estimating drops.
+    step: i64,
 }
 
 // SAFETY: Microsoft documents the media engine as free-threaded.
@@ -493,8 +502,9 @@ impl Projector {
                 // SAFETY: a plain call. The page hears about it as an error.
                 let _ = unsafe { self.engine.SetErrorCode(broken) };
             }
-            self.look();
-            thread::sleep(BETWEEN_FRAMES);
+            if !self.look() {
+                thread::sleep(BETWEEN_FRAMES);
+            }
         }
     }
 
@@ -523,6 +533,9 @@ impl Projector {
         let kind = feed.kind.clone().unwrap_or_default();
         let name = format!("crust:media{}", ending_for(&kind));
         self.last = -1;
+        self.step = 0;
+        self.shared.frames.store(0, Ordering::Relaxed);
+        self.shared.dropped.store(0, Ordering::Relaxed);
         // SAFETY: plain calls into Windows, with objects that live long enough.
         unsafe {
             let reel: IStream = Reel::new(feed).into();
@@ -535,12 +548,12 @@ impl Projector {
         }
     }
 
-    /// Takes the next frame, if there is one.
-    fn look(&mut self) {
+    /// Takes the next frame, if there is one. Returns `true` when a new frame was painted.
+    fn look(&mut self) -> bool {
         // SAFETY: a plain question.
         let time = unsafe { self.engine.OnVideoStreamTick() }.unwrap_or(-1);
         let Some((size, painter)) = size_of(&self.engine).zip(PAINTER.as_ref()) else {
-            return;
+            return false;
         };
         let size = {
             let state = self.shared.lock();
@@ -549,18 +562,35 @@ impl Projector {
         };
         let fits = self.easel.as_ref().is_some_and(|easel| easel.size == size);
         if time < 0 || time == self.last && fits {
-            return;
+            return false;
         }
         if !fits {
             self.easel = Easel::new(painter, size).ok();
         }
         let easel = self.easel.as_ref();
         if let Some(frame) = easel.and_then(|easel| easel.paint(painter, &self.engine)) {
+            if self.last >= 0 && time > self.last {
+                let dt = time - self.last;
+                // Track nominal frame cadence (clamped >= 15 ms so container timestamp jitter
+                // doesn't poison the cadence) and count genuinely skipped intervals.
+                if (150_000..=5_000_000).contains(&dt) {
+                    if self.step == 0 || dt < self.step {
+                        self.step = dt;
+                    } else if dt > self.step * 7 / 4 {
+                        let missed = ((dt + self.step / 2) / self.step).saturating_sub(1) as u64;
+                        self.shared.dropped.fetch_add(missed, Ordering::Relaxed);
+                        self.shared.frames.fetch_add(missed, Ordering::Relaxed);
+                    }
+                }
+            }
+            self.shared.frames.fetch_add(1, Ordering::Relaxed);
             self.last = time;
             self.shared.lock().frame = Some(Arc::new(Pixels(frame)));
             self.shared.news.notify_all();
             self.shared.redraw();
+            return true;
         }
+        false
     }
 }
 
@@ -653,6 +683,8 @@ fn get(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
             }
             "videoWidth" => player.size().0.into(),
             "videoHeight" => player.size().1.into(),
+            "totalVideoFrames" => (player.shared.frames.load(Ordering::Relaxed) as f64).into(),
+            "droppedVideoFrames" => (player.shared.dropped.load(Ordering::Relaxed) as f64).into(),
             _ => JsValue::undefined(),
         }
     })

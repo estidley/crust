@@ -89,18 +89,10 @@
         task(frameTime);
     }));
 
-    let chance = "";
-    const randomByte = () => {
-        if (!chance) chance = ask("random");
-        const byte = chance.charCodeAt(0);
-        chance = chance.slice(1);
-        return byte;
-    };
     if (missing("crypto")) add("crypto", {
         getRandomValues(list) {
-            const bytes = new Uint8Array(list.buffer, list.byteOffset, list.byteLength);
-            if (bytes.length > 65536) throw new DOMException("Too much at once", "QuotaExceededError");
-            for (let at = 0; at < bytes.length; at++) bytes[at] = randomByte();
+            if (list.byteLength > 65536) throw new DOMException("Too much at once", "QuotaExceededError");
+            tools.fillRandom(list.buffer, list.byteOffset, list.byteLength);
             return list;
         },
         randomUUID() {

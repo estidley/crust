@@ -41,9 +41,11 @@
     }
 
     // --- Attributes as properties --------------------------------------------
-    const resolve = (address) => {
-        try { return new URL(address, document.baseURI).href; } catch { return address; }
+    hasBaseElement = hasBaseElement || Boolean((document.head ?? document).querySelector("base[href]") || document.querySelector("base[href]"));
+    const resolveWith = (address, base) => {
+        try { return new URL(address, base).href; } catch { return address; }
     };
+    const resolve = (address) => resolveWith(address, hasBaseElement ? document.baseURI : here.href);
     const mirror = (property, { attribute = property.toLowerCase(), read, write = String } = {}) => extend(elementProto, {
         get [property]() { return read ? read(this.getAttribute(attribute), this) : this.getAttribute(attribute) ?? ""; },
         set [property](value) {
@@ -131,7 +133,8 @@
             return siblings.indexOf(mine[depth]) < siblings.indexOf(its[depth]) ? 4 : 2;
         },
         get baseURI() {
-            const base = document.querySelector("base[href]")?.getAttribute("href");
+            if (!hasBaseElement) return here.href;
+            const base = (document.head?.querySelector("base[href]") ?? document.querySelector("base[href]"))?.getAttribute("href");
             return base ? new URL(base, here.href).href : here.href;
         },
     });
@@ -172,6 +175,7 @@
             html = html === null ? "" : String(html);
             if (this.localName === "template") this.content.replaceChildren(...parse(html));
             else innerHTML.set.call(this, html);
+            if (/<base\b/i.test(html)) hasBaseElement = true;
             if (/\son[a-z]+\s*=/i.test(html)) wire(this);
             if (/<select/i.test(html)) showChosen(this);
         },
@@ -259,16 +263,17 @@
             // The most used ones take one new node, which is rarely a script or has one inside.
             const one = ["appendChild", "insertBefore"].includes(name);
             Object.defineProperty(proto, name, { ...own, value: one ? function (node, next) {
-                const added = node?.nodeType === 11 ? [...node.childNodes] : null;
+                const isFrag = node?.nodeType === 11;
+                const added = isFrag && node.querySelector?.("script") ? [...node.childNodes] : null;
                 const result = name === "appendChild" ? own.value.call(this, node) : own.value.call(this, node, next);
                 if (added) runScriptsIn(added);
-                else if (node.firstElementChild || node.localName === "script") runScriptsIn([node]);
+                else if (!isFrag && (node.firstElementChild || node.localName === "script")) runScriptsIn([node]);
                 return result;
             } : function (...nodes) {
                 // A fragment is empty afterwards, so this has to come first.
-                const added = nodes.flatMap((node) => (node?.nodeType === 11 ? [...node.childNodes] : [node]));
+                const added = nodes.flatMap((node) => (node?.nodeType === 11 ? (node.querySelector?.("script") ? [...node.childNodes] : []) : [node]));
                 const result = own.value.apply(this, nodes);
-                runScriptsIn(added);
+                if (added.length) runScriptsIn(added);
                 return result;
             } });
         }
@@ -287,8 +292,22 @@
     };
     const showNews = () => {
         const fresh = new Map(news.splice(0).map((message) => [message.arrived, message]));
-        for (const element of new Set([...document.querySelectorAll("img,link[rel~=stylesheet]"), ...loose])) {
-            const message = newsOf(element, fresh);
+        if (!fresh.size) return;
+        const base = document.baseURI;
+        const resolved = new Map();
+        const urlOf = (raw) => {
+            let hit = resolved.get(raw);
+            if (hit === undefined) {
+                hit = resolveWith(raw, base);
+                resolved.set(raw, hit);
+            }
+            return hit;
+        };
+        for (const element of new Set([...document.querySelectorAll("img[src],link[rel~=stylesheet]"), ...loose])) {
+            const raw = element.getAttribute(element.localName === "link" ? "href" : "src") ?? "";
+            const address = raw ? urlOf(raw) : base;
+            const asks = asksFor(element);
+            const message = (asks && fresh.get(`asks ${address}`)) || (asks && !element.isConnected ? undefined : fresh.get(address));
             if (!message) continue;
             loose.delete(element);
             fire(element, message.ok ? "load" : "error");
@@ -334,7 +353,7 @@
     Image.prototype = elementProto;
     add("Image", Image);
     // Pages switch these on once they've loaded, which the engine doesn't do.
-    for (const link of document.querySelectorAll("link[rel=preload][onload]")) later(() => fire(link, "load"));
+    for (const link of (document.head ?? document).querySelectorAll("link[rel=preload][onload]")) later(() => fire(link, "load"));
 
     // --- Forms ---------------------------------------------------------------
     const controls = (form) => {

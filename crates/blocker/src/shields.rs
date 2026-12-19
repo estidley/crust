@@ -215,9 +215,19 @@ impl EffectiveShields {
 
 impl ShieldsSettings {
     pub fn effective_for(&self, host: &str) -> EffectiveShields {
+        let d = &self.defaults;
+        if self.site_overrides.is_empty() {
+            return EffectiveShields {
+                enabled: d.enabled,
+                ad_block: d.ad_block,
+                upgrade_https: d.upgrade_https,
+                block_scripts: d.block_scripts,
+                cookie_block: d.cookie_block,
+                block_fingerprinting: d.block_fingerprinting,
+            };
+        }
         let key = normalize_host(host);
         let ov = self.site_overrides.get(&key);
-        let d = &self.defaults;
         EffectiveShields {
             enabled: ov.and_then(|o| o.enabled).unwrap_or(d.enabled),
             ad_block: ov.and_then(|o| o.ad_block).unwrap_or(d.ad_block),
@@ -231,17 +241,38 @@ impl ShieldsSettings {
     }
 
     pub fn effective_for_url(&self, url: &Url) -> EffectiveShields {
-        match host_key(url) {
-            Some(host) => self.effective_for(&host),
-            None => EffectiveShields {
+        if !matches!(url.scheme(), "http" | "https") {
+            return EffectiveShields {
                 enabled: false,
                 ad_block: AdBlockLevel::Disabled,
                 upgrade_https: false,
                 block_scripts: false,
                 cookie_block: CookieBlockLevel::AllowAll,
                 block_fingerprinting: false,
-            },
+            };
         }
+        let Some(host) = url.host_str() else {
+            return EffectiveShields {
+                enabled: false,
+                ad_block: AdBlockLevel::Disabled,
+                upgrade_https: false,
+                block_scripts: false,
+                cookie_block: CookieBlockLevel::AllowAll,
+                block_fingerprinting: false,
+            };
+        };
+        let trimmed = host.trim().trim_end_matches('.');
+        if trimmed.is_empty() {
+            return EffectiveShields {
+                enabled: false,
+                ad_block: AdBlockLevel::Disabled,
+                upgrade_https: false,
+                block_scripts: false,
+                cookie_block: CookieBlockLevel::AllowAll,
+                block_fingerprinting: false,
+            };
+        }
+        self.effective_for(trimmed)
     }
 
     pub fn update_site(&mut self, host: &str, f: impl FnOnce(&mut SiteShieldOverride)) {
@@ -356,11 +387,15 @@ impl TabShieldLog {
     }
 }
 
-/// Compiled Standard and Aggressive `crust-blocker` engines built from the active
-/// filter lists, optional `Filter Lists/*.txt` files, and user custom rules.
+/// Compiled Standard and lazy Aggressive `crust-blocker` engines built from
+/// the active filter lists, optional `Filter Lists/*.txt` files, and user custom rules.
+///
+/// The Aggressive engine is compiled lazily on first Aggressive-mode request so
+/// startup only pays to compile the Standard engine.
 pub struct BlockerSet {
     standard: Blocker,
-    aggressive: Blocker,
+    aggressive_lists: Vec<String>,
+    aggressive: std::sync::OnceLock<Blocker>,
 }
 
 impl BlockerSet {
@@ -392,30 +427,31 @@ impl BlockerSet {
 
         let mut aggressive_lists = standard_lists;
         aggressive_lists.push(AGGRESSIVE_LIST.to_owned());
-        let aggressive = Blocker::new(aggressive_lists.iter().map(String::as_str));
 
         Self {
             standard,
-            aggressive,
+            aggressive_lists,
+            aggressive: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn engine(&self, aggressive: bool) -> &Blocker {
+        if aggressive {
+            self.aggressive
+                .get_or_init(|| Blocker::new(self.aggressive_lists.iter().map(String::as_str)))
+        } else {
+            &self.standard
         }
     }
 
     pub fn blocks(&self, url: &str, page: &str, kind: &str, aggressive: bool) -> bool {
-        let engine = if aggressive {
-            &self.aggressive
-        } else {
-            &self.standard
-        };
-        engine.blocks(url, page, kind).unwrap_or(false)
+        self.engine(aggressive)
+            .blocks(url, page, kind)
+            .unwrap_or(false)
     }
 
     pub fn hidden_elements(&self, page: &str, aggressive: bool) -> Vec<String> {
-        let engine = if aggressive {
-            &self.aggressive
-        } else {
-            &self.standard
-        };
-        engine.hidden_elements(page)
+        self.engine(aggressive).hidden_elements(page)
     }
 }
 
@@ -757,6 +793,20 @@ impl Shields {
         tab: i32,
     ) -> Option<BlockReason> {
         let policy = self.effective_for_url(page);
+        self.check_request_with_policy(policy, url, page, kind, same_site, tab)
+    }
+
+    /// Same as [`Self::check_request`], reusing an already-resolved [`EffectiveShields`] policy
+    /// so hot network request callbacks avoid taking the settings lock twice.
+    pub fn check_request_with_policy(
+        &self,
+        policy: EffectiveShields,
+        url: &Url,
+        page: &Url,
+        kind: &str,
+        same_site: bool,
+        tab: i32,
+    ) -> Option<BlockReason> {
         if !policy.enabled {
             return None;
         }
@@ -829,23 +879,34 @@ impl Shields {
     }
 }
 
+fn registrable_site_key(url: &Url, host: &str) -> String {
+    adblock::url_parser::parse_url(url.as_str())
+        .map(|parsed| parsed.domain().to_ascii_lowercase())
+        .filter(|domain| !domain.is_empty())
+        .unwrap_or_else(|| host.to_ascii_lowercase())
+}
+
+/// Fast registrable-domain comparison on already-parsed URLs.
+pub fn same_site_urls(a: &Url, b: &Url) -> bool {
+    if !matches!(a.scheme(), "http" | "https" | "ws" | "wss")
+        || !matches!(b.scheme(), "http" | "https" | "ws" | "wss")
+    {
+        return false;
+    }
+    let (Some(ha), Some(hb)) = (a.host_str(), b.host_str()) else {
+        return false;
+    };
+    if ha.eq_ignore_ascii_case(hb) {
+        return true;
+    }
+    registrable_site_key(a, ha) == registrable_site_key(b, hb)
+}
+
 pub fn same_site(a: &str, b: &str) -> bool {
-    fn key(raw: &str) -> Option<String> {
-        let url = Url::parse(raw).ok()?;
-        if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
-            return None;
-        }
-        let host = url.host_str()?.to_ascii_lowercase();
-        let site = adblock::url_parser::parse_url(raw)
-            .map(|parsed| parsed.domain().to_ascii_lowercase())
-            .filter(|domain| !domain.is_empty())
-            .unwrap_or_else(|| host.clone());
-        Some(site)
-    }
-    match (key(a), key(b)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
+    let (Ok(ua), Ok(ub)) = (Url::parse(a), Url::parse(b)) else {
+        return false;
+    };
+    same_site_urls(&ua, &ub)
 }
 
 /// The HTTPS address an HTTP address upgrades to, keeping host, port, path and query.

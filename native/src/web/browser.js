@@ -119,7 +119,7 @@
         const url = new URL(link.getAttribute("href"), document.baseURI);
         if (url.hash && sameButHash(url)) go(url.href, false);
     });
-    const refresh = document.querySelector("meta[http-equiv=refresh i]")?.getAttribute("content");
+    const refresh = (document.head ?? document).querySelector("meta[http-equiv=refresh i]")?.getAttribute("content");
     const [, seconds, target] = /^\s*([\d.]+)\s*(?:[;,]\s*(?:url\s*=\s*)?["']?([^"']*))?/i.exec(refresh ?? "") ?? [];
     if (seconds !== undefined) setTimeout(() => (target ? place.replace(target) : place.reload()), seconds * 1000);
 

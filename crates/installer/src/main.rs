@@ -1,9 +1,9 @@
-//! Chrome-style Windows GUI installer & uninstaller for Crust (`CrustSetup.exe`).
+//! Chrome-style Windows GUI installer, updater & uninstaller for Crust (`CrustSetup.exe`).
 //!
 //! Default behavior (double-click):
 //! 1. Opens a clean, toast-branded installer window (dark/light aware).
-//! 2. Extracts the bundled Crust browser into `%LOCALAPPDATA%\Crust\Application`.
-//! 3. Saves a lightweight uninstaller stub (`setup.exe`) and sets AppContainer ACLs.
+//! 2. Installs or updates the bundled Crust browser in `%LOCALAPPDATA%\Crust\Application`.
+//! 3. Saves a lightweight updater/uninstaller stub (`setup.exe`) and sets AppContainer ACLs.
 //! 4. Creates Desktop and Start Menu shortcuts with the official Crust toast icon.
 //! 5. Registers Crust in Windows Installed Apps and Default Apps (`--register-default-browser`).
 //! 6. Launches Crust automatically and closes the installer.
@@ -15,12 +15,17 @@
 //!   --no-register            Skip Uninstall and Default Browser registry entries
 //!   --no-launch              Do not launch Crust after installing
 //!   --silent                 Run headlessly with no GUI window or dialogs
+//!   --update                 Check GitHub Releases, verify SHA-256, and update Crust in place
+//!   --check-update           Check GitHub Releases for a newer version without installing
+//!   --force                  With --update, reinstall even if already on the latest version
+//!   --update-repo <O/R>      Override GitHub Releases repo (default: estidley/crust)
 //!   --uninstall              Uninstall Crust from the install directory
 //!   --remove-user-data       With --uninstall, also remove `%LOCALAPPDATA%\Crust\User Data`
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod archive;
+mod updater;
 mod windows_shell;
 
 use std::cell::RefCell;
@@ -61,6 +66,10 @@ struct Options {
     silent: bool,
     uninstall: bool,
     remove_user_data: bool,
+    update: bool,
+    check_update: bool,
+    force_update: bool,
+    update_repo: String,
 }
 
 impl Options {
@@ -74,6 +83,10 @@ impl Options {
         let mut silent = false;
         let mut uninstall = false;
         let mut remove_user_data = false;
+        let mut update = false;
+        let mut check_update = false;
+        let mut force_update = false;
+        let mut update_repo = updater::DEFAULT_UPDATE_REPO.to_owned();
 
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -85,17 +98,26 @@ impl Options {
                     let val = args.next().ok_or("--shortcuts-dir requires a path")?;
                     shortcuts_dir = Some(PathBuf::from(val));
                 }
+                "--update-repo" => {
+                    let val = args.next().ok_or("--update-repo requires owner/repo")?;
+                    update_repo = val;
+                }
                 "--no-shortcuts" => create_shortcuts = false,
                 "--no-register" => register_windows = false,
                 "--no-launch" => launch_after = false,
                 "--silent" => silent = true,
                 "--uninstall" => uninstall = true,
                 "--remove-user-data" => remove_user_data = true,
+                "--update" => update = true,
+                "--check-update" => check_update = true,
+                "--force" => force_update = true,
                 other => {
                     if let Some(val) = other.strip_prefix("--install-dir=") {
                         install_dir = Some(PathBuf::from(val));
                     } else if let Some(val) = other.strip_prefix("--shortcuts-dir=") {
                         shortcuts_dir = Some(PathBuf::from(val));
+                    } else if let Some(val) = other.strip_prefix("--update-repo=") {
+                        update_repo = val.to_owned();
                     }
                 }
             }
@@ -103,7 +125,7 @@ impl Options {
 
         let install_dir = match install_dir {
             Some(dir) => dir,
-            None if uninstall => env::current_exe()
+            None if uninstall || update || check_update => env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(Path::to_path_buf))
                 .or_else(windows_shell::default_install_dir)
@@ -121,6 +143,10 @@ impl Options {
             silent,
             uninstall,
             remove_user_data,
+            update,
+            check_update,
+            force_update,
+            update_repo,
         })
     }
 }
@@ -169,14 +195,25 @@ fn perform_install(opts: &Options, hwnd: isize) -> Result<(), String> {
     let install_dir = &opts.install_dir;
     let crust_exe = install_dir.join("crust.exe");
     let setup_exe = install_dir.join("setup.exe");
+    let is_upgrade = crust_exe.exists();
+    let heading = if is_upgrade {
+        "Updating Crust"
+    } else {
+        "Installing Crust"
+    };
+    let verb = if is_upgrade { "Updating" } else { "Installing" };
 
     set_state(
         hwnd,
-        Some("Installing Crust"),
-        "Preparing installation...",
+        Some(heading),
+        if is_upgrade {
+            "Preparing update..."
+        } else {
+            "Preparing installation..."
+        },
         4,
     );
-    if crust_exe.exists() {
+    if is_upgrade {
         set_state(hwnd, None, "Closing running Crust windows...", 8);
         windows_shell::stop_running_crust(&crust_exe);
         thread::sleep(std::time::Duration::from_millis(350));
@@ -191,7 +228,7 @@ fn perform_install(opts: &Options, hwnd: isize) -> Result<(), String> {
         if pct > last_pct {
             last_pct = pct;
             let show = pct.min(84);
-            set_state(hwnd, None, &format!("Installing Crust... ({show}%)"), show);
+            set_state(hwnd, None, &format!("{verb} Crust... ({show}%)"), show);
         }
     })
     .map_err(|e| format!("Could not extract Crust files: {e}"))?;
@@ -334,6 +371,88 @@ fn perform_uninstall(opts: &Options, hwnd: isize) -> Result<(), String> {
     if !opts.silent {
         thread::sleep(std::time::Duration::from_millis(450));
     }
+    Ok(())
+}
+
+fn perform_update(opts: &Options, hwnd: isize) -> Result<(), String> {
+    set_state(
+        hwnd,
+        Some("Updating Crust"),
+        "Checking GitHub Releases for updates...",
+        10,
+    );
+    let release = updater::fetch_latest_release(&opts.update_repo)?;
+    let has_newer = updater::is_newer_version(updater::CURRENT_VERSION, &release.tag);
+    if opts.check_update {
+        let msg = if has_newer {
+            format!(
+                "Update available: {} (installed: v{})",
+                release.tag,
+                updater::CURRENT_VERSION
+            )
+        } else {
+            format!("Crust is up to date ({}).", release.tag)
+        };
+        set_state(hwnd, None, &msg, 100);
+        if !opts.silent {
+            thread::sleep(std::time::Duration::from_millis(900));
+        }
+        return Ok(());
+    }
+    if !has_newer && !opts.force_update {
+        set_state(
+            hwnd,
+            None,
+            &format!("Crust is already up to date ({}).", release.tag),
+            100,
+        );
+        if !opts.silent {
+            thread::sleep(std::time::Duration::from_millis(900));
+        }
+        return Ok(());
+    }
+
+    let downloaded = updater::download_and_verify(&release, |status, pct| {
+        set_state(hwnd, None, status, pct);
+    })?;
+
+    set_state(hwnd, None, "Applying update...", 92);
+    let mut cmd = Command::new(&downloaded);
+    cmd.arg("--install-dir").arg(&opts.install_dir);
+    if let Some(sdir) = &opts.shortcuts_dir {
+        cmd.arg("--shortcuts-dir").arg(sdir);
+    }
+    if !opts.create_shortcuts {
+        cmd.arg("--no-shortcuts");
+    }
+    if !opts.register_windows {
+        cmd.arg("--no-register");
+    }
+    if !opts.launch_after {
+        cmd.arg("--no-launch");
+    }
+    if opts.silent {
+        cmd.arg("--silent");
+    }
+    let status = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("Failed to run downloaded updater: {e}"))?;
+    let _ = fs::remove_file(&downloaded);
+    if let Some(parent) = downloaded.parent() {
+        let _ = fs::remove_dir_all(parent);
+    }
+    if !status.success() {
+        return Err(format!("Downloaded updater exited with {status}"));
+    }
+    set_state(
+        hwnd,
+        None,
+        &format!("Crust updated to {}.", release.tag),
+        100,
+    );
     Ok(())
 }
 
@@ -703,6 +822,8 @@ fn run_gui(opts: Options) -> ExitCode {
         let y = ((screen_h - height) / 2).max(40);
         let title = wide(if opts.uninstall {
             "Crust Uninstaller"
+        } else if opts.update || opts.check_update {
+            "Crust Updater"
         } else {
             "Crust Installer"
         });
@@ -739,6 +860,8 @@ fn run_gui(opts: Options) -> ExitCode {
     thread::spawn(move || {
         let outcome = if worker_opts.uninstall {
             perform_uninstall(&worker_opts, hwnd_raw)
+        } else if worker_opts.update || worker_opts.check_update {
+            perform_update(&worker_opts, hwnd_raw)
         } else {
             perform_install(&worker_opts, hwnd_raw)
         };
@@ -789,6 +912,8 @@ fn main() -> ExitCode {
     if opts.silent {
         let res = if opts.uninstall {
             perform_uninstall(&opts, 0)
+        } else if opts.update || opts.check_update {
+            perform_update(&opts, 0)
         } else {
             perform_install(&opts, 0)
         };

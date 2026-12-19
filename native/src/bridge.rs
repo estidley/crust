@@ -3,7 +3,7 @@
 use crate::asks::{Asked, Sent, for_scripts, lets_in};
 use crate::canvas::pictures::{self, Album, Loose};
 use crate::media;
-use crate::net::{Net, Reply, origin_of};
+use crate::net::{Failure, Net, Reply, origin_of};
 use crate::worker::{Job, Worker};
 use blitz_dom::FontContext;
 use blitz_traits::net::{Request, Url};
@@ -247,7 +247,10 @@ impl Mailbox {
         net.clone().start(async move {
             let mut answer = match net.fetch(asked, &page).await {
                 Ok(reply) => for_scripts(&reply, &page),
-                Err(error) => json!({ "error": error.to_string() }),
+                Err(error) => json!({
+                    "error": error.to_string(),
+                    "blocked": matches!(error, Failure::Blocked),
+                }),
             };
             answer["id"] = id.into();
             postman.say(answer);

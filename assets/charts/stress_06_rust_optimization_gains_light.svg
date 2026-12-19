@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="500" viewBox="0 0 1140 500" role="img">
+<rect width="1140" height="500" rx="14" fill="#FFFDF9" stroke="#E8DDD1" stroke-width="1"/>
+<text x="28" y="38" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="20" font-weight="700">Pure-Rust Optimization Impact: Before vs. After Speedups</text>
+<text x="28" y="60" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="12.5">Zero external dependencies added · Zero accuracy regressions · Measured on identical workloads</text>
+<rect x="24" y="80" width="1092" height="396" rx="10" fill="#FFFFFF" stroke="#E8DDD1" stroke-width="1"/>
+<rect x="40" y="96" width="12" height="12" rx="3" fill="#B5A597"/>
+<text x="58" y="106" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5">Before Optimization (100% baseline bar)</text>
+<rect x="314" y="96" width="12" height="12" rx="3" fill="#2E9E6B"/>
+<text x="332" y="106" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="600">After Pure-Rust Optimization (scaled vs. Before)</text>
+<text x="40" y="146" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600">Crust Native · 03 Heavy Page Load (6k cards + 600 imgs)</text>
+<rect x="414" y="130" width="430" height="12" rx="3" fill="#B5A597" opacity="0.55"/>
+<text x="854" y="140" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Before: 22,173 ms</text>
+<rect x="414" y="146" width="11" height="14" rx="3" fill="#2E9E6B"/>
+<text x="854" y="157" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">After: 579 ms  (38.28× faster)</text>
+<text x="40" y="194" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600">Crust Native · 13 Web Crypto (32 MB SHA-256 + AES-GCM)</text>
+<rect x="414" y="178" width="430" height="12" rx="3" fill="#B5A597" opacity="0.55"/>
+<text x="854" y="188" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Before: 4,753 ms</text>
+<rect x="414" y="194" width="38" height="14" rx="3" fill="#2E9E6B"/>
+<text x="854" y="205" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">After: 424 ms  (11.22× faster)</text>
+<text x="40" y="242" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600">Crust Native · 08 Web Workers (8×12M, 32 MB transfer)</text>
+<rect x="414" y="226" width="430" height="12" rx="3" fill="#B5A597" opacity="0.55"/>
+<text x="854" y="236" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Before: 29,962 ms</text>
+<rect x="414" y="242" width="167" height="14" rx="3" fill="#2E9E6B"/>
+<text x="854" y="253" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">After: 11,631 ms  (2.58× faster)</text>
+<text x="40" y="290" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600">Crust Native · 08 Web Workers Peak RAM</text>
+<rect x="414" y="274" width="430" height="12" rx="3" fill="#B5A597" opacity="0.55"/>
+<text x="854" y="284" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Before: 545.3 MB</text>
+<rect x="414" y="290" width="132" height="14" rx="3" fill="#2E9E6B"/>
+<text x="854" y="301" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">After: 167.1 MB  (3.26× less RAM)</text>
+<text x="40" y="338" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600">Crust Native · 04 Heavy DOM &amp; Layout Thrash (25k)</text>
+<rect x="414" y="322" width="430" height="12" rx="3" fill="#B5A597" opacity="0.55"/>
+<text x="854" y="332" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Before: 5,345 ms</text>
+<rect x="414" y="338" width="424" height="14" rx="3" fill="#2E9E6B"/>
+<text x="854" y="349" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">After: 5,270 ms  (+1.4%)</text>
+<text x="40" y="386" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600">Crust Chromium (HW ON) · 01 Cold Window Open</text>
+<rect x="414" y="370" width="430" height="12" rx="3" fill="#B5A597" opacity="0.55"/>
+<text x="854" y="380" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Before: 250 ms</text>
+<rect x="414" y="386" width="415" height="14" rx="3" fill="#D87839"/>
+<text x="854" y="397" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">After: 241 ms  (+3.5%)</text>
+<text x="40" y="434" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="12" font-weight="600">Crust Chromium (HW ON) · 03 Heavy Multi-Asset Page Load</text>
+<rect x="414" y="418" width="430" height="12" rx="3" fill="#B5A597" opacity="0.55"/>
+<text x="854" y="428" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Before: 895 ms</text>
+<rect x="414" y="434" width="422" height="14" rx="3" fill="#D87839"/>
+<text x="854" y="445" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">After: 879 ms  (+1.8%)</text>
+</svg>

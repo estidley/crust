@@ -268,11 +268,11 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         page: url.clone(),
     };
     let mailbox = Mailbox::new(fonts.clone());
-    let parts = Parts {
-        net: Arc::clone(&net),
-        page: Some(url.clone()),
-        postman: Some(mailbox.postman.clone()),
-    };
+    let parts = Parts::new(
+        Arc::clone(&net),
+        Some(url.clone()),
+        Some(mailbox.postman.clone()),
+    );
     let shell: Arc<dyn ShellProvider> = Arc::new(PageShell {
         window: shell,
         asked: AtomicU64::new(0),

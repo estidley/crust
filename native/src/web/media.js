@@ -239,7 +239,14 @@
         },
         load() { if (isMedia(this)) loadFilm(this); },
         fastSeek(time) { this.currentTime = time; },
-        getVideoPlaybackQuality() { return { creationTime: performance.now(), totalVideoFrames: 0, droppedVideoFrames: 0, corruptedVideoFrames: 0 }; },
+        getVideoPlaybackQuality() {
+            return {
+                creationTime: performance.now(),
+                totalVideoFrames: look(this, "totalVideoFrames", 0),
+                droppedVideoFrames: look(this, "droppedVideoFrames", 0),
+                corruptedVideoFrames: 0,
+            };
+        },
     });
     for (const [name, value] of Object.entries({
         NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3,

@@ -135,7 +135,14 @@ pub fn ensure_registered_for_normal_launch() {
         return;
     }
     if let Ok(exe) = env::current_exe() {
-        let _ = register_default_browser(&exe);
+        let launch_cmd = format!("\"{}\"", exe.to_string_lossy());
+        let registered = query_sz(&format!(r"{START_MENU_KEY}\shell\open\command"), "")
+            .is_some_and(|cur| cur.eq_ignore_ascii_case(&launch_cmd))
+            && query_sz(REGISTERED_APPS_KEY, APP_NAME)
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(CAPABILITIES_KEY));
+        if !registered {
+            let _ = register_default_browser(&exe);
+        }
     }
 }
 

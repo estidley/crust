@@ -224,7 +224,7 @@
                 cookies: wanted.credentials !== "omit",
             }, (answer) => {
                 if (answer.error === undefined) done(readReply(answer, url));
-                else if (wanted.mode === "no-cors") done(Object.assign(new Response(), { status: 0, type: "opaque" }));
+                else if (wanted.mode === "no-cors" && !answer.blocked) done(Object.assign(new Response(), { status: 0, type: "opaque" }));
                 else failed(new TypeError(`Crust couldn't load ${url}: ${answer.error}`));
             });
         });

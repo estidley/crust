@@ -208,6 +208,8 @@ impl Trail {
         back: bool,
     ) {
         const ROUND: f64 = std::f64::consts::TAU;
+        // Standard 4-segment cubic Bezier circle constant: 4/3 * tan(pi/8).
+        const KAPPA: f64 = 0.552_284_749_830_793_6;
         let [from, to] = angles;
         let sweep = match (to - from, back) {
             (sweep, false) if sweep >= ROUND => ROUND,
@@ -215,6 +217,38 @@ impl Trail {
             (sweep, false) => sweep.rem_euclid(ROUND),
             (sweep, true) => -(-sweep).rem_euclid(ROUND),
         };
+        // Fast exact 4-cubic approximation for full upright circles/ellipses (e.g. ctx.arc(x, y, r, 0, 2*PI)).
+        if turned == 0.0 && sweep.abs() >= ROUND - 1e-6 && from == 0.0 {
+            let (cx, cy, rx, ry) = (center.x, center.y, radii.x, radii.y);
+            let (kx, ky) = (rx * KAPPA, ry * KAPPA);
+            let sign = if sweep >= 0.0 { 1.0 } else { -1.0 };
+            let p0 = matrix * Point::new(cx + rx, cy);
+            let p1 = matrix * Point::new(cx, cy + sign * ry);
+            let p2 = matrix * Point::new(cx - rx, cy);
+            let p3 = matrix * Point::new(cx, cy - sign * ry);
+            self.line(p0);
+            self.0.curve_to(
+                matrix * Point::new(cx + rx, cy + sign * ky),
+                matrix * Point::new(cx + kx, cy + sign * ry),
+                p1,
+            );
+            self.0.curve_to(
+                matrix * Point::new(cx - kx, cy + sign * ry),
+                matrix * Point::new(cx - rx, cy + sign * ky),
+                p2,
+            );
+            self.0.curve_to(
+                matrix * Point::new(cx - rx, cy - sign * ky),
+                matrix * Point::new(cx - kx, cy - sign * ry),
+                p3,
+            );
+            self.0.curve_to(
+                matrix * Point::new(cx + kx, cy - sign * ry),
+                matrix * Point::new(cx + rx, cy - sign * ky),
+                p0,
+            );
+            return;
+        }
         let bow = Bow::new(center, radii, from, sweep, turned);
         let spin = Affine::translate(center.to_vec2()) * Affine::rotate(turned);
         let on = |angle: f64| spin * Point::new(radii.x * angle.cos(), radii.y * angle.sin());
@@ -482,12 +516,109 @@ impl Sheet {
         }
     }
 
+    /// Fills the context's own current path without cloning `BezPath` or `Color` ink.
+    pub fn fill_current(&mut self, rule: FillRule) {
+        let Some(path) = path_of(&self.trail.0) else {
+            return;
+        };
+        if let Ink::Color(mut color) = self.state.fill {
+            color.apply_opacity(self.state.alpha);
+            self.cover(&path, rule, &|_| Some(Shader::SolidColor(color)), None);
+        } else {
+            let ink = self.state.fill.clone();
+            self.cover_with_ink(&path, rule, &ink);
+        }
+    }
+
     /// Draws the outline of a path that is already in place.
     pub fn stroke(&mut self, trail: &BezPath) {
         if let Some(path) = self.outline(trail) {
             let ink = self.state.stroke.clone();
             self.cover_with_ink(&path, FillRule::Winding, &ink);
         }
+    }
+
+    /// Strokes the context's own current path without cloning `BezPath`.
+    pub fn stroke_current(&mut self) {
+        if let Some(path) = self.outline(&self.trail.0) {
+            if let Ink::Color(mut color) = self.state.stroke {
+                color.apply_opacity(self.state.alpha);
+                self.cover(
+                    &path,
+                    FillRule::Winding,
+                    &|_| Some(Shader::SolidColor(color)),
+                    None,
+                );
+            } else {
+                let ink = self.state.stroke.clone();
+                self.cover_with_ink(&path, FillRule::Winding, &ink);
+            }
+        }
+    }
+
+    /// Fast axis-aligned `strokeRect`, falling back to full path stroking when needed.
+    pub fn stroke_rect(&mut self, rect: [f64; 4]) {
+        let state = &self.state;
+        let solid = !self.opaque || state.blend == BlendMode::SourceOver;
+        let plain = !state.shadow.shows()
+            && !reaches_everywhere(state.blend)
+            && solid
+            && state.dash.is_empty()
+            && state.matrix == Affine::IDENTITY
+            && state.width > 0.0;
+        let [x, y, w, h] = rect;
+        if plain
+            && w != 0.0
+            && h != 0.0
+            && let Ink::Color(mut color) = state.stroke
+        {
+            let x0 = x.min(x + w);
+            let y0 = y.min(y + h);
+            let x1 = x.max(x + w);
+            let y1 = y.max(y + h);
+            let half = state.width * 0.5;
+            let outer_l = (x0 - half) as f32;
+            let outer_r = (x1 + half) as f32;
+            let outer_t = (y0 - half) as f32;
+            let outer_b = (y1 + half) as f32;
+            let inner_l = (x0 + half) as f32;
+            let inner_r = (x1 - half) as f32;
+            let inner_t = (y0 + half) as f32;
+            let inner_b = (y1 - half) as f32;
+            color.apply_opacity(state.alpha);
+            let paint = Paint {
+                shader: Shader::SolidColor(color),
+                blend_mode: state.blend,
+                ..Paint::default()
+            };
+            if let Some((pixels, state)) = self.open() {
+                let clip = state.clip.as_deref();
+                if inner_l >= inner_r || inner_t >= inner_b {
+                    if let Some(full) = tiny_skia::Rect::from_ltrb(outer_l, outer_t, outer_r, outer_b)
+                    {
+                        pixels.fill_rect(full, &paint, Transform::identity(), clip);
+                    }
+                } else {
+                    for edge in [
+                        tiny_skia::Rect::from_ltrb(outer_l, outer_t, outer_r, inner_t),
+                        tiny_skia::Rect::from_ltrb(outer_l, inner_b, outer_r, outer_b),
+                        tiny_skia::Rect::from_ltrb(outer_l, inner_t, inner_l, inner_b),
+                        tiny_skia::Rect::from_ltrb(inner_r, inner_t, outer_r, inner_b),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        pixels.fill_rect(edge, &paint, Transform::identity(), clip);
+                    }
+                }
+            }
+            return;
+        }
+        let mut trail = Trail::default();
+        trail.rect(self.state.matrix, rect);
+        // The next path's first point would draw a dot.
+        trail.0.pop();
+        self.stroke(&trail.0);
     }
 
     /// What a line along a path covers.

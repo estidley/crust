@@ -4,8 +4,10 @@
     // both sides. Messages travel as JSON, with objects in a list so that they can
     // point to each other.
     const cannotCopy = (what) => new DOMException(`${what} can't be copied`, "DataCloneError");
-    const pack = (root, options) => {
+    const pack = (root, options, fast = false) => {
         const transfer = Array.isArray(options) ? options : [...(options?.transfer ?? [])];
+        const transferSet = fast && transfer.length ? new Set(transfer) : null;
+        const detached = new Set();
         const objects = [];
         const seen = new Map();
         const visit = (value) => {
@@ -26,7 +28,14 @@
             if (value instanceof RegExp) return ["regexp", value.source, value.flags];
             if (value instanceof Map) return ["map", [...value].map(([key, item]) => [visit(key), visit(item)])];
             if (value instanceof Set) return ["set", [...value].map(visit)];
-            if (value instanceof ArrayBuffer) return ["buffer", toLetters(new Uint8Array(value))];
+            if (value instanceof ArrayBuffer) {
+                if (fast) {
+                    const move = Boolean(transferSet?.has(value));
+                    if (move) detached.add(value);
+                    return ["fastbuf", tools.stashBuffer(value, move)];
+                }
+                return ["buffer", toLetters(new Uint8Array(value))];
+            }
             if (ArrayBuffer.isView(value)) return ["view", value.constructor.name, visit(value.buffer), value.byteOffset, value.length ?? value.byteLength];
             if (value instanceof Error) return ["error", value.name, value.message];
             if (value instanceof Blob) return ["blob", contents.get(value), value.type];
@@ -37,7 +46,7 @@
         };
         for (const one of transfer) if (!(one instanceof ArrayBuffer)) throw cannotCopy("this kind of transfer");
         const text = JSON.stringify({ root: visit(root), objects });
-        for (const one of transfer) one.transfer();
+        for (const one of transfer) if (!detached.has(one)) one.transfer();
         return text;
     };
     const unpack = (text) => {
@@ -61,6 +70,7 @@
                 case "date": made[at] = new Date(visit(one)); break;
                 case "regexp": made[at] = new RegExp(one, two); break;
                 case "buffer": made[at] = toBytes(one).buffer; break;
+                case "fastbuf": made[at] = tools.takeBuffer(one); break;
                 case "view": made[at] = new globalThis[one](visit(two), three, four); break;
                 case "blob": made[at] = new Blob([], { type: two }); contents.set(made[at], one); break;
                 case "boxed": made[at] = Object(visit(one)); break;
@@ -94,7 +104,7 @@
                     return true;
                 });
             }
-            postMessage(value, options) { tell("post", { id: this.#id, data: pack(value, options) }); }
+            postMessage(value, options) { tell("post", { id: this.#id, data: pack(value, options, true) }); }
             terminate() {
                 answers.delete(this.#id);
                 tell("end", { id: this.#id });
@@ -113,7 +123,7 @@
         add("name", worker.name);
         // A module may need a while to load. Messages wait for it.
         let waiting = worker.module ? [] : null;
-        add("postMessage", (value, options) => tell("post", { id: 0, data: pack(value, options) }));
+        add("postMessage", (value, options) => tell("post", { id: 0, data: pack(value, options, true) }));
         add("close", () => tell("end", { id: 0 }));
         add("importScripts", (...addresses) => {
             for (const address of addresses.map((one) => new URL(String(one), document.baseURI).href)) {

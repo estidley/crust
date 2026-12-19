@@ -565,22 +565,96 @@ fn guess_kind(url: &Url) -> &'static str {
     }
 }
 
+/// Cached subresource response shared across duplicate requests within a single page.
+#[derive(Clone)]
+struct CachedPart {
+    url: String,
+    body: Bytes,
+}
+
+type PartSlot = Arc<tokio::sync::OnceCell<Result<CachedPart, String>>>;
+
 /// Loads the pictures, styles and fonts of one page, or of Crust's own window.
 pub struct Parts {
     pub net: Arc<Net>,
     pub page: Option<Url>,
     /// Who to tell when a picture or a style has arrived.
     pub postman: Option<Postman>,
+    /// Per-page deduplication cache so repeated `<img src="...">` tags share one fetch.
+    cache: Arc<Mutex<HashMap<Url, PartSlot>>>,
+}
+
+impl Parts {
+    pub fn new(net: Arc<Net>, page: Option<Url>, postman: Option<Postman>) -> Self {
+        Self {
+            net,
+            page,
+            postman,
+            cache: Arc::default(),
+        }
+    }
 }
 
 impl NetProvider for Parts {
     fn fetch(&self, doc_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
         let (net, page) = (Arc::clone(&self.net), self.page.clone());
         let postman = self.postman.clone();
+        let cache = Arc::clone(&self.cache);
         self.net.runtime.spawn(async move {
             let signal = request.signal.take();
             let address = request.url.to_string();
             let kind = guess_kind(&request.url);
+            let cacheable = request.method == Method::GET
+                && matches!(request.body, Body::Empty)
+                && matches!(kind, "image" | "stylesheet");
+
+            if cacheable {
+                let (slot, first) = {
+                    let mut map = cache.lock().expect("no panics while held");
+                    if let Some(existing) = map.get(&request.url) {
+                        (Arc::clone(existing), false)
+                    } else {
+                        let cell = Arc::new(tokio::sync::OnceCell::new());
+                        map.insert(request.url.clone(), Arc::clone(&cell));
+                        (cell, true)
+                    }
+                };
+
+                let mut news = None;
+                let cached = slot
+                    .get_or_init(|| async {
+                        let result = net.part(request, page.clone(), kind).await;
+                        if let Some((postman, page)) =
+                            postman.as_ref().filter(|_| kind != "font").zip(page.as_ref())
+                        {
+                            let msg = postman.news(&address, page, result.as_ref().ok(), true);
+                            news = Some((postman.clone(), msg));
+                        }
+                        match result {
+                            Ok(reply) => Ok(CachedPart {
+                                url: reply.url.to_string(),
+                                body: reply.body,
+                            }),
+                            Err(error) => Err(error.to_string()),
+                        }
+                    })
+                    .await;
+
+                if signal.is_some_and(|signal| signal.aborted()) {
+                    handler.error(address.clone(), "stopped".to_owned());
+                } else {
+                    match cached {
+                        Ok(part) => handler.bytes(part.url.clone(), part.body.clone()),
+                        Err(error) => handler.error(address.clone(), error.clone()),
+                    }
+                }
+                net.waker.wake(doc_id);
+                if first && let Some((postman, msg)) = news {
+                    postman.say(msg);
+                }
+                return;
+            }
+
             let result = net.part(request, page.clone(), kind).await;
             let postman = postman.filter(|_| kind != "font").zip(page);
             let news = postman.map(|(postman, page)| {

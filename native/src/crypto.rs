@@ -1,7 +1,7 @@
 //! Pure-Rust Web Crypto primitives backed by Graviola and `sha1`.
 //! `web/crypto.js` builds the standard `crypto.subtle` API on top of these.
 
-use boa_engine::object::builtins::{JsArrayBuffer, JsUint8Array};
+use boa_engine::object::builtins::{AlignedVec, JsArrayBuffer, JsTypedArray, JsUint8Array};
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::{
     Context, JsArgs, JsError, JsNativeError, JsResult, JsValue, NativeFunction, Source, js_string,
@@ -539,7 +539,10 @@ fn ecdh_derive(curve: &str, priv_raw: &[u8], peer_pub_raw: &[u8]) -> Result<Vec<
 
 fn read_bytes(value: &JsValue, context: &mut Context) -> JsResult<Vec<u8>> {
     if let Some(obj) = value.as_object() {
-        if let Ok(arr) = JsUint8Array::from_object(obj.clone()) {
+        if let Ok(arr) = JsTypedArray::from_object(obj.clone()) {
+            if let Some(bytes) = arr.with_bytes(<[u8]>::to_vec) {
+                return Ok(bytes);
+            }
             let len = arr.length(context)?;
             let mut out = Vec::with_capacity(len);
             for i in 0..len {
@@ -559,7 +562,9 @@ fn read_bytes(value: &JsValue, context: &mut Context) -> JsResult<Vec<u8>> {
 }
 
 fn to_uint8_array(bytes: &[u8], context: &mut Context) -> JsResult<JsValue> {
-    let arr = JsUint8Array::from_iter(bytes.iter().copied(), context)?;
+    let block = AlignedVec::from_slice(64, bytes);
+    let ab = JsArrayBuffer::from_byte_block(block, context)?;
+    let arr = JsUint8Array::from_array_buffer(ab, context)?;
     Ok(arr.into())
 }
 

@@ -35,13 +35,17 @@ static NO_UPGRADE_HOSTS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex:
 /// HTTPS addresses Crust upgraded to, with the HTTP address to fall back to.
 static UPGRADED: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
-fn upgrade_host_key(raw: &str) -> Option<String> {
-    let url = Url::parse(raw).ok()?;
+fn upgrade_host_key_url(url: &Url) -> Option<String> {
     let host = url.host_str()?.to_ascii_lowercase();
     Some(match url.port() {
         Some(port) => format!("{host}:{port}"),
         None => host,
     })
+}
+
+fn upgrade_host_key(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    upgrade_host_key_url(&url)
 }
 
 /// Hosts whose JavaScript Crust turned off for "Block scripts".
@@ -211,7 +215,6 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             filter::prepare();
-            cdm::ensure_widevine();
             let mut global = request_context_get_global_context();
             if let Some(global_ctx) = global.as_ref() {
                 global_ctx.register_scheme_handler_factory(
@@ -245,6 +248,7 @@ wrap_browser_process_handler! {
             OPEN_NEXT_SPLIT.store(split_mode && !pages.is_empty(), Ordering::Relaxed);
             *lock(&WAITING) = pages;
             open_window(&first);
+            cdm::ensure_widevine();
         }
 
         // Windows and tabs that Chromium opens itself also get Crust's handlers.
@@ -838,27 +842,41 @@ fn shield_request(
     let kind = request.resource_type();
     let main =
         kind == ResourceType::MAIN_FRAME || kind == ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME;
+    let target = Url::parse(&url).ok()?;
     let site = site_of(request, initiator, main);
-    let site_url = Url::parse(&site).ok()?;
+    let site_url = if site == url {
+        target.clone()
+    } else {
+        Url::parse(&site).ok()?
+    };
     let policy = SHIELDS.effective_for_url(&site_url);
     let tab = browser.as_deref().map(Browser::identifier).unwrap_or(-1);
+    let same = main || filter::is_same_site_urls(&target, &site_url);
 
     let mut block = None;
     // Pages the user opens are never blocked, only what those pages load.
-    if !main && let Ok(target) = Url::parse(&url) {
-        let same = filter::is_same_site(&url, &site);
-        block = SHIELDS.check_request(&target, &site_url, filter::name(kind), same, tab);
+    if !main {
+        block = SHIELDS.check_request_with_policy(
+            policy,
+            &target,
+            &site_url,
+            filter::name(kind),
+            same,
+            tab,
+        );
         if block.is_some() {
             on_ui(ui::refresh_buttons);
         }
     }
 
-    let upgrade = if block.is_none() && url.starts_with("http://") {
-        let skip = upgrade_host_key(&url).is_some_and(|key| lock(&NO_UPGRADE_HOSTS).contains(&key));
+    let upgrade = if block.is_none() && policy.should_upgrade_https(&target) {
+        let skip = upgrade_host_key_url(&target)
+            .is_some_and(|key| lock(&NO_UPGRADE_HOSTS).contains(&key));
         if skip {
             None
         } else {
-            filter::upgrade_target(&url, &site)
+            let mut https = target.clone();
+            https.set_scheme("https").ok().map(|()| String::from(https))
         }
     } else {
         None
@@ -877,6 +895,16 @@ fn shield_request(
     } else {
         CookieBlockLevel::AllowAll
     };
+
+    // Fast path: safe same-site requests that aren't blocked or upgraded don't
+    // need a C++ CEF ResourceRequestHandler + CookieAccessFilter wrapper.
+    if block.is_none()
+        && upgrade.is_none()
+        && (cookies == CookieBlockLevel::AllowAll
+            || (cookies == CookieBlockLevel::CrossSite && same))
+    {
+        return None;
+    }
 
     Some(ShieldRequest::new(block.is_some(), upgrade, cookies, site))
 }

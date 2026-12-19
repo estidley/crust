@@ -1,3 +1,4 @@
+    let hasBaseElement = false;
     // --- document.title ------------------------------------------------------
     const title = Object.getOwnPropertyDescriptor(documentProto, "title");
     if (title && !title.set) {
@@ -79,19 +80,24 @@
             for (const name of ["before", "after", "remove", "replaceWith"]) track(proto, name, beside);
         }
     };
-    /** `elements.js` acts on some attributes. */
+    /** `elements.js`, `canvas.js` and `media.js` only care about a handful of attributes. */
     let noticed = () => {};
+    const maybeNoticed = (element, key) => {
+        if (key === "src" || key === "width" || key === "height" || key === "loop" || key === "poster" || key.startsWith("on")) {
+            noticed(element, key);
+        }
+    };
     for (const name of ["setAttribute", "removeAttribute"]) {
         const original = elementProto[name];
         elementProto[name] = function (key, value) {
             key = String(key);
             if (!tracking) {
                 original.call(this, key, value);
-                return noticed(this, key);
+                return maybeNoticed(this, key);
             }
             const oldValue = this.getAttribute(key);
             original.call(this, key, value);
-            noticed(this, key);
+            maybeNoticed(this, key);
             if (key === "slot" || key === "name") settle();
             const definition = upgraded.has(this) && definitions.get(this.localName);
             if (definition && definition.watched.includes(key)) this.attributeChangedCallback?.(key, oldValue, this.getAttribute(key), null);
@@ -131,6 +137,7 @@
     if (missing("customElements")) {
         const create = document.createElement;
         documentProto.createElement = function (name, options) {
+            if (String(name).toLowerCase() === "base") hasBaseElement = true;
             const element = create.call(this, name, options);
             if (definitions.size) upgrade(element);
             return element;

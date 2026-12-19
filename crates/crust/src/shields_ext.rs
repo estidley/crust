@@ -22,7 +22,7 @@ pub const EXT_ID: &str = "kmcenknephakmmelhejgkeahggkfmifg";
 const EXT_PUBLIC_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsf7WYIP6i6PSJLDKP3+q8gBcwxrzUmAm3E2mJcyTDqc5tvFEeRL3Jxqyxy9NMQdxtmeL36NszN4a99kNwkXjuZfJ9FQtsgmd9jBpAIrzm5qv5dWg9hHSJpoGTMH6iSemKLgSQQvc4/QNyX+O99DQ9GRTJ8CuTCj1W64RvYgjdl492VoMIkeFYgr/nKgPwWnQViCxRYkKogHfLvO1Xozcg6avMqBz1YegFcF88x9kJO2NSUccQQbM9XIY0YM1XFoCqoG3kX35wGSrCMRrFMxkCc7cGGc/j+gjS1YWq6ykDL+TdcOALxQROmzslbf1VwiBnN64DOXNONaLqGj/3zfkAQIDAQAB";
 
 /// Bump whenever embedded extension files change so existing profiles refresh.
-const EXT_REV: &str = "3";
+const EXT_REV: &str = "4";
 
 const ICON_16: &[u8] = include_bytes!("../../../assets/brand/crust/16.png");
 const ICON_24: &[u8] = include_bytes!("../../../assets/brand/crust/24.png");
@@ -281,6 +281,7 @@ pub fn prepare(profile_dir: &Path) -> Option<PathBuf> {
 const BACKGROUND_JS: &str = r##"const BADGE_BG = "#D87839";
 const BADGE_FG = "#FFFFFF";
 const iconCache = {};
+const tabVisualCache = new Map();
 let cfgPromise = null;
 
 function getConfig() {
@@ -343,22 +344,27 @@ async function syncTab(tab) {
     const isSite = Boolean(data.is_site);
     const text = count > 99 ? "99+" : count > 0 ? String(count) : "";
 
-    await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: up ? BADGE_BG : "#7a6a5c" });
-    if (chrome.action.setBadgeTextColor) {
-      await chrome.action.setBadgeTextColor({ tabId: tab.id, color: BADGE_FG });
-    }
-    await chrome.action.setBadgeText({ tabId: tab.id, text });
-
     const state = isSite && !up ? "burnt" : count > 0 ? "toasted" : "fresh";
-    if (state === "fresh") {
-      await chrome.action.setIcon({
-        tabId: tab.id,
-        path: { 16: "icons/fresh-16.png", 24: "icons/fresh-24.png", 32: "icons/fresh-32.png" }
-      });
-    } else {
-      const imageData = await gradedIcon(state);
-      if (imageData) {
-        await chrome.action.setIcon({ tabId: tab.id, imageData });
+    const bg = up ? BADGE_BG : "#7a6a5c";
+    const visualKey = `${state}|${text}|${bg}`;
+    if (tabVisualCache.get(tab.id) !== visualKey) {
+      tabVisualCache.set(tab.id, visualKey);
+      await chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: bg });
+      if (chrome.action.setBadgeTextColor) {
+        await chrome.action.setBadgeTextColor({ tabId: tab.id, color: BADGE_FG });
+      }
+      await chrome.action.setBadgeText({ tabId: tab.id, text });
+
+      if (state === "fresh") {
+        await chrome.action.setIcon({
+          tabId: tab.id,
+          path: { 16: "icons/fresh-16.png", 24: "icons/fresh-24.png", 32: "icons/fresh-32.png" }
+        });
+      } else {
+        const imageData = await gradedIcon(state);
+        if (imageData) {
+          await chrome.action.setIcon({ tabId: tab.id, imageData });
+        }
       }
     }
 
@@ -376,6 +382,10 @@ async function syncActive() {
     if (tabs[0]) await syncTab(tabs[0]);
   } catch {}
 }
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabVisualCache.delete(tabId);
+});
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   chrome.tabs.get(tabId, (tab) => {

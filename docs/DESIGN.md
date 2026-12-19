@@ -314,6 +314,43 @@ Edge), and completes the first page and script test ahead of both. Chrome is
 slightly ahead on the 2D animation frame rate test (147.9 vs. 146.7 fps) and
 idle CPU on the worker page (0.02% vs. 0.11%).
 
+## Max-Intensity 15-Test Comparison (Chrome vs. Brave vs. Both Crust Variations)
+
+Measured on 18 December 2026 with `tools/compare/stress_suite.py` (10 timed rounds
+per workload, 3 rounds per real-world site, warm-up excluded, fresh profiles,
+1280×900 visible window, local `127.0.0.1` server including token-bucket paced
+4K60 H.264 `39.45 Mbps` and VP9 `43.66 Mbps` streams). Full raw 10-round averages
+and standard deviations are in
+[docs/chrome_brave_crust_comparison.json](chrome_brave_crust_comparison.json),
+with light/dark SVG charts in `assets/charts/stress_*.svg`.
+
+| Workload (10-Round Mean) | Chrome HW ON | Chrome HW OFF | Brave HW ON | Brave HW OFF | Crust CEF HW ON | Crust CEF HW OFF | Crust Native Rust |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 01 Cold Window Open | 267.6 ms | 267.0 ms | 320.0 ms | 329.4 ms | 241.2 ms | 252.4 ms | **97.4 ms** |
+| 02 First Local Page Ready | 397.8 ms | 396.1 ms | 422.8 ms | 480.4 ms | **383.8 ms** | 399.2 ms | 804.7 ms |
+| 03 Heavy Page (6k cards + 600 imgs) | 680.0 ms | 605.9 ms | 620.9 ms | 771.5 ms | 878.9 ms | 1,014.7 ms | **579.2 ms** |
+| 04 Heavy DOM Thrash (25k nodes) | 1,618.9 ms | **1,465.5 ms** | 1,552.4 ms | 1,530.3 ms | 1,971.2 ms | 2,049.4 ms | 5,270.5 ms |
+| 05 CSS Paint (2,500 tiles) | 19.9 fps | 5.7 fps | **20.4 fps** | 5.7 fps | 14.6 fps | 5.4 fps | 18.3 fps (3.5% CPU) |
+| 06 JS Compute (Sieve+Sort+Ray+JSON) | 105.3 ms | 107.9 ms | **105.0 ms** | 131.7 ms | 120.1 ms | 158.7 ms | 3,027.1 ms |
+| 07 WebAssembly (150M i32 + 50M f64) | 743.5 ms | 732.2 ms | 751.5 ms | 751.3 ms | 789.7 ms | 770.0 ms | **308.2 ms** |
+| 08 Parallel Web Workers (8×12M, 32 MB) | 92.2 ms | 97.9 ms | **89.2 ms** | 98.6 ms | 148.9 ms | 116.9 ms | 11,630.9 ms |
+| 09 2D Canvas (40k shapes/frame) | 63.0 fps | 20.6 fps | **64.8 fps** | 21.7 fps | 33.0 fps | 17.4 fps | 4.6 fps |
+| 10 3D WebGL (2.15M tris + 16-oct FBM) | 138.9 fps | 4.05 fps | 140.1 fps | 4.10 fps | 137.7 fps (**1.87% CPU**) | 4.07 fps | **164.2 fps** |
+| 11 Paced 4K60 H.264 (39.5 Mbps) | 60.7 fps (**1.05% CPU**) | 60.7 fps (10.0% CPU) | 59.9 fps (1.72% CPU) | 60.7 fps (10.7% CPU) | 59.8 fps (1.11% CPU) | 59.4 fps (11.0% CPU) | 59.5 fps (0% drop, 1.68% CPU) |
+| 12 Paced 4K60 VP9 (43.7 Mbps) | 59.0 fps (**0.96% CPU**) | 60.7 fps (13.5% CPU) | 59.8 fps (1.70% CPU) | 60.6 fps (14.2% CPU) | 59.2 fps (1.62% CPU) | 56.0 fps (18.6% CPU) | 49.0 fps (1.62% CPU) |
+| 13 Web Crypto (32 MB) + IDB (1k) | **156.6 ms** | 157.7 ms | 159.4 ms | 163.4 ms | 214.5 ms | 221.6 ms | 876.4 ms |
+| 14 Web Standards Parity (133 checks) | **99.2%** | 92.5% | 94.7% | 92.5% | 97.0% | 92.5% | 91.7% |
+| 15 Privacy Blocking / Real-Site RAM | 0/5 · 188.6 MB | 0/5 · 167.8 MB | 0/5 · 178.2 MB | 0/5 · 160.7 MB | **5/5** · 172.3 MB | **5/5** · 154.1 MB | **5/5 · 143.4 MB** |
+
+Where Crust loses honestly: Crust Chromium is built from CEF 158 with
+`chrome_pgo_phase=0` and `disable_fieldtrial_testing_config=true` (no Google
+proprietary PGO profile), so Blink/V8 CPU-bound paths (`Heavy Page Load`,
+`DOM Thrash`, `CSS Paint`, `JS Compute`, `Canvas 2D`, `Crypto+IDB`) trail
+PGO-compiled Chrome 159 / Brave 159. Crust All-Rust Native trails V8 TurboFan on
+heavy pure-JS/worker compute, runs CPU `tiny-skia` for 2D Canvas, and drops 18%
+of frames on 4K60 VP9 D3D11 staging readback (while playing 4K60 H.264 with 0%
+drops).
+
 ## Rules for speed claims
 
 Compare browsers one at a time, with fresh profiles, the same pages and the same

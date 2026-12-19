@@ -184,17 +184,72 @@ fn named(arguments: &[JsValue]) -> Option<&JsValue> {
     is_way.then_some(first)
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_hex_color(bytes: &[u8]) -> Option<Color> {
+    match bytes.len() {
+        4 => {
+            let r = hex_nibble(bytes[1])?;
+            let g = hex_nibble(bytes[2])?;
+            let b = hex_nibble(bytes[3])?;
+            Some(Color::from_rgba8(r * 17, g * 17, b * 17, 255))
+        }
+        7 => {
+            let r = (hex_nibble(bytes[1])? << 4) | hex_nibble(bytes[2])?;
+            let g = (hex_nibble(bytes[3])? << 4) | hex_nibble(bytes[4])?;
+            let b = (hex_nibble(bytes[5])? << 4) | hex_nibble(bytes[6])?;
+            Some(Color::from_rgba8(r, g, b, 255))
+        }
+        9 => {
+            let r = (hex_nibble(bytes[1])? << 4) | hex_nibble(bytes[2])?;
+            let g = (hex_nibble(bytes[3])? << 4) | hex_nibble(bytes[4])?;
+            let b = (hex_nibble(bytes[5])? << 4) | hex_nibble(bytes[6])?;
+            let a = (hex_nibble(bytes[7])? << 4) | hex_nibble(bytes[8])?;
+            Some(Color::from_rgba8(r, g, b, a))
+        }
+        _ => None,
+    }
+}
+
 fn color_of(text: &str) -> Option<Color> {
     let text = text.trim();
+    if text.as_bytes().first() == Some(&b'#')
+        && let Some(c) = parse_hex_color(text.as_bytes())
+    {
+        return Some(c);
+    }
     if text.eq_ignore_ascii_case("currentcolor") {
         return Some(Color::BLACK);
     }
-    let color = color::parse_color(text).ok()?;
-    let [red, green, blue, alpha] = color
-        .to_alpha_color::<color::Srgb>()
-        .to_rgba8()
-        .to_u8_array();
-    Some(Color::from_rgba8(red, green, blue, alpha))
+    thread_local! {
+        static CACHE: RefCell<std::collections::HashMap<String, Option<Color>>> =
+            RefCell::new(std::collections::HashMap::new());
+    }
+    CACHE.with(|cache| {
+        if let Some(&hit) = cache.borrow().get(text) {
+            return hit;
+        }
+        let parsed = color::parse_color(text).ok().map(|c| {
+            let [red, green, blue, alpha] = c
+                .to_alpha_color::<color::Srgb>()
+                .to_rgba8()
+                .to_u8_array();
+            Color::from_rgba8(red, green, blue, alpha)
+        });
+        let mut map = cache.borrow_mut();
+        if map.len() >= 1024 {
+            map.clear();
+        }
+        map.insert(text.to_owned(), parsed);
+        parsed
+    })
 }
 
 /// A color as scripts get it back.
@@ -424,26 +479,29 @@ const METHODS: [(&str, usize, Work); 27] = [
         let Some(rect) = numbers::<4>(arguments, 0, context)? else {
             return NOTHING;
         };
-        with(this, |sheet| {
-            let mut trail = Trail::default();
-            trail.rect(sheet.state.matrix, rect);
-            // The next path's first point would draw a dot.
-            trail.0.pop();
-            sheet.stroke(&trail.0);
-        })?;
+        with(this, |sheet| sheet.stroke_rect(rect))?;
         NOTHING
     }),
     ("fill", 0, |this, arguments, _| {
         with(this, |sheet| {
-            let path = path_for(sheet, named(arguments));
-            sheet.fill(&path, rule_in(arguments));
+            let rule = rule_in(arguments);
+            match named(arguments) {
+                Some(way) => {
+                    let path = path_for(sheet, Some(way));
+                    sheet.fill(&path, rule);
+                }
+                None => sheet.fill_current(rule),
+            }
         })?;
         NOTHING
     }),
     ("stroke", 0, |this, arguments, _| {
-        with(this, |sheet| {
-            let path = path_for(sheet, named(arguments));
-            sheet.stroke(&path);
+        with(this, |sheet| match named(arguments) {
+            Some(way) => {
+                let path = path_for(sheet, Some(way));
+                sheet.stroke(&path);
+            }
+            None => sheet.stroke_current(),
         })?;
         NOTHING
     }),
@@ -879,7 +937,12 @@ fn set_ink(this: &JsValue, arguments: &[JsValue], which: usize) -> JsResult<JsVa
         return NOTHING;
     }
     let ink = if let Some(text) = value.as_string() {
-        color_of(&text.to_std_string_lossy()).map(Ink::Color)
+        let fast = text
+            .as_str()
+            .as_latin1()
+            .and_then(|bytes| (bytes.first() == Some(&b'#')).then(|| parse_hex_color(bytes)).flatten());
+        fast.or_else(|| color_of(&text.to_std_string_lossy()))
+            .map(Ink::Color)
     } else {
         value.as_object().and_then(|object| {
             let shades = object.downcast_ref::<Shades>();

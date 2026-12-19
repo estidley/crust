@@ -52,6 +52,10 @@ pub unsafe extern "C" fn RunWinMain(
         return 1;
     };
     profile::prepare(&profile);
+    // Warm up Shields filter lists off the UI thread in parallel with CEF init.
+    let _ = std::thread::Builder::new()
+        .name("crust-shields-init".into())
+        .spawn(filter::prepare);
     let profile = CefString::from(profile.to_string_lossy().as_ref());
     let settings = Settings {
         root_cache_path: profile.clone(),

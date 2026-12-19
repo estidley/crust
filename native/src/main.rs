@@ -97,11 +97,7 @@ fn main() {
         // The window takes longer to open than most pages take to arrive.
         net.visit_early(url);
     }
-    let parts: Arc<dyn NetProvider> = Arc::new(Parts {
-        net: Arc::clone(&net),
-        page: None,
-        postman: None,
-    });
+    let parts: Arc<dyn NetProvider> = Arc::new(Parts::new(Arc::clone(&net), None, None));
     let mut fonts = FontContext::default();
     let bullets = Blob::new(Arc::new(BULLET_FONT) as _);
     fonts.collection.register_fonts(bullets, None);

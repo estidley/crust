@@ -723,6 +723,12 @@ wrap_load_handler! {
                 return;
             }
             let failed = failed.to_string();
+            if let Some(target) = urls::resolve(&failed)
+                && target != failed
+            {
+                frame.load_url(Some(&CefString::from(target.as_str())));
+                return;
+            }
             let fallback = lock(&UPGRADED).remove(&failed);
             if let Some(http) = fallback {
                 if let Some(key) = upgrade_host_key(&http) {

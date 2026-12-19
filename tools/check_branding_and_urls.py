@@ -72,8 +72,13 @@ def main():
                 ws_help.close()
                 close_tab(port, tid_help)
 
-            # 4. Test navigating to crust:// internal URLs via Page.navigate
+            # 4. Test navigating to crust:// internal URLs and chrome:// shorthand aliases
             routes = [
+                ("chrome://help", "chrome://settings/help"),
+                ("chrome://help/", "chrome://settings/help"),
+                ("crust://help", "chrome://settings/help"),
+                ("chrome://passwords", "chrome://password-manager/passwords"),
+                ("chrome://performance", "chrome://settings/performance"),
                 ("crust://gpu", "chrome://gpu/"),
                 ("crust://bookmarks", "chrome://bookmarks/"),
                 ("crust://discards", "chrome://discards/"),

@@ -1,7 +1,7 @@
     // Browser features the script engine doesn't have yet. These files run before a
     // page's own scripts. Most features are only added where they're missing, so
     // they step aside as the engine grows.
-    const { saved, web, agent, nativeEvent, worker, site, album, fpBlock = true, fpSeed = 0, allowCookies = true } = globalThis.__crust;
+    const { saved, web, agent, nativeEvent, worker, site, album, fpBlock = true, fpSeed = 0, allowCookies = true, deliverToken = "" } = globalThis.__crust;
     // Workers take this away from their scripts, but the code here still needs it.
     const { document } = globalThis;
     const tools = globalThis.__crust_tools;
@@ -40,12 +40,17 @@
     let arrived = () => {};
     /** `media.js` hears from its players. */
     let heardFilm = () => {};
-    Object.defineProperty(globalThis, "__crust_deliver", { value(message) {
-        if (message.arrived !== undefined) return arrived(message);
-        if (message.media !== undefined) return heardFilm(message);
-        const more = answers.get(message.id)?.(message);
-        if (!more) answers.delete(message.id);
-    } });
+    Object.defineProperty(globalThis, "__crust_deliver", {
+        writable: false,
+        configurable: false,
+        value(token, message) {
+            if (!deliverToken || token !== deliverToken || !message || typeof message !== "object") return;
+            if (message.arrived !== undefined) return arrived(message);
+            if (message.media !== undefined) return heardFilm(message);
+            const more = answers.get(message.id)?.(message);
+            if (!more) answers.delete(message.id);
+        },
+    });
 
     // --- Time and chance -----------------------------------------------------
     const began = Date.now();

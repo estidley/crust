@@ -98,9 +98,39 @@ fn bundle(release: bool) -> Result<PathBuf> {
         built.join("vk_swiftshader_icd.json"),
         folder.join("vk_swiftshader_icd.json"),
     )?;
+    copy_license_notices(&folder)?;
     write_launcher(&built.join("bootstrap.exe"), &folder.join("crust.exe"))?;
     grant_appcontainer_read(&folder)?;
     Ok(folder)
+}
+
+/// Copies Chromium/CEF BSD-3-Clause notices (`LICENSE.txt`, `CREDITS.html`) and
+/// Crust's `THIRD_PARTY_LICENSES.md` into the distributed bundle when present.
+fn copy_license_notices(folder: &Path) -> Result<()> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(repo_root) = manifest_dir.ancestors().nth(2) {
+        let notices = repo_root.join("THIRD_PARTY_LICENSES.md");
+        if notices.is_file() {
+            fs::copy(&notices, folder.join("THIRD_PARTY_LICENSES.md"))?;
+        }
+    }
+    if let Some(cef_root) = env::var_os("CEF_PATH").map(PathBuf::from)
+        && let Ok(versions) = fs::read_dir(&cef_root)
+    {
+        for ver in versions.flatten() {
+            let plat = ver.path().join("cef_windows_x86_64");
+            if plat.is_dir() {
+                for name in ["LICENSE.txt", "CREDITS.html"] {
+                    let src = plat.join(name);
+                    if src.is_file() {
+                        fs::copy(&src, folder.join(name))?;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Builds the standalone Chrome-style `CrustSetup.exe` with the official toast icon
@@ -292,8 +322,16 @@ fn stamp_pe(
 /// sandbox. Installations under `C:\Program Files` inherit these rights from
 /// Windows, whereas local bundle directories do not.
 #[cfg(windows)]
+fn system32_icacls() -> PathBuf {
+    env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join(r"System32\icacls.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\icacls.exe"))
+}
+
+#[cfg(windows)]
 fn grant_appcontainer_read(folder: &Path) -> Result<()> {
-    let output = Command::new("icacls")
+    let output = Command::new(system32_icacls())
         .arg(folder)
         .args([
             "/grant",

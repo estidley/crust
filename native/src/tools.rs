@@ -6,13 +6,17 @@ use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue, NativeFunction, js_string};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+const MAX_STASHED_BUFFERS: usize = 4096;
+const MAX_STASHED_BYTES: usize = 512 * 1024 * 1024;
 
 /// Binary transfer side-table for zero-JSON `ArrayBuffer` transfer between
 /// pages and Web Workers.
 static STASHED_BUFFERS: LazyLock<Mutex<HashMap<u64, AlignedVec<u8>>>> =
     LazyLock::new(Mutex::default);
+static STASHED_BYTES: AtomicUsize = AtomicUsize::new(0);
 static NEXT_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 
 fn stash_buffer(_: &JsValue, args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
@@ -21,6 +25,16 @@ fn stash_buffer(_: &JsValue, args: &[JsValue], _context: &mut Context) -> JsResu
         .as_object()
         .ok_or_else(|| JsNativeError::typ().with_message("expected ArrayBuffer"))?;
     let ab = JsArrayBuffer::from_object(obj)?;
+    let byte_len = ab.data().as_deref().map_or(0, <[u8]>::len);
+    let mut table = STASHED_BUFFERS.lock().expect("no panics while held");
+    let current_bytes = STASHED_BYTES.load(Ordering::Relaxed);
+    if table.len() >= MAX_STASHED_BUFFERS
+        || current_bytes.saturating_add(byte_len) > MAX_STASHED_BYTES
+    {
+        return Err(JsNativeError::range()
+            .with_message("transfer buffer quota exceeded")
+            .into());
+    }
     let detach = args.get_or_undefined(1).to_boolean();
     let block = if detach {
         ab.detach(&JsValue::undefined())?
@@ -28,21 +42,26 @@ fn stash_buffer(_: &JsValue, args: &[JsValue], _context: &mut Context) -> JsResu
         let data = ab.data();
         AlignedVec::from_slice(64, data.as_deref().unwrap_or(&[]))
     };
+    let stored_len = block.len();
     let id = NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed);
-    STASHED_BUFFERS
-        .lock()
-        .expect("no panics while held")
-        .insert(id, block);
+    table.insert(id, block);
+    STASHED_BYTES.fetch_add(stored_len, Ordering::Relaxed);
     Ok((id as f64).into())
 }
 
 fn take_buffer(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let id = args.get_or_undefined(0).to_number(context)? as u64;
-    let block = STASHED_BUFFERS
+    let block = match STASHED_BUFFERS
         .lock()
         .expect("no panics while held")
         .remove(&id)
-        .unwrap_or_else(|| AlignedVec::with_capacity(64, 0));
+    {
+        Some(block) => {
+            STASHED_BYTES.fetch_sub(block.len(), Ordering::Relaxed);
+            block
+        }
+        None => AlignedVec::with_capacity(64, 0),
+    };
     Ok(JsArrayBuffer::from_byte_block(block, context)?.into())
 }
 

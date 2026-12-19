@@ -2,7 +2,7 @@
 
 use crate::bridge::{Mailbox, Postman, Wish};
 use crate::net::{Net, Parts, Scripts};
-use crate::page::{deliver, prepare_worker};
+use crate::page::{deliver, json_for_js, new_deliver_token, prepare_worker};
 use blitz_dom::{Document, DocumentConfig, FontContext};
 use blitz_traits::net::Url;
 use blitz_vibey_script::ScriptDocument;
@@ -134,9 +134,10 @@ fn run(
         names: HashMap::new(),
     };
     let mut script = ScriptDocument::from_markup("", config).with_fetcher(scripts);
+    let deliver_token = new_deliver_token();
     prepare_worker(
         &mut script,
-        &json!({ "saved": {}, "web": true, "site": site, "worker": { "name": name, "module": module } }),
+        &json!({ "saved": {}, "web": true, "site": site, "worker": { "name": name, "module": module }, "deliverToken": &deliver_token }),
         MOST_LOOPS,
     );
     let complain = |script: &mut ScriptDocument| {
@@ -145,9 +146,10 @@ fn run(
         }
     };
     if module {
-        let address = json!(url.as_str());
+        let address = json_for_js(&json!(url.as_str()));
+        let tok_js = json_for_js(&json!(&deliver_token));
         script.eval(&format!(
-            "import({address}).then(() => __crust_deliver({{ id: 0, ready: true }}),\
+            "import({address}).then(() => __crust_deliver({tok_js},{{ id: 0, ready: true }}),\
              (error) => setTimeout(() => {{ throw error }}))"
         ));
     } else {
@@ -173,8 +175,8 @@ fn run(
         if ended.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let ran =
-            deliver(&mut mailbox, &mut script) | script.poll(Some(Context::from_waker(&waker)));
+        let ran = deliver(&mut mailbox, &mut script, &deliver_token)
+            | script.poll(Some(Context::from_waker(&waker)));
         if !ran {
             // Without this, what the last piece of work left behind stays until the next piece
             // of work allocates enough, which may never come.

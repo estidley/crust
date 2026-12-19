@@ -17,6 +17,14 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const DEFAULT_UPDATE_REPO: &str = "estidley/crust";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Only trusted GitHub HTTPS endpoints may serve release metadata or binaries.
+const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseInfo {
     pub tag: String,
@@ -25,60 +33,143 @@ pub struct ReleaseInfo {
     pub use_api_asset_download: bool,
 }
 
+/// Validates a GitHub `owner/repo` slug strictly to prevent URL path injection.
+pub fn validate_repo(repo: &str) -> Result<(), String> {
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("Invalid --update-repo value {repo:?}: expected owner/repo"));
+    };
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 100
+            && s != "."
+            && s != ".."
+            && !s.starts_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if !valid_part(owner) || !valid_part(name) {
+        return Err(format!("Invalid --update-repo value {repo:?}: unsafe characters"));
+    }
+    Ok(())
+}
+
+/// Validates that a download URL is HTTPS on an allowlisted GitHub host with no
+/// credentials, whitespace, control characters, or option-injection prefixes.
+pub fn validate_asset_url(url: &str) -> Result<(), String> {
+    if url.is_empty() || url.len() > 2048 || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("Refusing unsafe download URL (control/whitespace characters)".to_owned());
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err(format!("Refusing non-HTTPS download URL: {url}"));
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return Err(format!("Refusing download URL with non-standard authority: {url}"));
+    }
+    let host = authority.to_ascii_lowercase();
+    if !TRUSTED_DOWNLOAD_HOSTS.iter().any(|allowed| *allowed == host) {
+        return Err(format!("Refusing untrusted download host: {host}"));
+    }
+    Ok(())
+}
+
+fn constant_time_eq_ascii_ignore_case(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        diff |= x.to_ascii_lowercase() ^ y.to_ascii_lowercase();
+    }
+    diff == 0
+}
+
+fn system_curl_exe() -> PathBuf {
+    env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join(r"System32\curl.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\curl.exe"))
+}
+
+fn private_update_dir(tag: &str) -> PathBuf {
+    let safe_tag: String = tag
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let base = env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("Crust").join("Temp"))
+        .unwrap_or_else(env::temp_dir);
+    base.join(format!("crust-update-{}-{safe_tag}", std::process::id()))
+}
+
 /// Checks GitHub Releases for the latest Crust release metadata.
 pub fn fetch_latest_release(repo: &str) -> Result<ReleaseInfo, String> {
+    validate_repo(repo)?;
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let token = auth_token();
     let json = curl_get_string(&url, token.as_deref(), "application/vnd.github+json")?;
-    parse_release_json(&json, token.is_some())
+    let info = parse_release_json(&json, token.is_some())?;
+    validate_asset_url(&info.setup_asset_url)?;
+    if let Some(sum_url) = &info.checksums_asset_url {
+        validate_asset_url(sum_url)?;
+    }
+    Ok(info)
 }
 
-/// Downloads the latest `CrustSetup.exe`, verifies its SHA-256 against
-/// `SHA256SUMS.txt` when available, and returns the local temp installer path.
+/// Downloads the latest `CrustSetup.exe`, requires and verifies its SHA-256
+/// checksum against `SHA256SUMS.txt` (failing closed if missing or mismatched),
+/// and returns the local private installer path.
 pub fn download_and_verify(
     release: &ReleaseInfo,
     progress: impl Fn(&str, u32),
 ) -> Result<PathBuf, String> {
+    validate_asset_url(&release.setup_asset_url)?;
+    let sum_url = release.checksums_asset_url.as_deref().ok_or_else(|| {
+        format!(
+            "Refusing to install unverified update {}: release is missing SHA256SUMS.txt",
+            release.tag
+        )
+    })?;
+    validate_asset_url(sum_url)?;
+
     let token = auth_token();
-    let dir = env::temp_dir().join(format!(
-        "crust-update-{}-{}",
-        std::process::id(),
-        release.tag.replace(['/', '\\', ':'], "_")
-    ));
+    let dir = private_update_dir(&release.tag);
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create temp update folder: {e}"))?;
 
-    let expected_sha = if let Some(sum_url) = &release.checksums_asset_url {
-        progress("Fetching release checksums...", 22);
-        let accept = if release.use_api_asset_download {
-            "application/octet-stream"
-        } else {
-            "*/*"
-        };
-        let sums = curl_get_string(sum_url, token.as_deref(), accept)?;
-        parse_sha256sums(&sums, "CrustSetup.exe")
-    } else {
-        None
-    };
-
-    let dest = dir.join("CrustSetup.exe");
-    progress(&format!("Downloading Crust {}...", release.tag), 45);
+    progress("Fetching release checksums...", 22);
     let accept = if release.use_api_asset_download {
         "application/octet-stream"
     } else {
         "*/*"
     };
+    let sums = curl_get_string(sum_url, token.as_deref(), accept)?;
+    let expected = parse_sha256sums(&sums, "CrustSetup.exe").ok_or_else(|| {
+        format!(
+            "Refusing to install unverified update {}: SHA256SUMS.txt has no CrustSetup.exe entry",
+            release.tag
+        )
+    })?;
+
+    let dest = dir.join("CrustSetup.exe");
+    progress(&format!("Downloading Crust {}...", release.tag), 45);
     curl_download(&release.setup_asset_url, &dest, token.as_deref(), accept)?;
 
-    if let Some(expected) = expected_sha {
-        progress("Verifying SHA-256 signature...", 82);
-        let actual = sha256_file_hex(&dest)
-            .map_err(|e| format!("Could not hash downloaded installer: {e}"))?;
-        if !actual.eq_ignore_ascii_case(&expected) {
-            let _ = fs::remove_file(&dest);
-            return Err(format!(
-                "SHA-256 verification failed for CrustSetup.exe (expected {expected}, got {actual})"
-            ));
-        }
+    progress("Verifying SHA-256 signature...", 82);
+    let actual = sha256_file_hex(&dest)
+        .map_err(|e| format!("Could not hash downloaded installer: {e}"))?;
+    if !constant_time_eq_ascii_ignore_case(&actual, &expected) {
+        let _ = fs::remove_file(&dest);
+        return Err(format!(
+            "SHA-256 verification failed for CrustSetup.exe (expected {expected}, got {actual})"
+        ));
     }
 
     Ok(dest)
@@ -109,9 +200,16 @@ fn auth_token() -> Option<String> {
 }
 
 fn curl_base(token: Option<&str>, accept: &str) -> Command {
-    let mut cmd = Command::new("curl.exe");
+    let mut cmd = Command::new(system_curl_exe());
     cmd.args([
         "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--tlsv1.2",
+        "--max-filesize",
+        "536870912",
         "--retry",
         "2",
         "--connect-timeout",
@@ -129,8 +227,9 @@ fn curl_base(token: Option<&str>, accept: &str) -> Command {
 }
 
 fn curl_get_string(url: &str, token: Option<&str>, accept: &str) -> Result<String, String> {
+    validate_asset_url(url)?;
     let out = curl_base(token, accept)
-        .arg(url)
+        .args(["--", url])
         .output()
         .map_err(|e| format!("Failed to invoke curl.exe: {e}"))?;
     if !out.status.success() {
@@ -145,13 +244,15 @@ fn curl_get_string(url: &str, token: Option<&str>, accept: &str) -> Result<Strin
 }
 
 fn curl_download(url: &str, dest: &Path, token: Option<&str>, accept: &str) -> Result<(), String> {
+    validate_asset_url(url)?;
     let out = curl_base(token, accept)
-        .args(["-o"])
+        .arg("-o")
         .arg(dest)
-        .arg(url)
+        .args(["--", url])
         .output()
         .map_err(|e| format!("Failed to invoke curl.exe: {e}"))?;
     if !out.status.success() {
+        let _ = fs::remove_file(dest);
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
             "Failed to download update ({}): {}",
@@ -471,5 +572,30 @@ mod tests {
             parse_sha256sums(sums, "CrustSetup.exe").as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
+    }
+
+    #[test]
+    fn rejects_untrusted_repos_urls_and_missing_checksums() {
+        assert!(validate_repo("estidley/crust").is_ok());
+        assert!(validate_repo("evil/repo/extra").is_err());
+        assert!(validate_repo("../crust").is_err());
+        assert!(validate_repo("estidley/crust?foo=bar").is_err());
+        assert!(validate_repo("-flag/crust").is_err());
+
+        assert!(validate_asset_url("https://github.com/estidley/crust/releases/download/v0.1.0/CrustSetup.exe").is_ok());
+        assert!(validate_asset_url("https://api.github.com/repos/estidley/crust/releases/assets/1").is_ok());
+        assert!(validate_asset_url("http://github.com/estidley/crust/CrustSetup.exe").is_err());
+        assert!(validate_asset_url("https://evil.example/CrustSetup.exe").is_err());
+        assert!(validate_asset_url("https://github.com@evil.example/CrustSetup.exe").is_err());
+        assert!(validate_asset_url("https://github.com/a\nb").is_err());
+
+        let missing_sums = ReleaseInfo {
+            tag: "v9.9.9".to_owned(),
+            setup_asset_url: "https://github.com/estidley/crust/releases/download/v9.9.9/CrustSetup.exe".to_owned(),
+            checksums_asset_url: None,
+            use_api_asset_download: false,
+        };
+        let err = download_and_verify(&missing_sums, |_, _| {}).unwrap_err();
+        assert!(err.contains("SHA256SUMS.txt"), "unexpected err: {err}");
     }
 }

@@ -60,7 +60,26 @@ pub struct First(Option<Url>);
 #[derive(Clone, Copy)]
 pub struct Incognito(pub bool);
 
+#[cfg(target_os = "windows")]
+fn harden_dll_search_order() {
+    const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetDllDirectoryW(path_name: *const u16) -> i32;
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    }
+    let empty = [0u16];
+    unsafe {
+        let _ = SetDllDirectoryW(empty.as_ptr());
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn harden_dll_search_order() {}
+
 fn main() {
+    harden_dll_search_order();
     if env::var_os(GRAPHICS).is_none() && has_vulkan() {
         // SAFETY: nothing else runs yet that could read it at the same time.
         unsafe { env::set_var(GRAPHICS, "vulkan") };

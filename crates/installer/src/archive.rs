@@ -19,6 +19,39 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MAGIC: &[u8; 8] = b"CRUSTPKG";
 pub const TRAILER_LEN: u64 = 32;
+/// Hard safety caps to defeat malformed archive / gzip-bomb payloads.
+const MAX_ENTRIES: usize = 16_384;
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn is_windows_reserved_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Trailer {
@@ -59,9 +92,14 @@ impl Trailer {
     }
 }
 
-/// Validates that an archive entry path is relative and cannot escape `dest`.
+/// Validates that an archive entry path is relative, Windows-safe, and cannot escape `dest`.
 pub fn safe_relative_path(rel: &str) -> io::Result<PathBuf> {
-    if rel.is_empty() || rel.contains('\\') || rel.starts_with('/') {
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.starts_with('/')
+        || rel.contains(':')
+        || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid archive path: {rel:?}"),
@@ -70,7 +108,16 @@ pub fn safe_relative_path(rel: &str) -> io::Result<PathBuf> {
     let mut out = PathBuf::new();
     for comp in Path::new(rel).components() {
         match comp {
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                if s.ends_with('.') || s.ends_with(' ') || is_windows_reserved_name(&s) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unsafe Windows filename component in {rel:?}"),
+                    ));
+                }
+                out.push(part);
+            }
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -88,6 +135,16 @@ pub fn safe_relative_path(rel: &str) -> io::Result<PathBuf> {
     Ok(out)
 }
 
+fn reject_symlink(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing to write through symlink: {}", path.display()),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Extracts all entries from the `CRUSTPKG` overlay in `exe_path` into `dest`.
 /// Calls `on_progress(written_bytes, total_bytes, current_file)` as extraction proceeds.
 pub fn extract_from_exe<F>(exe_path: &Path, dest: &Path, mut on_progress: F) -> io::Result<u64>
@@ -101,12 +158,20 @@ where
             "This CrustSetup.exe does not contain an installation payload.",
         )
     })?;
+    if trailer.total_uncompressed > MAX_TOTAL_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "installer payload exceeds maximum permitted size",
+        ));
+    }
     file.seek(SeekFrom::Start(trailer.payload_offset))?;
     let limited = file.take(trailer.payload_len);
     let mut decoder = GzDecoder::new(BufReader::with_capacity(64 * 1024, limited));
 
     fs::create_dir_all(dest)?;
+    reject_symlink(dest)?;
     let mut written_total: u64 = 0;
+    let mut entry_count: usize = 0;
     let mut copy_buf = vec![0u8; 64 * 1024];
 
     loop {
@@ -115,6 +180,13 @@ where
         let path_len = u32::from_le_bytes(len_buf) as usize;
         if path_len == 0 {
             break;
+        }
+        entry_count += 1;
+        if entry_count > MAX_ENTRIES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "archive exceeds maximum file count",
+            ));
         }
         if path_len > 4096 {
             return Err(io::Error::new(
@@ -131,11 +203,19 @@ where
         let mut size_buf = [0u8; 8];
         decoder.read_exact(&mut size_buf)?;
         let mut remaining = u64::from_le_bytes(size_buf);
+        if remaining > MAX_FILE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("archive entry {rel_str:?} exceeds maximum file size"),
+            ));
+        }
 
         let target = dest.join(&rel_path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
+            reject_symlink(parent)?;
         }
+        reject_symlink(&target)?;
         let mut out = BufWriter::with_capacity(64 * 1024, File::create(&target)?);
         while remaining > 0 {
             let want = (remaining as usize).min(copy_buf.len());
@@ -146,9 +226,17 @@ where
                     format!("unexpected EOF while extracting {rel_str}"),
                 ));
             }
+            written_total = written_total
+                .checked_add(n as u64)
+                .filter(|&t| t <= MAX_TOTAL_BYTES)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "archive exceeded maximum total extracted size",
+                    )
+                })?;
             out.write_all(&copy_buf[..n])?;
             remaining -= n as u64;
-            written_total += n as u64;
             on_progress(written_total, trailer.total_uncompressed, &rel_str);
         }
         out.flush()?;
@@ -187,6 +275,13 @@ mod tests {
         assert!(safe_relative_path("/abs.dll").is_err());
         assert!(safe_relative_path("a\\b.dll").is_err());
         assert!(safe_relative_path("").is_err());
+        assert!(safe_relative_path("crust.exe:ads").is_err());
+        assert!(safe_relative_path("C:/Windows/win.ini").is_err());
+        assert!(safe_relative_path("dir/CON.txt").is_err());
+        assert!(safe_relative_path("dir/NUL").is_err());
+        assert!(safe_relative_path("dir/file. ").is_err());
+        assert!(safe_relative_path("dir/file.").is_err());
+        assert!(safe_relative_path("a\0b").is_err());
         assert_eq!(
             safe_relative_path("locales/en-US.pak").unwrap(),
             PathBuf::from("locales").join("en-US.pak")

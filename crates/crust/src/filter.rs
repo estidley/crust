@@ -24,6 +24,16 @@ pub fn is_web(url: &str) -> bool {
         .any(|scheme| url.starts_with(scheme))
 }
 
+/// Encodes a Rust string as a safe JavaScript string literal, escaping line
+/// separators (`U+2028`, `U+2029`) and `</` script-closing sequences.
+fn js_string_literal(value: &str) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "\"\"".to_owned())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+        .replace("</", "<\\/")
+}
+
 /// Script that hides the page's leftover ad boxes and the elements picked on this site.
 /// Deduplicated per document so `on_load_end` never injects a duplicate stylesheet.
 pub fn hiding_script(page: &str) -> Option<String> {
@@ -32,9 +42,10 @@ pub fn hiding_script(page: &str) -> Option<String> {
     if css.is_empty() {
         return None;
     }
+    let css_literal = js_string_literal(&css);
     // One rule each, so a selector Chromium doesn't know can't cancel the rest.
     Some(format!(
-        "{{const c={css:?};if(window.__crustHideCss!==c){{window.__crustHideCss=c;const s=window.__crustHideSheet||(window.__crustHideSheet=new CSSStyleSheet());s.replaceSync(c);if(!document.adoptedStyleSheets.includes(s))document.adoptedStyleSheets.push(s);}}}}"
+        "{{const c={css_literal};if(window.__crustHideCss!==c){{window.__crustHideCss=c;const s=window.__crustHideSheet||(window.__crustHideSheet=new CSSStyleSheet());s.replaceSync(c);if(!document.adoptedStyleSheets.includes(s))document.adoptedStyleSheets.push(s);}}}}"
     ))
 }
 
@@ -76,4 +87,21 @@ pub fn is_script(kind: ResourceType) -> bool {
             | ResourceType::SHARED_WORKER
             | ResourceType::SERVICE_WORKER
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_js_string_literals_safely() {
+        let evil = "div{display:none}</script><script>alert(1)\u{2028}\u{2029}'\"\\";
+        let lit = js_string_literal(evil);
+        assert!(!lit.contains("</script>"));
+        assert!(!lit.contains('\u{2028}'));
+        assert!(!lit.contains('\u{2029}'));
+        assert!(lit.contains("\\u2028"));
+        assert!(lit.contains("\\u2029"));
+        assert!(lit.contains("<\\/script>"));
+    }
 }

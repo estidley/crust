@@ -431,8 +431,15 @@ pub fn Window() -> Element {
                     .collect();
                 let filename = format!("{}.html", if safe.is_empty() { "page" } else { &safe });
                 let path = dir.join(&filename);
+                let safe_title = crate::internal::escape(&title);
+                let safe_url = crate::internal::escape(&url);
+                let link_html = if url.starts_with("http://") || url.starts_with("https://") {
+                    format!("<a href='{safe_url}'>{safe_url}</a>")
+                } else {
+                    safe_url
+                };
                 let stub = format!(
-                    "<!doctype html><title>{title}</title><p>Saved from <a href='{url}'>{url}</a></p>"
+                    "<!doctype html><meta charset='utf-8'><title>{safe_title}</title><p>Saved from {link_html}</p>"
                 );
                 if std::fs::write(&path, stub).is_ok() {
                     let saved_path = path.to_string_lossy().into_owned();

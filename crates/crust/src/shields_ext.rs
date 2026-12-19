@@ -8,10 +8,11 @@
 //! random 128-bit token stored in the non-web-accessible `config.json`.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -22,7 +23,11 @@ pub const EXT_ID: &str = "kmcenknephakmmelhejgkeahggkfmifg";
 const EXT_PUBLIC_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsf7WYIP6i6PSJLDKP3+q8gBcwxrzUmAm3E2mJcyTDqc5tvFEeRL3Jxqyxy9NMQdxtmeL36NszN4a99kNwkXjuZfJ9FQtsgmd9jBpAIrzm5qv5dWg9hHSJpoGTMH6iSemKLgSQQvc4/QNyX+O99DQ9GRTJ8CuTCj1W64RvYgjdl492VoMIkeFYgr/nKgPwWnQViCxRYkKogHfLvO1Xozcg6avMqBz1YegFcF88x9kJO2NSUccQQbM9XIY0YM1XFoCqoG3kX35wGSrCMRrFMxkCc7cGGc/j+gjS1YWq6ykDL+TdcOALxQROmzslbf1VwiBnN64DOXNONaLqGj/3zfkAQIDAQAB";
 
 /// Bump whenever embedded extension files change so existing profiles refresh.
-const EXT_REV: &str = "4";
+const EXT_REV: &str = "5";
+
+const MAX_HEADER_BYTES: usize = 8 * 1024;
+const MAX_HEADER_LINES: usize = 64;
+const MAX_CONCURRENT_BRIDGE_CLIENTS: usize = 16;
 
 const ICON_16: &[u8] = include_bytes!("../../../assets/brand/crust/16.png");
 const ICON_24: &[u8] = include_bytes!("../../../assets/brand/crust/24.png");
@@ -65,7 +70,19 @@ pub fn is_bridge_url(url: &str) -> bool {
         .is_some_and(|b| url.starts_with(&b.origin_prefix))
 }
 
-fn random_token() -> String {
+/// Constant-time byte comparison to prevent timing side-channels on secrets.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 16];
     // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x00000002
     let rc = unsafe {
@@ -99,13 +116,31 @@ fn ensure_bridge() -> Option<&'static BridgeInfo> {
     let port = listener.local_addr().ok()?.port();
     let token = random_token();
     let origin_prefix = format!("http://127.0.0.1:{port}/");
-    let expected_token = token.clone();
+    let expected_token: Arc<str> = Arc::from(token.as_str());
+    let expected_host: Arc<str> = Arc::from(format!("127.0.0.1:{port}"));
+    let active_clients = Arc::new(AtomicUsize::new(0));
 
     thread::Builder::new()
         .name("crust-shields-bridge".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                handle_connection(stream, &expected_token);
+                if active_clients.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_BRIDGE_CLIENTS {
+                    active_clients.fetch_sub(1, Ordering::AcqRel);
+                    drop(stream);
+                    continue;
+                }
+                let tok = Arc::clone(&expected_token);
+                let host = Arc::clone(&expected_host);
+                let counter = Arc::clone(&active_clients);
+                let spawned = thread::Builder::new()
+                    .name("crust-bridge-req".into())
+                    .spawn(move || {
+                        handle_connection(stream, &tok, &host);
+                        counter.fetch_sub(1, Ordering::AcqRel);
+                    });
+                if spawned.is_err() {
+                    active_clients.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         })
         .ok()?;
@@ -118,16 +153,32 @@ fn ensure_bridge() -> Option<&'static BridgeInfo> {
     BRIDGE.get()
 }
 
-fn handle_connection(mut stream: TcpStream, expected_token: &str) {
+fn validate_bridge_request(
+    method: &str,
+    host: &str,
+    origin: &str,
+    header_token: &str,
+    expected_host: &str,
+    expected_token: &str,
+) -> bool {
+    let allowed_origin = format!("chrome-extension://{EXT_ID}");
+    let host_ok = host.eq_ignore_ascii_case(expected_host);
+    let origin_ok = origin.is_empty() || origin.eq_ignore_ascii_case(&allowed_origin);
+    let token_ok =
+        !header_token.is_empty() && constant_time_eq(header_token.as_bytes(), expected_token.as_bytes());
+    method == "GET" && host_ok && origin_ok && token_ok
+}
+
+fn handle_connection(mut stream: TcpStream, expected_token: &str, expected_host: &str) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(cloned.take(MAX_HEADER_BYTES as u64));
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 || !request_line.ends_with('\n') {
         return;
     }
     let mut parts = request_line.split_whitespace();
@@ -136,11 +187,20 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
 
     let mut header_token = String::new();
     let mut origin = String::new();
+    let mut host = String::new();
+    let mut lines = 0usize;
     loop {
+        if lines >= MAX_HEADER_LINES {
+            let _ = stream.write_all(
+                b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {
+                lines += 1;
                 let trimmed = line.trim_end_matches(['\r', '\n']);
                 if trimmed.is_empty() {
                     break;
@@ -152,6 +212,8 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
                         header_token = v.to_owned();
                     } else if k.eq_ignore_ascii_case("Origin") {
                         origin = v.to_owned();
+                    } else if k.eq_ignore_ascii_case("Host") {
+                        host = v.to_owned();
                     }
                 }
             }
@@ -160,21 +222,33 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
 
     let allowed_origin = format!("chrome-extension://{EXT_ID}");
     if method == "OPTIONS" {
-        let resp = format!(
-            "HTTP/1.1 204 No Content\r\n\
-             Access-Control-Allow-Origin: {allowed_origin}\r\n\
-             Access-Control-Allow-Methods: GET, OPTIONS\r\n\
-             Access-Control-Allow-Headers: X-Crust-Token\r\n\
-             Content-Length: 0\r\n\
-             Connection: close\r\n\r\n"
-        );
-        let _ = stream.write_all(resp.as_bytes());
+        if host.eq_ignore_ascii_case(expected_host) && origin.eq_ignore_ascii_case(&allowed_origin) {
+            let resp = format!(
+                "HTTP/1.1 204 No Content\r\n\
+                 Access-Control-Allow-Origin: {allowed_origin}\r\n\
+                 Access-Control-Allow-Methods: GET, OPTIONS\r\n\
+                 Access-Control-Allow-Headers: X-Crust-Token\r\n\
+                 Vary: Origin\r\n\
+                 Content-Length: 0\r\n\
+                 Connection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        } else {
+            let _ = stream.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
         return;
     }
 
-    let origin_ok = origin.is_empty() || origin.eq_ignore_ascii_case(&allowed_origin);
-    let token_ok = !header_token.is_empty() && header_token == expected_token;
-    let (status, body) = if !origin_ok || !token_ok || method != "GET" {
+    let (status, body) = if !validate_bridge_request(
+        method,
+        &host,
+        &origin,
+        &header_token,
+        expected_host,
+        expected_token,
+    ) {
         (403u16, r#"{"error":"forbidden"}"#.to_owned())
     } else {
         crate::pages::handle_extension_api(target)
@@ -189,6 +263,8 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str) {
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json; charset=utf-8\r\n\
          Cache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Vary: Origin\r\n\
          Access-Control-Allow-Origin: {allowed_origin}\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n",
@@ -499,7 +575,8 @@ function esc(s) {{
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }}
 
 async function getConfig() {{
@@ -674,4 +751,82 @@ chrome.tabs.query({{ active: true, lastFocusedWindow: true }}, (tabs) => {{
 }});
 "##
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_time_eq_checks_exact_bytes() {
+        assert!(constant_time_eq(b"secret123", b"secret123"));
+        assert!(!constant_time_eq(b"secret123", b"secret124"));
+        assert!(!constant_time_eq(b"secret", b"secret123"));
+    }
+
+    #[test]
+    fn validates_bridge_host_origin_and_token() {
+        let ext_origin = format!("chrome-extension://{EXT_ID}");
+        assert!(validate_bridge_request(
+            "GET",
+            "127.0.0.1:43210",
+            &ext_origin,
+            "tok123",
+            "127.0.0.1:43210",
+            "tok123",
+        ));
+        assert!(validate_bridge_request(
+            "GET",
+            "127.0.0.1:43210",
+            "",
+            "tok123",
+            "127.0.0.1:43210",
+            "tok123",
+        ));
+        // DNS rebinding host mismatch rejected
+        assert!(!validate_bridge_request(
+            "GET",
+            "evil.example:43210",
+            &ext_origin,
+            "tok123",
+            "127.0.0.1:43210",
+            "tok123",
+        ));
+        // Web page origin rejected even with leaked token
+        assert!(!validate_bridge_request(
+            "GET",
+            "127.0.0.1:43210",
+            "https://evil.example",
+            "tok123",
+            "127.0.0.1:43210",
+            "tok123",
+        ));
+        // Other Chrome extension rejected
+        assert!(!validate_bridge_request(
+            "GET",
+            "127.0.0.1:43210",
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "tok123",
+            "127.0.0.1:43210",
+            "tok123",
+        ));
+        // Wrong or missing token rejected
+        assert!(!validate_bridge_request(
+            "GET",
+            "127.0.0.1:43210",
+            &ext_origin,
+            "wrong",
+            "127.0.0.1:43210",
+            "tok123",
+        ));
+        // Non-GET rejected
+        assert!(!validate_bridge_request(
+            "POST",
+            "127.0.0.1:43210",
+            &ext_origin,
+            "tok123",
+            "127.0.0.1:43210",
+            "tok123",
+        ));
+    }
 }

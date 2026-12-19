@@ -213,17 +213,25 @@ def open_nav_tab(port, url, settle=1.2):
 
 
 def find_panel_tab_id(port, expected_host):
-    """Probes tab IDs 1..6 via `crust://shields/panel?tab=N` to find our main tab ID."""
+    """Probes tab IDs 1..6 via `crust://shields/panel?tab=N` to find our main tab ID and CSRF token."""
     for tab_id in range(1, 7):
         ws_p, tid_p = open_nav_tab(port, f"crust://shields/panel?tab={tab_id}&details=1", settle=1.0)
         try:
             text = ws_p.js("document.body ? document.body.innerText : ''") or ""
             if expected_host in text:
-                return tab_id, text
+                csrf = ws_p.js(
+                    """(() => {
+                        const a = document.querySelector("a[href*='csrf=']");
+                        if (!a) return "";
+                        const u = new URL(a.href);
+                        return u.searchParams.get("csrf") || "";
+                    })()"""
+                ) or ""
+                return tab_id, text, csrf
         finally:
             ws_p.close()
             close_tab(port, tid_p)
-    return None, ""
+    return None, "", ""
 
 
 def run_panel_action(port, action_url, settle=1.2):
@@ -307,13 +315,19 @@ def main():
             if ad_loaded or ad_hits:
                 failures.append(f"Expected doubleclick.net ads blocked, ad_loaded={ad_loaded}, hits={ad_hits}")
 
-            tab_id, panel_text = find_panel_tab_id(cdp_port, "shields-test.example")
-            print(f"   Panel tab_id={tab_id}, has_up={'Shields are UP' in panel_text}, has_doubleclick={'doubleclick.net' in panel_text}")
+            tab_id, panel_text, csrf = find_panel_tab_id(cdp_port, "shields-test.example")
+            print(f"   Panel tab_id={tab_id}, has_up={'Shields are UP' in panel_text}, has_doubleclick={'doubleclick.net' in panel_text}, has_csrf={bool(csrf)}")
             if tab_id is None:
                 failures.append("Could not locate main tab in crust://shields/panel")
                 raise RuntimeError("aborting without tab_id")
+            if not csrf:
+                failures.append("Panel links missing CSRF token")
+                raise RuntimeError("aborting without csrf token")
             if "Shields are UP" not in panel_text or "doubleclick.net" not in panel_text:
                 failures.append(f"Panel text missing expected UP/Details info: {panel_text[:300]!r}")
+
+            def act(query):
+                return f"crust://shields/action?{query}&csrf={csrf}"
 
             # 3. Fingerprinting protection on real web host (canvas, Web Audio, perf.now, navigator)
             fp_res = ws.js(
@@ -370,7 +384,7 @@ def main():
 
             # 4. Block scripts toggle ON -> reload stops inline script -> toggle OFF restores it
             _, rel1 = trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=scripts&v=1"
+                ws, cdp_port, act(f"tab={tab_id}&op=scripts&v=1")
             )
             blocked_inline = ws.js("window.__inlineRan === true")
             print(f"4a. Block scripts ON: reloaded={rel1}, inline_ran={blocked_inline}")
@@ -378,7 +392,7 @@ def main():
                 failures.append(f"Block scripts ON failed: reloaded={rel1}, inline_ran={blocked_inline}")
 
             _, rel2 = trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=scripts&v=0"
+                ws, cdp_port, act(f"tab={tab_id}&op=scripts&v=0")
             )
             restored_inline = ws.js("window.__inlineRan === true")
             print(f"4b. Block scripts OFF: reloaded={rel2}, inline_ran={restored_inline}")
@@ -389,7 +403,7 @@ def main():
             # tracker.example requests reach our local HTTP server, then verify CrossSite,
             # Block All, and Allow All.
             _, rel_http = trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=https&v=0"
+                ws, cdp_port, act(f"tab={tab_id}&op=https&v=0")
             )
             print(f"5. Disabled per-site HTTPS upgrade for cross-site HTTP cookie test: reloaded={rel_http}")
             same_cookie_cross = ws.js(
@@ -408,7 +422,7 @@ def main():
                 failures.append(f"CrossSite mode leaked cross-site cookie: {xsite_cookie_cross}")
 
             trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=cookies&v=all"
+                ws, cdp_port, act(f"tab={tab_id}&op=cookies&v=all")
             )
             doc_cookie_all = ws.js("document.cookie = 'blocked=1'; document.cookie")
             same_cookie_all = ws.js(
@@ -419,7 +433,7 @@ def main():
                 failures.append(f"Block All cookies failed: doc={doc_cookie_all!r}, same={same_cookie_all}")
 
             trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=cookies&v=allow_all"
+                ws, cdp_port, act(f"tab={tab_id}&op=cookies&v=allow_all")
             )
             xsite_cookie_allow = ws.js(
                 f"fetch('http://localhost:{http_port}/check-cookie', {{credentials:'include'}}).then(r=>r.json())"
@@ -430,12 +444,12 @@ def main():
 
             # Reset cookie mode back to cross_site
             trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=cookies&v=cross_site"
+                ws, cdp_port, act(f"tab={tab_id}&op=cookies&v=cross_site")
             )
 
             # 6. Per-site Shields DOWN -> ad script loads -> Shields UP -> ad script blocked again
             trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=toggle"
+                ws, cdp_port, act(f"tab={tab_id}&op=toggle")
             )
             ad_when_down = ws.js("window.__adLoaded === true")
             print(f"6a. Shields DOWN: ad_loaded={ad_when_down}")
@@ -443,7 +457,7 @@ def main():
                 failures.append("Shields DOWN did not allow ad script to load")
 
             trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=toggle"
+                ws, cdp_port, act(f"tab={tab_id}&op=toggle")
             )
             ad_when_up = ws.js("window.__adLoaded === true")
             print(f"6b. Shields UP restored: ad_loaded={ad_when_up}")
@@ -453,7 +467,7 @@ def main():
             # 7. Element picker selector save (`#pick-me`) hides live + after reload, then Clear restores
             run_panel_action(
                 cdp_port,
-                f"crust://shields/action?tab={tab_id}&op=pick_save&selector=%23pick-me",
+                act(f"tab={tab_id}&op=pick_save&selector=%23pick-me"),
                 settle=1.2,
             )
             hidden_live = wait_for(
@@ -475,7 +489,7 @@ def main():
                 failures.append(f"Element picker cosmetic rule failed: live={hidden_live}, reload={hidden_reload}")
 
             trigger_and_wait_reload(
-                ws, cdp_port, f"crust://shields/action?tab={tab_id}&op=clear"
+                ws, cdp_port, act(f"tab={tab_id}&op=clear")
             )
             restored_visible = ws.js("getComputedStyle(document.getElementById('pick-me')).display !== 'none'")
             print(f"7b. Clear blocked elements: visible={restored_visible}")

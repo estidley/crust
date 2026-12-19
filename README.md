@@ -85,7 +85,16 @@ and these dashboards are generated directly from it via
 - **Measured.** Speed and memory claims come from tests anyone can repeat,
   including the results where Crust loses.
 
-## Build
+## Download, Install & Update
+
+Pre-built Windows x64 binaries are published under [GitHub Releases](https://github.com/estidley/crust/releases):
+
+- **Install (`CrustSetup.exe`):** Download and double-click `CrustSetup.exe` (or run `CrustSetup.exe --silent`). Crust installs per-user into `%LOCALAPPDATA%\Crust\Application`, creates Desktop & Start Menu shortcuts, registers in Windows Installed Apps / Default Apps, and writes a lightweight updater/uninstaller (`setup.exe`).
+- **Update in place:** Run `"%LOCALAPPDATA%\Crust\Application\setup.exe" --update` (or `--check-update`). The updater enforces HTTPS to allowlisted GitHub hosts and **mandatory SHA-256 verification** against `SHA256SUMS.txt` before executing any downloaded installer.
+- **Uninstall:** Windows Settings -> Installed Apps -> **Crust**, or `"%LOCALAPPDATA%\Crust\Application\setup.exe" --uninstall`.
+- **Experimental All-Rust Portable Build (`crust-native.exe`):** Download and run directly with zero Chromium files.
+
+## Build & Release Publishing
 
 You need Windows 10 or 11 (64-bit), [Rust](https://rustup.rs), and the
 "Desktop development with C++" tools from Visual Studio.
@@ -103,8 +112,15 @@ folder to keep it there and reuse it. To include H.264, AAC, HEVC, Dolby audio,
 and Windows 11 PlayReady SL3000, build Crust's own CEF with
 `tools/build_cef.py` (see [docs/MEDIA_CODECS.md](docs/MEDIA_CODECS.md)). Crust
 ends up in `target/bundle/release/crust.exe` and the standalone installer in
-`target/installer/release/CrustSetup.exe`. Run the tests with
-`cargo test --workspace`.
+`target/installer/release/CrustSetup.exe`. Run the unit tests with
+`cargo test --workspace` and the live anti-injection/CSRF/CSP security suite
+with `python tools/check_security.py`.
+
+To audit, build, push `main`, and publish/update a GitHub Release (`CrustSetup.exe`, `crust-native.exe`, and `SHA256SUMS.txt`) in one command:
+
+```powershell
+python tools/publish_release.py --tag v0.1.0 --run-e2e
+```
 
 The all-Rust version builds on its own:
 

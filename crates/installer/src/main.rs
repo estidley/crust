@@ -134,6 +134,8 @@ impl Options {
                 .ok_or("LOCALAPPDATA is not set; pass --install-dir <PATH>.")?,
         };
 
+        updater::validate_repo(&update_repo)?;
+
         Ok(Self {
             install_dir,
             shortcuts_dir,
@@ -309,6 +311,9 @@ fn remove_all_shortcuts(opts: &Options) {
 
 fn perform_uninstall(opts: &Options, hwnd: isize) -> Result<(), String> {
     let install_dir = &opts.install_dir;
+    if install_dir.parent().is_none() || install_dir.as_os_str().is_empty() {
+        return Err("Refusing to uninstall from a drive root directory.".to_owned());
+    }
     let crust_exe = install_dir.join("crust.exe");
     let current_exe = env::current_exe().ok();
 
@@ -892,6 +897,7 @@ fn run_gui(opts: Options) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    windows_shell::harden_dll_search_order();
     let opts = match Options::parse() {
         Ok(opts) => opts,
         Err(err) => {

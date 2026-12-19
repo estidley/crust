@@ -758,6 +758,12 @@ wrap_request_handler! {
         ) -> i32 {
             if let (Some(frame), Some(request)) = (frame, request) {
                 let url = CefString::from(&request.url()).to_string();
+                if url.len() >= 8
+                    && url[..8].eq_ignore_ascii_case("crust://")
+                    && !pages::is_trusted_crust_navigation(request)
+                {
+                    return 1;
+                }
                 if let Some(target) = urls::resolve(&url) {
                     frame.load_url(Some(&CefString::from(target.as_str())));
                     return 1;
@@ -836,6 +842,18 @@ fn shield_request(
 ) -> Option<ResourceRequestHandler> {
     let request = request?;
     let url = CefString::from(&request.url()).to_string();
+    if url.len() >= 8 && url[..8].eq_ignore_ascii_case("crust://") {
+        let init = initiator.map(CefString::to_string);
+        if !pages::is_trusted_crust_request(init.as_deref(), request) {
+            return Some(ShieldRequest::new(
+                true,
+                None,
+                CookieBlockLevel::AllowAll,
+                url,
+            ));
+        }
+        return None;
+    }
     if !filter::is_web(&url) || crate::shields_ext::is_bridge_url(&url) {
         return None;
     }

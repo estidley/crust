@@ -23,6 +23,128 @@ static PANEL_TABS: LazyLock<Mutex<HashMap<i32, i32>>> = LazyLock::new(Mutex::def
 /// Pending element picks waiting to be confirmed in the panel: tab -> (host, selector).
 static PENDING_PICKS: LazyLock<Mutex<HashMap<i32, (String, String)>>> =
     LazyLock::new(Mutex::default);
+/// Per-launch cryptographic CSRF token required on `crust://shields/action` mutations.
+static ACTION_CSRF: LazyLock<String> = LazyLock::new(crate::shields_ext::random_token);
+/// Tabs with an explicitly user-triggered element picker session: tab -> one-shot nonce.
+static ACTIVE_PICKERS: LazyLock<Mutex<HashMap<i32, String>>> = LazyLock::new(Mutex::default);
+
+const CRUST_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action crust:; frame-ancestors 'none'; base-uri 'none'";
+const CRUST_META_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action crust:; base-uri 'none'";
+
+fn csrf_token() -> &'static str {
+    &ACTION_CSRF
+}
+
+fn verify_csrf(candidate: Option<&str>) -> bool {
+    candidate.is_some_and(|tok| {
+        crate::shields_ext::constant_time_eq(tok.as_bytes(), ACTION_CSRF.as_bytes())
+    })
+}
+
+fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(&mut out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Returns true only for browser-initiated (empty), internal `crust://` /
+/// `chrome://`, or Crust's own built-in Shields extension origins.
+pub(crate) fn is_trusted_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("crust://") || lower.starts_with("chrome://") {
+        return true;
+    }
+    let ext_origin = format!("chrome-extension://{}", crate::shields_ext::EXT_ID);
+    lower == ext_origin || lower.starts_with(&format!("{ext_origin}/"))
+}
+
+/// Checks whether request headers (`Referer`, `Origin`, `Sec-Fetch-Site`) on a
+/// `crust://` navigation come from a trusted browser/internal context.
+///
+/// Used in `on_before_browse` and `CrustScheme::create`, where CEF may leave
+/// `request.resource_type()` at its default `SUB_RESOURCE` placeholder.
+pub(crate) fn is_trusted_crust_navigation(request: &Request) -> bool {
+    let referrer = CefString::from(&request.referrer_url()).to_string();
+    if !is_trusted_origin(&referrer) {
+        return false;
+    }
+    let origin = CefString::from(&request.header_by_name(Some(&CefString::from("Origin"))))
+        .to_string();
+    if !is_trusted_origin(&origin) {
+        return false;
+    }
+    let fetch_site =
+        CefString::from(&request.header_by_name(Some(&CefString::from("Sec-Fetch-Site"))))
+            .to_string();
+    if fetch_site.eq_ignore_ascii_case("cross-site") {
+        return false;
+    }
+    let kind = request.resource_type();
+    !matches!(
+        kind,
+        ResourceType::IMAGE
+            | ResourceType::SCRIPT
+            | ResourceType::STYLESHEET
+            | ResourceType::XHR
+            | ResourceType::MEDIA
+            | ResourceType::OBJECT
+            | ResourceType::FONT_RESOURCE
+            | ResourceType::PING
+            | ResourceType::WORKER
+            | ResourceType::SHARED_WORKER
+            | ResourceType::SERVICE_WORKER
+    )
+}
+
+/// Checks whether a resource request to `crust://` (in `resource_request_handler`,
+/// where CEF supplies the real `initiator` origin and `resource_type`) comes
+/// from a trusted browser/internal context rather than an untrusted web page or
+/// third-party extension.
+pub(crate) fn is_trusted_crust_request(initiator: Option<&str>, request: &Request) -> bool {
+    if !is_trusted_crust_navigation(request) {
+        return false;
+    }
+    let kind = request.resource_type();
+    let is_main = matches!(
+        kind,
+        ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME
+    );
+    if !is_main && kind != ResourceType::SUB_FRAME {
+        return false;
+    }
+    if let Some(init) = initiator {
+        let trimmed = init.trim();
+        if trimmed.eq_ignore_ascii_case("null") {
+            // Browser-initiated top-level navigations can carry an opaque "null"
+            // initiator; allow only top-level main-frame loads with empty referrer,
+            // never iframes or subresources.
+            let referrer = CefString::from(&request.referrer_url()).to_string();
+            return is_main && referrer.is_empty();
+        }
+        if !is_trusted_origin(trimmed) {
+            return false;
+        }
+        if kind == ResourceType::SUB_FRAME && !trimmed.to_ascii_lowercase().starts_with("crust://")
+        {
+            return false;
+        }
+    }
+    true
+}
 
 thread_local! {
     static PANEL_BROWSERS: RefCell<HashMap<i32, Browser>> = RefCell::new(HashMap::new());
@@ -66,6 +188,8 @@ pub fn closed(browser: &Browser) {
     let id = browser.identifier();
     lock(&PANELS).remove(&id);
     lock(&PANEL_TABS).remove(&id);
+    lock(&ACTIVE_PICKERS).remove(&id);
+    lock(&PENDING_PICKS).remove(&id);
     PANEL_BROWSERS.with_borrow_mut(|all| {
         all.remove(&id);
     });
@@ -169,7 +293,10 @@ fn panel_html(tab: i32, details: bool) -> String {
         .as_deref()
         .map(|h| settings.site_cosmetic_filters_for(h).len())
         .unwrap_or(0);
-    let action = |op: &str, extra: &str| format!("crust://shields/action?tab={tab}&op={op}{extra}");
+    let csrf = csrf_token();
+    let action = |op: &str, extra: &str| {
+        format!("crust://shields/action?tab={tab}&op={op}&csrf={csrf}{extra}")
+    };
     let up = policy.enabled;
     let host_label = host.clone().unwrap_or_else(|| page.clone());
     let off = if is_site && up { "" } else { " off" };
@@ -232,6 +359,7 @@ fn panel_html(tab: i32, details: bool) -> String {
         Some((_, selector)) => format!(
             "<form class='row' action='crust://shields/action' method='get'>\
              <input type='hidden' name='tab' value='{tab}'><input type='hidden' name='op' value='pick_save'>\
+             <input type='hidden' name='csrf' value='{csrf}'>\
              <input type='text' name='selector' value='{}' aria-label='Element selector'>\
              <button class='btn primary' type='submit'>Block</button>\
              <a class='btn' href='{}'>Cancel</a></form>",
@@ -250,7 +378,7 @@ fn panel_html(tab: i32, details: bool) -> String {
     };
 
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Crust Shields</title>{STYLE}</head><body><div class="panel">
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{CRUST_META_CSP}"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Crust Shields</title>{STYLE}</head><body><div class="panel">
 <div class="head"><div class="brand-row"><span class="toast-mark">{toast_svg}</span><div style="min-width:0"><div class="host">{host}</div><div class="sub">{state}</div></div></div>
 {toggle}</div>
 <div class="count"><div><div class="num">{count}</div><div class="sub">Trackers, ads &amp; scripts blocked on this page</div></div>
@@ -370,37 +498,39 @@ fn settings_html(notice: Option<&str>) -> String {
                 if v { "on" } else { "off" }
             ));
         }
+        let csrf = csrf_token();
         exceptions.push_str(&format!(
-            "<div class='row'><div><strong>{}</strong><div class='sub'>{}</div></div><a class='btn' href='crust://shields/action?op=site_remove&host={}&from=settings'>Remove</a></div>",
+            "<div class='row'><div><strong>{}</strong><div class='sub'>{}</div></div><a class='btn' href='crust://shields/action?op=site_remove&host={}&from=settings&csrf={csrf}'>Remove</a></div>",
             escape(host),
             escape(&parts.join(" · ")),
-            escape(host)
+            url_encode(host)
         ));
     }
     if exceptions.is_empty() {
         exceptions.push_str("<div class='sub'>No per-site Shields exceptions yet. Use the toast icon in the toolbar to customize a site.</div>");
     }
+    let csrf = csrf_token();
     let mut cosmetic = String::new();
     for (host, rules) in &s.site_cosmetic_filters {
         cosmetic.push_str(&format!(
-            "<div class='row'><div><strong>{}</strong> ({} rule{})<div class='sub'>{}</div></div><a class='btn' href='crust://shields/action?op=cosmetic_clear&host={}&from=settings'>Clear</a></div>",
+            "<div class='row'><div><strong>{}</strong> ({} rule{})<div class='sub'>{}</div></div><a class='btn' href='crust://shields/action?op=cosmetic_clear&host={}&from=settings&csrf={csrf}'>Clear</a></div>",
             escape(host),
             rules.len(),
             if rules.len() == 1 { "" } else { "s" },
             escape(&rules.join(", ")),
-            escape(host)
+            url_encode(host)
         ));
     }
     if cosmetic.is_empty() {
         cosmetic.push_str("<div class='sub'>No blocked page elements yet. Click the toast icon and choose Block element on any page.</div>");
     }
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Crust Settings · Shields</title>{STYLE}</head><body><div class="settings">
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{CRUST_META_CSP}"><title>Crust Settings · Shields</title>{STYLE}</head><body><div class="settings">
 <h1><span class="toast-mark">{TOAST_FRESH_SVG}</span><span>Settings</span></h1>
 {notice}
 <section id="shields"><h2><span class="ic">{ICON_SETTINGS}</span>Shields (Ad &amp; tracker blocker)</h2>
 <p class="sub">Powered locally by Brave's adblock-rust engine. Nothing is sent anywhere.</p>
-<form action="crust://shields/action" method="get"><input type="hidden" name="op" value="defaults_save">
+<form action="crust://shields/action" method="get"><input type="hidden" name="op" value="defaults_save"><input type="hidden" name="csrf" value="{csrf}">
 <div class="row"><div class="label">Enable Shields by default</div><input type="checkbox" name="enabled" value="1" {enabled}></div>
 <div class="row"><div class="label">Trackers &amp; ads blocking</div><select name="ad_block">{l1}{l2}{l3}</select></div>
 <div class="row"><div class="label">Upgrade connections to HTTPS</div><input type="checkbox" name="upgrade_https" value="1" {https}></div>
@@ -410,7 +540,7 @@ fn settings_html(notice: Option<&str>) -> String {
 <div class="row"><button class="btn primary" type="submit">Save Shields defaults</button></div></form>
 </section>
 <section><h2>Filter lists</h2>
-<form action="crust://shields/action" method="get"><input type="hidden" name="op" value="lists_save">
+<form action="crust://shields/action" method="get"><input type="hidden" name="op" value="lists_save"><input type="hidden" name="csrf" value="{csrf}">
 <div class="row"><div class="label">Starter list (ads)</div><input type="checkbox" name="starter" value="1" {starter}></div>
 <div class="row"><div class="label">Trackers and analytics</div><input type="checkbox" name="trackers" value="1" {trackers}></div>
 <div class="row"><div class="label">Annoyances (cookie notices and similar)</div><input type="checkbox" name="annoyances" value="1" {annoyances}></div>
@@ -418,7 +548,7 @@ fn settings_html(notice: Option<&str>) -> String {
 <div class="row"><button class="btn primary" type="submit">Save filter lists</button></div></form>
 </section>
 <section><h2>Custom filters</h2>
-<form action="crust://shields/action" method="get"><input type="hidden" name="op" value="custom_save">
+<form action="crust://shields/action" method="get"><input type="hidden" name="op" value="custom_save"><input type="hidden" name="csrf" value="{csrf}">
 <textarea name="rules" rows="6" aria-label="Custom filters">{custom}</textarea>
 <div class="row"><div class="sub">One Adblock Plus / uBlock Origin rule per line.</div><button class="btn primary" type="submit">Save custom filters</button></div></form>
 </section>
@@ -473,6 +603,7 @@ enum Reply {
     Html(String),
     Json(String),
     Redirect(String),
+    Forbidden(&'static str),
 }
 
 fn host_of_tab(tab: i32) -> Option<String> {
@@ -624,7 +755,14 @@ fn handle(url: &Url, request: &Request) -> Reply {
         "shields" | "shields/" | "shields/settings" | "settings" | "settings/" => {
             Reply::Html(settings_html(None))
         }
-        "shields/action" => action_from_url(url, &post_body(request)),
+        "shields/action" => {
+            let body = post_body(request);
+            let provided = param(url, "csrf").or_else(|| form_value(&body, "csrf"));
+            if !verify_csrf(provided.as_deref()) {
+                return Reply::Forbidden("Forbidden: missing or invalid CSRF token");
+            }
+            action_from_url(url, &body)
+        }
         _ => Reply::Html("<html><body>Not found</body></html>".to_owned()),
     }
 }
@@ -701,12 +839,17 @@ fn action_from_url(url: &Url, body: &str) -> Reply {
             _ => {}
         }
         if start_picker {
+            let nonce = crate::shields_ext::random_token();
+            lock(&ACTIVE_PICKERS).insert(tab, nonce.clone());
             app::on_ui(move || {
                 let Some(browser) = app::browser_by_id(tab) else {
+                    lock(&ACTIVE_PICKERS).remove(&tab);
                     return;
                 };
                 if let Some(frame) = browser.main_frame() {
-                    crate::renderer::send_pick(&frame);
+                    crate::renderer::send_pick(&frame, &nonce);
+                } else {
+                    lock(&ACTIVE_PICKERS).remove(&tab);
                 }
                 crate::ui::close_panel();
             });
@@ -785,20 +928,37 @@ fn action_from_url(url: &Url, body: &str) -> Reply {
     Reply::Redirect(format!("crust://shields/panel?tab={}", tab.unwrap_or(-1)))
 }
 
+/// Parses and validates an element picker message against an active picker
+/// session for `tab`, returning the sanitized selector only on a valid nonce.
+fn verify_picker_message(tab: i32, message: &str) -> Option<String> {
+    let json = message.strip_prefix("crust-shields-pick:")?;
+    let expected_nonce = lock(&ACTIVE_PICKERS).get(&tab).cloned()?;
+    let value = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    let provided_nonce = value["nonce"].as_str()?;
+    if !crate::shields_ext::constant_time_eq(provided_nonce.as_bytes(), expected_nonce.as_bytes()) {
+        return None;
+    }
+    lock(&ACTIVE_PICKERS).remove(&tab);
+    let selector = value["selector"].as_str()?.to_owned();
+    sanitize_selector(&selector)
+}
+
 /// Called when the picker reports a chosen element from a tab.
+///
+/// Requires an active user-initiated picker session on this tab plus a valid
+/// one-shot nonce, and always derives the target host from the browser's tab
+/// state rather than trusting any page-supplied host string.
 pub fn picked(browser: &Browser, message: &str) -> bool {
-    let Some(json) = message.strip_prefix("crust-shields-pick:") else {
+    let tab = browser.identifier();
+    let Some(selector) = verify_picker_message(tab, message) else {
         return false;
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+    let Some(host) = host_of_tab(tab) else {
         return true;
     };
-    let host = value["host"].as_str().unwrap_or_default().to_owned();
-    let selector = value["selector"].as_str().unwrap_or_default().to_owned();
     if cosmetic_filter_for(&host, &selector).is_none() {
         return true;
     }
-    let tab = browser.identifier();
     set_pending_pick(tab, host, selector);
     crate::ui::show_panel_for(browser);
     true
@@ -818,18 +978,27 @@ wrap_scheme_handler_factory! {
             let request = request?;
             let raw = CefString::from(&request.url()).to_string();
             let url = Url::parse(&raw).ok()?;
-            let (status, mime, body) = match handle(&url, request) {
-                Reply::Html(html) => (200, "text/html", html),
-                Reply::Json(json) => (200, "application/json", json),
-                Reply::Redirect(to) => {
-                    let safe_attr = escape(&to);
-                    let safe_js = serde_json::to_string(&to).unwrap_or_else(|_| "\"crust://settings#shields\"".to_owned());
-                    let html = format!(
-                        "<!doctype html><html><head><meta charset=\"utf-8\">\
-                         <meta http-equiv=\"refresh\" content=\"0;url={safe_attr}\">\
-                         <script>location.replace({safe_js});</script></head><body></body></html>"
-                    );
-                    (200, "text/html", html)
+            let (status, mime, body) = if !is_trusted_crust_navigation(request) {
+                (
+                    403,
+                    "text/plain",
+                    "Forbidden: untrusted origin".to_owned(),
+                )
+            } else {
+                match handle(&url, request) {
+                    Reply::Html(html) => (200, "text/html", html),
+                    Reply::Json(json) => (200, "application/json", json),
+                    Reply::Redirect(to) => {
+                        let safe_attr = escape(&to);
+                        let html = format!(
+                            "<!doctype html><html><head><meta charset=\"utf-8\">\
+                             <meta http-equiv=\"Content-Security-Policy\" content=\"{CRUST_META_CSP}\">\
+                             <meta http-equiv=\"refresh\" content=\"0;url={safe_attr}\">\
+                             </head><body></body></html>"
+                        );
+                        (200, "text/html", html)
+                    }
+                    Reply::Forbidden(msg) => (403, "text/plain", msg.to_owned()),
                 }
             };
             let mut bytes = body.into_bytes();
@@ -840,6 +1009,10 @@ wrap_scheme_handler_factory! {
             };
             let mut headers = CefStringMultimap::default();
             headers.append("Cache-Control", "no-store");
+            headers.append("Content-Security-Policy", CRUST_CSP);
+            headers.append("X-Content-Type-Options", "nosniff");
+            headers.append("X-Frame-Options", "DENY");
+            headers.append("Referrer-Policy", "no-referrer");
             Some(PageResource::new(
                 status,
                 mime.to_owned(),
@@ -919,3 +1092,77 @@ wrap_resource_handler! {
 
 #[allow(unused_imports)]
 use StreamResourceHandler as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusts_only_internal_and_built_in_extension_origins() {
+        assert!(is_trusted_origin(""));
+        assert!(is_trusted_origin("crust://shields/panel?tab=1"));
+        assert!(is_trusted_origin("CRUST://settings"));
+        assert!(is_trusted_origin("chrome://settings/help"));
+        assert!(is_trusted_origin(&format!(
+            "chrome-extension://{}",
+            crate::shields_ext::EXT_ID
+        )));
+        assert!(is_trusted_origin(&format!(
+            "chrome-extension://{}/popup.html",
+            crate::shields_ext::EXT_ID
+        )));
+
+        assert!(!is_trusted_origin("https://evil.example"));
+        assert!(!is_trusted_origin("http://127.0.0.1:8080/page"));
+        assert!(!is_trusted_origin("file:///C:/Users/test/a.html"));
+        assert!(!is_trusted_origin("data:text/html,hi"));
+        assert!(!is_trusted_origin("null"));
+        assert!(!is_trusted_origin(
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
+    }
+
+    #[test]
+    fn enforces_csrf_and_one_shot_picker_nonce() {
+        let tok = csrf_token();
+        assert!(verify_csrf(Some(tok)));
+        assert!(!verify_csrf(None));
+        assert!(!verify_csrf(Some("")));
+        assert!(!verify_csrf(Some("00000000000000000000000000000000")));
+
+        // Spoofed picker message with no active picker on tab 9999 must be rejected.
+        assert!(
+            verify_picker_message(
+                9999,
+                r##"crust-shields-pick:{"host":"victim.com","selector":"#ad","nonce":"fake"}"##
+            )
+            .is_none()
+        );
+
+        // Active picker accepts only the exact one-shot nonce, and cannot be replayed.
+        lock(&ACTIVE_PICKERS).insert(9999, "deadbeef01234567".to_owned());
+        assert!(
+            verify_picker_message(
+                9999,
+                r##"crust-shields-pick:{"nonce":"wrong","selector":"#ad"}"##
+            )
+            .is_none()
+        );
+        assert_eq!(
+            verify_picker_message(
+                9999,
+                r##"crust-shields-pick:{"nonce":"deadbeef01234567","selector":"#ad"}"##
+            )
+            .as_deref(),
+            Some("#ad")
+        );
+        // Replay fails because the picker entry was consumed.
+        assert!(
+            verify_picker_message(
+                9999,
+                r##"crust-shields-pick:{"nonce":"deadbeef01234567","selector":"#ad"}"##
+            )
+            .is_none()
+        );
+    }
+}

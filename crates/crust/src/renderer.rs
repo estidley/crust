@@ -42,9 +42,13 @@ pub fn send_settings(frame: &Frame) {
     frame.send_process_message(ProcessId::RENDERER, Some(&mut message));
 }
 
-/// Asks the renderer to start the element picker in this frame.
-pub fn send_pick(frame: &Frame) {
+/// Asks the renderer to start the element picker in this frame with a one-time
+/// browser-generated nonce so untrusted pages cannot spoof picker selections.
+pub fn send_pick(frame: &Frame, nonce: &str) {
     if let Some(mut message) = process_message_create(Some(&CefString::from(PICK_MESSAGE))) {
+        if let Some(list) = message.argument_list() {
+            list.set_string(0, Some(&CefString::from(nonce)));
+        }
         frame.send_process_message(ProcessId::RENDERER, Some(&mut message));
     }
 }
@@ -218,9 +222,15 @@ fn protection_script(settings: &ShieldsSettings, page: &str) -> Option<String> {
 }
 
 /// Element picker: highlights the element under the pointer and reports the
-/// chosen element's selector through the console, which the browser sees.
-const PICKER: &str = r#"(() => {
+/// chosen element's selector along with the one-time nonce through the console.
+fn picker_script(nonce: &str) -> String {
+    let nonce_js = serde_json::to_string(nonce).unwrap_or_else(|_| "\"\"".to_owned());
+    PICKER_TEMPLATE.replace("__CRUST_PICK_NONCE__", &nonce_js)
+}
+
+const PICKER_TEMPLATE: &str = r#"(() => {
   if (window.__crustPicker) { window.__crustPicker.stop(); }
+  const pickNonce = __CRUST_PICK_NONCE__;
   const ident = (s) => /^[A-Za-z_-][A-Za-z0-9_-]{0,63}$/.test(s || '');
   const simple = (el) => {
     const tag = el.tagName.toLowerCase();
@@ -264,7 +274,7 @@ const PICKER: &str = r#"(() => {
     box.remove();
     window.__crustPicker = null;
   };
-  const send = (selector) => console.log('crust-shields-pick:' + JSON.stringify({ host: location.hostname, selector }));
+  const send = (selector) => console.log('crust-shields-pick:' + JSON.stringify({ nonce: pickNonce, selector }));
   const click = (e) => {
     if (!current) return;
     e.preventDefault(); e.stopPropagation();
@@ -358,7 +368,14 @@ wrap_render_process_handler! {
                 return 1;
             }
             if name == PICK_MESSAGE {
-                frame.execute_java_script(Some(&CefString::from(PICKER)), None, 0);
+                let nonce = message
+                    .argument_list()
+                    .map(|list| CefString::from(&list.string(0)).to_string())
+                    .unwrap_or_default();
+                if !nonce.is_empty() {
+                    let script = picker_script(&nonce);
+                    frame.execute_java_script(Some(&CefString::from(script.as_str())), None, 0);
+                }
                 return 1;
             }
             0

@@ -22,6 +22,63 @@ const SHCNF_IDLIST: u32 = 0x0000;
 const CLSCTX_INPROC_SERVER: u32 = 1;
 const COINIT_APARTMENTTHREADED: u32 = 2;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const LOAD_LIBRARY_SEARCH_APPLICATION_DIR: u32 = 0x0000_0200;
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+const PROCESS_TERMINATE: u32 = 0x0001;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetDllDirectoryW(path_name: *const u16) -> i32;
+    fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
+    fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+    fn QueryFullProcessImageNameW(
+        process: *mut c_void,
+        flags: u32,
+        exe_name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+    fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+/// Hardens the Windows DLL search order so running `CrustSetup.exe` from
+/// `Downloads` cannot load attacker-dropped DLLs from the current directory.
+pub fn harden_dll_search_order() {
+    let empty = [0u16];
+    unsafe {
+        let _ = SetDllDirectoryW(empty.as_ptr());
+        let _ = SetDefaultDllDirectories(
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+    }
+}
+
+fn system32_exe(rel: &str) -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join(rel))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32").join(rel))
+}
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Crust";
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -441,7 +498,7 @@ pub fn unregister_uninstall_entry() -> io::Result<()> {
 /// Grants Windows AppContainer / LPAC read+execute rights so hardware-secure DRM
 /// (`MediaFoundationService` / PlayReady SL3000) works from per-user install folders.
 pub fn grant_appcontainer_read(folder: &Path) {
-    let _ = Command::new("icacls")
+    let _ = Command::new(system32_exe("icacls.exe"))
         .arg(folder)
         .args([
             "/grant",
@@ -455,16 +512,69 @@ pub fn grant_appcontainer_read(folder: &Path) {
         .status();
 }
 
-/// Stops any running `crust.exe` inside `install_dir` so files can be updated or removed cleanly.
+/// Stops any running `crust.exe` inside `install_dir` using native Win32 APIs
+/// (zero shell spawning, zero command injection surface).
 pub fn stop_running_crust(crust_exe: &Path) {
-    let path_str = crust_exe.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "Get-CimInstance Win32_Process -Filter \"Name='crust.exe'\" | Where-Object {{ $_.ExecutablePath -eq '{path_str}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
-    );
-    let _ = Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    let target = std::fs::canonicalize(crust_exe).unwrap_or_else(|_| crust_exe.to_path_buf());
+    let target_norm = target
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_ascii_lowercase();
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0u16; 260],
+        };
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+                if exe_name.eq_ignore_ascii_case("crust.exe") {
+                    let proc_handle = OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                        0,
+                        entry.th32_process_id,
+                    );
+                    if !proc_handle.is_null() {
+                        let mut buf = [0u16; 1024];
+                        let mut size = buf.len() as u32;
+                        if QueryFullProcessImageNameW(proc_handle, 0, buf.as_mut_ptr(), &mut size)
+                            != 0
+                        {
+                            let proc_path = String::from_utf16_lossy(&buf[..size as usize])
+                                .trim_start_matches(r"\\?\")
+                                .to_ascii_lowercase();
+                            if proc_path == target_norm {
+                                let _ = TerminateProcess(proc_handle, 0);
+                            }
+                        }
+                        CloseHandle(proc_handle);
+                    }
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
 }
 
 pub fn notify_shell() {
@@ -474,13 +584,24 @@ pub fn notify_shell() {
 }
 
 /// Schedules deletion of `install_dir` (and `setup.exe` itself) after this process exits.
+/// Passes the path strictly through an environment variable (`-LiteralPath $env:CRUST_RM_DIR`)
+/// to System32 PowerShell so shell metacharacters in `install_dir` can never execute commands.
 pub fn schedule_self_delete(install_dir: &Path) {
-    let dir_str = install_dir.to_string_lossy();
-    let _ = Command::new("cmd")
+    if install_dir.parent().is_none() || install_dir.as_os_str().is_empty() {
+        return;
+    }
+    let ps = system32_exe(r"WindowsPowerShell\v1.0\powershell.exe");
+    let _ = Command::new(ps)
         .current_dir(std::env::temp_dir())
-        .raw_arg(format!(
-            "/C ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"{dir_str}\""
-        ))
+        .env("CRUST_RM_DIR", install_dir)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "Start-Sleep -Seconds 2; if ($env:CRUST_RM_DIR) { Remove-Item -LiteralPath $env:CRUST_RM_DIR -Recurse -Force -ErrorAction SilentlyContinue }",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }

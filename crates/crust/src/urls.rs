@@ -34,14 +34,13 @@ const CHROME_HOSTS: &[&str] = &[
     "version",
 ];
 
-/// Registers `crust://` as a standard Chromium scheme so the address bar treats
-/// `crust://settings`, `crust://shields`, `crust://gpu`, etc. as URLs rather
-/// than web searches.
+/// Registers `crust://` as a standard, secure Chromium scheme (without
+/// `CORS_ENABLED` or `FETCH_ENABLED`) so the address bar treats
+/// `crust://settings`, `crust://shields`, `crust://gpu`, etc. as internal URLs
+/// while cross-origin web `fetch()`/XHR access is blocked by Chromium in
+/// addition to Crust's own request-initiator and CSRF guards.
 pub fn register_scheme(registrar: &mut SchemeRegistrar) {
-    let options = SchemeOptions::STANDARD.get_raw()
-        | SchemeOptions::SECURE.get_raw()
-        | SchemeOptions::CORS_ENABLED.get_raw()
-        | SchemeOptions::FETCH_ENABLED.get_raw();
+    let options = SchemeOptions::STANDARD.get_raw() | SchemeOptions::SECURE.get_raw();
     registrar.add_custom_scheme(Some(&CefString::from("crust")), options);
 }
 

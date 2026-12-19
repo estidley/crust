@@ -12,10 +12,50 @@ use crate::shelf::{Entry, Shelves};
 use crate::shields::{AdBlockLevel, CookieBlockLevel, Shields};
 use blitz_traits::net::Url;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 const HOME: &str = include_str!("home.html");
 const LOGO: &str = include_str!("../../assets/brand/crust.svg");
 const HOME_BOOKMARKS: usize = 8;
+
+/// Per-launch cryptographic CSRF token protecting all `crust:action` mutations.
+static ACTION_CSRF: LazyLock<String> = LazyLock::new(|| {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+});
+
+fn csrf_token() -> &'static str {
+    &ACTION_CSRF
+}
+
+fn verify_csrf(candidate: Option<&str>) -> bool {
+    let Some(cand) = candidate else {
+        return false;
+    };
+    let expected = ACTION_CSRF.as_bytes();
+    let got = cand.as_bytes();
+    if expected.len() != got.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in expected.iter().zip(got.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn safe_return_url(raw: Option<&String>) -> String {
+    match raw.map(String::as_str) {
+        Some(ret) if ret.starts_with("crust:") => ret.to_owned(),
+        _ => SETTINGS.to_owned(),
+    }
+}
 
 macro_rules! icon {
     ($name:literal) => {
@@ -41,12 +81,25 @@ pub async fn handle(
     let base = format!("crust:{}", url.path().trim_start_matches('/'));
     if base == ACTION {
         let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        if !verify_csrf(params.get("csrf").map(String::as_str)) {
+            store.set_notice("Blocked unauthenticated action request.");
+            let target_url = crate::address::own(SETTINGS);
+            let html = render_page(&target_url, store, shelves, shields, blocked);
+            return InternalReply {
+                html,
+                canonical_url: Some(SETTINGS.to_owned()),
+                chrome_changed: false,
+            };
+        }
         let (target, changed) = apply_action(&params, store, shelves, shields).await;
-        let target_url = Url::parse(&target).unwrap_or_else(|_| crate::address::own(SETTINGS));
+        let target_url = Url::parse(&target)
+            .ok()
+            .filter(|u| u.scheme() == "crust")
+            .unwrap_or_else(|| crate::address::own(SETTINGS));
         let html = render_page(&target_url, store, shelves, shields, blocked);
         return InternalReply {
             html,
-            canonical_url: Some(target),
+            canonical_url: Some(target_url.to_string()),
             chrome_changed: changed,
         };
     }
@@ -66,10 +119,7 @@ async fn apply_action(
     shields: &Shields,
 ) -> (String, bool) {
     let op = params.get("op").map(String::as_str).unwrap_or("");
-    let ret = params
-        .get("ret")
-        .cloned()
-        .unwrap_or_else(|| SETTINGS.to_owned());
+    let ret = safe_return_url(params.get("ret"));
     let get = |k: &str| params.get(k).map(String::as_str).unwrap_or("").trim();
     let is_on = |k: &str| {
         params
@@ -370,7 +420,9 @@ async fn apply_action(
             let name = get("name").to_owned();
             let keyword = get("keyword").to_owned();
             let url_template = get("url_template").to_owned();
-            if !name.is_empty() && !keyword.is_empty() && !url_template.is_empty() {
+            let safe_template =
+                url_template.starts_with("https://") || url_template.starts_with("http://");
+            if !name.is_empty() && !keyword.is_empty() && safe_template {
                 let id = format!(
                     "custom-{}",
                     keyword
@@ -390,6 +442,9 @@ async fn apply_action(
                     });
                 });
                 store.set_notice("Added custom search engine.");
+            } else {
+                changed = false;
+                store.set_notice("Search engine URL must start with https:// or http://.");
             }
         }
         "search_delete" => {
@@ -609,10 +664,11 @@ fn render_page(
                 .url_template
                 .split('?')
                 .next()
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
                 .unwrap_or("https://html.duckduckgo.com/html/");
             HOME.replace("{logo}", LOGO)
                 .replace("{bookmarks}", &links.collect::<String>())
-                .replace("https://html.duckduckgo.com/html/", action)
+                .replace("https://html.duckduckgo.com/html/", &escape(action))
         }
         SETTINGS => render_settings(store, shelves, shields, &theme),
         EXTENSIONS => render_extensions(store, &theme),
@@ -706,6 +762,7 @@ fn render_settings(
 ) -> String {
     let s = store.settings();
     let sh = shields.settings();
+    let csrf = csrf_token();
     let mut shields_exceptions = String::new();
     for (host, ov) in &sh.site_overrides {
         let mut parts = Vec::new();
@@ -743,10 +800,10 @@ fn render_settings(
             parts.join(" · ")
         };
         shields_exceptions.push_str(&format!(
-            "<div class='row'><div><strong>{}</strong><div class='muted'>{}</div></div>             <a class='btn danger' href='crust:action?op=shields_site_remove&host={}&ret=crust:settings%23shields'>Remove</a></div>",
+            "<div class='row'><div><strong>{}</strong><div class='muted'>{}</div></div>             <a class='btn danger' href='crust:action?op=shields_site_remove&host={}&ret=crust:settings%23shields&csrf={csrf}'>Remove</a></div>",
             escape(host),
             escape(&summary),
-            escape(host)
+            settings::url_encode(host)
         ));
     }
     if shields_exceptions.is_empty() {
@@ -760,12 +817,12 @@ fn render_settings(
         }
         let preview = rules.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         shields_cosmetic_rows.push_str(&format!(
-            "<div class='row'><div><strong>{}</strong> ({} rule{})<div class='muted'>{}</div></div>             <a class='btn danger' href='crust:action?op=shields_cosmetic_clear&host={}&ret=crust:settings%23shields'>Clear</a></div>",
+            "<div class='row'><div><strong>{}</strong> ({} rule{})<div class='muted'>{}</div></div>             <a class='btn danger' href='crust:action?op=shields_cosmetic_clear&host={}&ret=crust:settings%23shields&csrf={csrf}'>Clear</a></div>",
             escape(host),
             rules.len(),
             if rules.len() == 1 { "" } else { "s" },
             escape(&preview),
-            escape(host)
+            settings::url_encode(host)
         ));
     }
     if shields_cosmetic_rows.is_empty() {
@@ -786,7 +843,7 @@ fn render_settings(
         let is_active = p.id == active.id;
         let del = if profiles.profiles.len() > 1 {
             format!(
-                " <a class='btn danger' href='crust:action?op=profile_delete&id={}&ret=crust:settings%23profiles'>Remove</a>",
+                " <a class='btn danger' href='crust:action?op=profile_delete&id={}&ret=crust:settings%23profiles&csrf={csrf}'>Remove</a>",
                 settings::url_encode(&p.id)
             )
         } else {
@@ -796,7 +853,7 @@ fn render_settings(
             "<span class='pill'>Active</span>".to_owned()
         } else {
             format!(
-                "<a class='btn' href='crust:action?op=profile_switch&id={}&ret=crust:settings%23profiles'>Switch</a>",
+                "<a class='btn' href='crust:action?op=profile_switch&id={}&ret=crust:settings%23profiles&csrf={csrf}'>Switch</a>",
                 settings::url_encode(&p.id)
             )
         };
@@ -816,7 +873,7 @@ fn render_settings(
             "swatch"
         };
         swatch_html.push_str(&format!(
-            "<a class='{cls}' href='crust:action?op=profile_theme&theme={id}&ret=crust:settings%23profiles'>             <span class='tri'><span style='background:{s}'></span><span style='background:{m}'></span><span style='background:{a}'></span></span>             <span>{name}</span></a>",
+            "<a class='{cls}' href='crust:action?op=profile_theme&theme={id}&ret=crust:settings%23profiles&csrf={csrf}'>             <span class='tri'><span style='background:{s}'></span><span style='background:{m}'></span><span style='background:{a}'></span></span>             <span>{name}</span></a>",
             id = t.id,
             s = t.strip,
             m = t.toolbar,
@@ -834,7 +891,7 @@ fn render_settings(
             "av"
         };
         avatar_html.push_str(&format!(
-            "<a class='{cls}' href='crust:action?op=profile_avatar&avatar={id}&ret=crust:settings%23profiles'>             {svg}<span>{name}</span></a>",
+            "<a class='{cls}' href='crust:action?op=profile_avatar&avatar={id}&ret=crust:settings%23profiles&csrf={csrf}'>             {svg}<span>{name}</span></a>",
             id = av.id,
             svg = av.svg,
             name = escape(av.name),
@@ -848,7 +905,7 @@ fn render_settings(
     } else {
         for pw in &s.passwords {
             pw_rows.push_str(&format!(
-                "<div class='row'><div><strong>{}</strong> <span class='muted'>{}</span></div>                 <a class='btn danger' href='crust:action?op=password_delete&id={}&ret=crust:settings%23autofill'>Delete</a></div>",
+                "<div class='row'><div><strong>{}</strong> <span class='muted'>{}</span></div>                 <a class='btn danger' href='crust:action?op=password_delete&id={}&ret=crust:settings%23autofill&csrf={csrf}'>Delete</a></div>",
                 escape(&pw.site),
                 escape(&pw.username),
                 settings::url_encode(&pw.id),
@@ -859,7 +916,7 @@ fn render_settings(
     let mut af_rows = String::new();
     for af in &s.autofill {
         af_rows.push_str(&format!(
-            "<div class='row'><div><strong>{}</strong>: {}</div>             <a class='btn danger' href='crust:action?op=autofill_delete&id={}&ret=crust:settings%23autofill'>Delete</a></div>",
+            "<div class='row'><div><strong>{}</strong>: {}</div>             <a class='btn danger' href='crust:action?op=autofill_delete&id={}&ret=crust:settings%23autofill&csrf={csrf}'>Delete</a></div>",
             escape(&af.label),
             escape(&af.value),
             settings::url_encode(&af.id),
@@ -880,7 +937,7 @@ fn render_settings(
             "<span class='pill'>Built-in</span>".to_owned()
         } else {
             format!(
-                "<a class='btn danger' href='crust:action?op=search_delete&id={}&ret=crust:settings%23search'>Delete</a>",
+                "<a class='btn danger' href='crust:action?op=search_delete&id={}&ret=crust:settings%23search&csrf={csrf}'>Delete</a>",
                 settings::url_encode(&eng.id)
             )
         };
@@ -904,11 +961,18 @@ fn render_settings(
                 escape(&latest)
             )
         }
-        ReleaseStatus::UpdateAvailable { latest, url } => format!(
-            "Update available: v{} (you have v{VERSION}). <a href='{}' target='_blank'>View release on GitHub</a>",
-            escape(&latest),
-            escape(&url)
-        ),
+        ReleaseStatus::UpdateAvailable { latest, url } => {
+            let safe_url = if url.starts_with("https://github.com/") {
+                url.as_str()
+            } else {
+                "https://github.com/estidley/crust/releases"
+            };
+            format!(
+                "Update available: v{} (you have v{VERSION}). <a href='{}' target='_blank'>View release on GitHub</a>",
+                escape(&latest),
+                escape(safe_url)
+            )
+        }
         ReleaseStatus::NoReleasesYet => {
             format!("Running Crust v{VERSION}. No published GitHub releases yet.")
         }
@@ -968,6 +1032,7 @@ fn render_settings(
           <span class="pill">Local Only</span>
         </div>
         <form method="GET" action="crust:action" class="inline-form">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="profile_update">
           <input type="hidden" name="ret" value="crust:settings#profiles">
           <label>Profile name: <input type="text" name="name" value="{active_name}"></label>
@@ -980,6 +1045,7 @@ fn render_settings(
         <div class="muted">14 curated 3-tone themes plus custom hex color</div>
         <div class="swatches">{swatch_html}</div>
         <form method="GET" action="crust:action" class="inline-form">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="profile_theme">
           <input type="hidden" name="theme" value="custom">
           <input type="hidden" name="ret" value="crust:settings#profiles">
@@ -997,6 +1063,7 @@ fn render_settings(
         <strong>Switch or create local profiles</strong>
         {profile_rows}
         <form method="GET" action="crust:action" class="inline-form">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="profile_create">
           <input type="hidden" name="ret" value="crust:settings#profiles">
           <input type="text" name="name" placeholder="New profile name">
@@ -1008,6 +1075,7 @@ fn render_settings(
         <strong>Import bookmarks and settings</strong>
         <div class="muted">Paste bookmark URLs (one per line) to import into Crust's local bookmarks.</div>
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="import_bookmarks">
           <input type="hidden" name="ret" value="crust:settings#profiles">
           <textarea name="urls" placeholder="https://example.com&#10;https://rust-lang.org"></textarea>
@@ -1023,12 +1091,13 @@ fn render_settings(
         <div class="row">
           <div><strong>Local Password Manager</strong><div class="muted">Stored locally in your profile folder. Export anytime.</div></div>
           <div>
-            <a class="btn" href="crust:action?op=export_passwords_csv&ret=crust:settings%23autofill">Export CSV</a>
-            <a class="btn" href="crust:action?op=export_passwords_json&ret=crust:settings%23autofill">Export JSON</a>
+            <a class="btn" href="crust:action?op=export_passwords_csv&ret=crust:settings%23autofill&csrf={csrf}">Export CSV</a>
+            <a class="btn" href="crust:action?op=export_passwords_json&ret=crust:settings%23autofill&csrf={csrf}">Export JSON</a>
           </div>
         </div>
         {pw_rows}
         <form method="GET" action="crust:action" class="inline-form">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="password_add">
           <input type="hidden" name="ret" value="crust:settings#autofill">
           <input type="text" name="site" placeholder="https://site.example">
@@ -1041,6 +1110,7 @@ fn render_settings(
         <strong>Addresses &amp; local autofill</strong>
         {af_rows}
         <form method="GET" action="crust:action" class="inline-form">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="autofill_add">
           <input type="hidden" name="ret" value="crust:settings#autofill">
           <input type="text" name="label" placeholder="Label (e.g. City)">
@@ -1056,9 +1126,10 @@ fn render_settings(
       <div class="card">
         <div class="row">
           <div><strong>Delete browsing data</strong><div class="muted">Clear history, download log, and saved session (Ctrl+Shift+Delete)</div></div>
-          <a class="btn danger" href="crust:action?op=clear_browsing_data&ret=crust:settings%23privacy">Delete data</a>
+          <a class="btn danger" href="crust:action?op=clear_browsing_data&ret=crust:settings%23privacy&csrf={csrf}">Delete data</a>
         </div>
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="privacy_save">
           <input type="hidden" name="ret" value="crust:settings#privacy">
           <div class="row">
@@ -1096,6 +1167,7 @@ fn render_settings(
       <div class="card">
         <h3>Global defaults</h3>
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="shields_defaults_save">
           <input type="hidden" name="ret" value="crust:settings#shields">
           <div class="row">
@@ -1137,6 +1209,7 @@ fn render_settings(
       <div class="card">
         <h3>Filter lists</h3>
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="shields_lists_save">
           <input type="hidden" name="ret" value="crust:settings#shields">
           <div class="row">
@@ -1160,6 +1233,7 @@ fn render_settings(
         <h3>Custom filters</h3>
         <div class="muted" style="margin-bottom:8px">One Adblock Plus / uBlock Origin rule per line (e.g. <code>||tracker.example^</code> or <code>example.com##.promo-banner</code>).</div>
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="shields_custom_save">
           <input type="hidden" name="ret" value="crust:settings#shields">
           <textarea name="rules" rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:var(--strip);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:8px">{shields_custom_text}</textarea>
@@ -1183,6 +1257,7 @@ fn render_settings(
       <h2>Performance</h2>
       <div class="card">
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="performance_save">
           <input type="hidden" name="ret" value="crust:settings#performance">
           <div class="row">
@@ -1218,6 +1293,7 @@ fn render_settings(
           <a class="btn" href="#profiles">Customize colors</a>
         </div>
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="appearance_save">
           <input type="hidden" name="ret" value="crust:settings#appearance">
           <div class="row">
@@ -1255,6 +1331,7 @@ fn render_settings(
       <h2>Search engine</h2>
       <div class="card">
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="search_save">
           <input type="hidden" name="ret" value="crust:settings#search">
           <div class="row">
@@ -1275,6 +1352,7 @@ fn render_settings(
         <strong>Manage search engines and site search</strong>
         {engine_rows}
         <form method="GET" action="crust:action" class="inline-form">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="search_add">
           <input type="hidden" name="ret" value="crust:settings#search">
           <input type="text" name="name" placeholder="Name (e.g. Wikipedia)">
@@ -1291,7 +1369,7 @@ fn render_settings(
       <div class="card">
         <div class="row">
           <div><strong>Make Crust your default browser</strong><div class="muted">Opens Windows Default Apps so you can assign HTTP/HTTPS links to Crust</div></div>
-          <a class="btn primary" href="crust:action?op=open_default_apps&ret=crust:settings%23default-browser">Make default</a>
+          <a class="btn primary" href="crust:action?op=open_default_apps&ret=crust:settings%23default-browser&csrf={csrf}">Make default</a>
         </div>
       </div>
     </section>
@@ -1301,6 +1379,7 @@ fn render_settings(
       <h2>On startup</h2>
       <div class="card">
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="startup_save">
           <input type="hidden" name="ret" value="crust:settings#startup">
           <div class="row"><label><input type="radio" name="mode" value="NewTab" {su_new}> Open the New Tab page</label></div>
@@ -1310,7 +1389,7 @@ fn render_settings(
             <textarea name="specific_pages" placeholder="https://example.com (one URL per line)">{specific_pages}</textarea>
           </div>
           <div class="row">
-            <div><strong>Launch Crust when Windows starts</strong><div class="muted">Registers Crust under HKCUSoftwareMicrosoftWindowsCurrentVersionRun</div></div>
+            <div><strong>Launch Crust when Windows starts</strong><div class="muted">Registers Crust under HKCU\Software\Microsoft\Windows\CurrentVersion\Run</div></div>
             <input type="checkbox" name="launch_on_windows_startup" value="1" {su_win}>
           </div>
           <div style="margin-top:10px"><button class="btn primary" type="submit">Save startup settings</button></div>
@@ -1332,6 +1411,7 @@ fn render_settings(
       <h2>Downloads</h2>
       <div class="card">
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="downloads_save">
           <input type="hidden" name="ret" value="crust:settings#downloads">
           <div class="row">
@@ -1357,6 +1437,7 @@ fn render_settings(
       <div class="card">
         <div class="muted" style="margin-bottom:8px">All accessibility options below run 100% locally. Cloud captions and cloud live-translate are intentionally omitted to protect your privacy.</div>
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="accessibility_save">
           <input type="hidden" name="ret" value="crust:settings#accessibility">
           <div class="row">
@@ -1385,6 +1466,7 @@ fn render_settings(
       <h2>System</h2>
       <div class="card">
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="system_save">
           <input type="hidden" name="ret" value="crust:settings#system">
           <div class="row">
@@ -1401,7 +1483,7 @@ fn render_settings(
           </div>
           <div class="row">
             <div><strong>Open your computer's proxy settings</strong></div>
-            <a class="btn" href="crust:action?op=open_proxy_settings&ret=crust:settings%23system">Open proxy settings</a>
+            <a class="btn" href="crust:action?op=open_proxy_settings&ret=crust:settings%23system&csrf={csrf}">Open proxy settings</a>
           </div>
           <div style="margin-top:10px"><button class="btn primary" type="submit">Save system settings</button></div>
         </form>
@@ -1413,6 +1495,7 @@ fn render_settings(
       <h2>Reset settings</h2>
       <div class="card">
         <form method="GET" action="crust:action">
+          <input type="hidden" name="csrf" value="{csrf}">
           <input type="hidden" name="op" value="reset_settings">
           <input type="hidden" name="ret" value="crust:settings#reset">
           <div class="row">
@@ -1437,7 +1520,7 @@ fn render_settings(
             <div class="muted">Version {VERSION}</div>
             <div style="margin-top:6px">{release_html}</div>
           </div>
-          <a class="btn primary" href="crust:action?op=check_updates&ret=crust:settings%23about">Check for updates</a>
+          <a class="btn primary" href="crust:action?op=check_updates&ret=crust:settings%23about&csrf={csrf}">Check for updates</a>
         </div>
         <div class="row">
           <div><strong>Report an issue</strong><div class="muted">Open an issue on GitHub</div></div>
@@ -1544,10 +1627,12 @@ box.addEventListener("input", () => {{
         sys_notif = checked(s.system.show_notifications),
         release_html = release_html,
         issues_url = settings::REPO_ISSUES_URL,
+        csrf = csrf,
     )
 }
 
 fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
+    let csrf = csrf_token();
     let s = store.settings();
     let notice = store
         .take_notice()
@@ -1571,14 +1656,15 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
                   <div class="muted">{desc}</div>
                 </div>
                 <div style="display:flex;gap:6px">
-                  <a class="btn" href="crust:action?op=ext_pin&id={id_enc}&ret=crust:extensions">{pin_btn}</a>
-                  <a class="btn primary" href="crust:action?op=ext_toggle&id={id_enc}&ret=crust:extensions">{state_btn}</a>
-                  <a class="btn danger" href="crust:action?op=ext_remove&id={id_enc}&ret=crust:extensions">Remove</a>
+                  <a class="btn" href="crust:action?op=ext_pin&id={id_enc}&ret=crust:extensions&csrf={csrf}">{pin_btn}</a>
+                  <a class="btn primary" href="crust:action?op=ext_toggle&id={id_enc}&ret=crust:extensions&csrf={csrf}">{state_btn}</a>
+                  <a class="btn danger" href="crust:action?op=ext_remove&id={id_enc}&ret=crust:extensions&csrf={csrf}">Remove</a>
                 </div>
               </div>
               <details style="margin-top:8px">
                 <summary>Details &amp; Keyboard shortcuts</summary>
                 <form method="GET" action="crust:action" style="margin-top:8px">
+                  <input type="hidden" name="csrf" value="{csrf}">
                   <input type="hidden" name="op" value="ext_details_save">
                   <input type="hidden" name="id" value="{id}">
                   <input type="hidden" name="ret" value="crust:extensions">
@@ -1620,6 +1706,7 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
             inc = checked(ext.allow_incognito),
             file_u = checked(ext.allow_file_urls),
             shortcut = escape(&ext.shortcut),
+            csrf = csrf,
         ));
     }
 
@@ -1643,6 +1730,7 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
     <div id="shortcuts" class="card">
       <strong>Register a local extension</strong>
       <form method="GET" action="crust:action" class="inline-form">
+        <input type="hidden" name="csrf" value="{csrf}">
         <input type="hidden" name="op" value="ext_add">
         <input type="hidden" name="ret" value="crust:extensions">
         <input type="text" name="name" placeholder="Extension name">
@@ -1660,10 +1748,12 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
         ic_back = icon!("back"),
         notice = notice,
         cards = cards,
+        csrf = csrf,
     )
 }
 
 fn render_downloads(store: &Store, theme: &ThemePalette) -> String {
+    let csrf = csrf_token();
     let s = store.settings();
     let mut rows = String::new();
     if s.downloads_log.is_empty() {
@@ -1687,7 +1777,7 @@ fn render_downloads(store: &Store, theme: &ThemePalette) -> String {
     <div><h1 style="margin:0">Downloads</h1><div class="muted">Download folder: {loc}</div></div>
     <div>
       <a class="btn" href="crust:settings#downloads">Download settings</a>
-      <a class="btn danger" href="crust:action?op=downloads_clear&ret=crust:downloads">Clear list</a>
+      <a class="btn danger" href="crust:action?op=downloads_clear&ret=crust:downloads&csrf={csrf}">Clear list</a>
     </div>
   </div>
   <div class="card" style="margin-top:16px">{rows}</div>
@@ -1695,10 +1785,12 @@ fn render_downloads(store: &Store, theme: &ThemePalette) -> String {
         css = base_css(theme),
         loc = escape(&s.downloads.location),
         rows = rows,
+        csrf = csrf,
     )
 }
 
 fn render_history(shelves: &Shelves, theme: &ThemePalette) -> String {
+    let csrf = csrf_token();
     let visits = shelves.visits();
     let mut rows = String::new();
     if visits.is_empty() {
@@ -1719,16 +1811,18 @@ fn render_history(shelves: &Shelves, theme: &ThemePalette) -> String {
 <div style="max-width:860px;margin:0 auto;padding:32px 24px">
   <div class="row">
     <h1 style="margin:0">History</h1>
-    <a class="btn danger" href="crust:action?op=clear_browsing_data&ret=crust:history">Delete browsing data</a>
+    <a class="btn danger" href="crust:action?op=clear_browsing_data&ret=crust:history&csrf={csrf}">Delete browsing data</a>
   </div>
   <div class="card" style="margin-top:16px">{rows}</div>
 </div>"##,
         css = base_css(theme),
         rows = rows,
+        csrf = csrf,
     )
 }
 
 fn render_bookmarks(shelves: &Shelves, theme: &ThemePalette) -> String {
+    let csrf = csrf_token();
     let items = shelves.bookmarks();
     let mut rows = String::new();
     if items.is_empty() {
@@ -1738,7 +1832,7 @@ fn render_bookmarks(shelves: &Shelves, theme: &ThemePalette) -> String {
     } else {
         for entry in &items {
             rows.push_str(&format!(
-                "<div class='row'><div>{}<div class='muted'>{}</div></div>                 <a class='btn danger' href='crust:action?op=bookmark_remove&url={}&ret=crust:bookmarks'>Remove</a></div>",
+                "<div class='row'><div>{}<div class='muted'>{}</div></div>                 <a class='btn danger' href='crust:action?op=bookmark_remove&url={}&ret=crust:bookmarks&csrf={csrf}'>Remove</a></div>",
                 link(entry),
                 escape(&entry.url),
                 settings::url_encode(&entry.url),
@@ -1805,6 +1899,7 @@ fn link(entry: &Entry) -> String {
 pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
+        .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
@@ -1871,19 +1966,50 @@ mod tests {
                 );
             }
 
-            let created = handle(
-                &Url::parse("crust:action?op=profile_create&name=Work&ret=crust:settings").unwrap(),
+            let tok = csrf_token();
+            let act = |q: &str| Url::parse(&format!("crust:action?csrf={tok}&{q}")).unwrap();
+
+            // Unauthenticated action without CSRF token must be blocked with zero state change.
+            let forged = handle(
+                &Url::parse("crust:action?op=profile_create&name=Evil&ret=https://evil.example")
+                    .unwrap(),
                 &store,
                 &shelves,
                 &shields,
                 0,
             )
             .await;
-            assert!(created.chrome_changed);
+            assert!(!forged.chrome_changed);
+            assert_eq!(forged.canonical_url.as_deref(), Some(SETTINGS));
+            assert_ne!(store.active_profile().name, "Evil");
+
+            // Non-crust `ret` redirect is clamped back to `crust:settings`.
+            let clamped = handle(
+                &act("op=profile_create&name=Work&ret=https://evil.example"),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            assert!(clamped.chrome_changed);
+            assert_eq!(clamped.canonical_url.as_deref(), Some(SETTINGS));
             assert_eq!(store.active_profile().name, "Work");
 
+            // Non-HTTP search engine templates (e.g. javascript:) are rejected.
+            let bad_search = handle(
+                &act("op=search_add&name=XSS&keyword=x&url_template=javascript:alert(1)&ret=crust:settings"),
+                &store,
+                &shelves,
+                &shields,
+                0,
+            )
+            .await;
+            assert!(!bad_search.chrome_changed);
+            assert!(!store.settings().search.engines.iter().any(|e| e.keyword == "x"));
+
             let _ = handle(
-                &Url::parse("crust:action?op=appearance_save&show_bookmarks_bar=1&vertical_tabs=1&default_zoom=125&font_size=Large&ret=crust:settings").unwrap(),
+                &act("op=appearance_save&show_bookmarks_bar=1&vertical_tabs=1&default_zoom=125&font_size=Large&ret=crust:settings"),
                 &store,
                 &shelves,
                 &shields,
@@ -1895,7 +2021,7 @@ mod tests {
 
             // Shields global defaults, custom filter rules, and per-site override cleanup
             let _ = handle(
-                &Url::parse("crust:action?op=shields_defaults_save&enabled=1&ad_block=aggressive&upgrade_https=1&cookie_block=all&block_fingerprinting=1&ret=crust:settings#shields").unwrap(),
+                &act("op=shields_defaults_save&enabled=1&ad_block=aggressive&upgrade_https=1&cookie_block=all&block_fingerprinting=1&ret=crust:settings#shields"),
                 &store,
                 &shelves,
                 &shields,
@@ -1907,7 +2033,7 @@ mod tests {
             assert_eq!(d.cookie_block, CookieBlockLevel::All);
 
             let _ = handle(
-                &Url::parse("crust:action?op=shields_custom_save&rules=%7C%7Cads.example%5E&ret=crust:settings#shields").unwrap(),
+                &act("op=shields_custom_save&rules=%7C%7Cads.example%5E&ret=crust:settings#shields"),
                 &store,
                 &shelves,
                 &shields,
@@ -1921,7 +2047,7 @@ mod tests {
                 sh.add_site_cosmetic_filter("news.example", "#banner");
             });
             let _ = handle(
-                &Url::parse("crust:action?op=shields_site_remove&host=news.example&ret=crust:settings#shields").unwrap(),
+                &act("op=shields_site_remove&host=news.example&ret=crust:settings#shields"),
                 &store,
                 &shelves,
                 &shields,
@@ -1929,7 +2055,7 @@ mod tests {
             )
             .await;
             let _ = handle(
-                &Url::parse("crust:action?op=shields_cosmetic_clear&host=news.example&ret=crust:settings#shields").unwrap(),
+                &act("op=shields_cosmetic_clear&host=news.example&ret=crust:settings#shields"),
                 &store,
                 &shelves,
                 &shields,
@@ -1940,7 +2066,7 @@ mod tests {
             assert!(shields.settings().site_cosmetic_filters_for("news.example").is_empty());
 
             let _ = handle(
-                &Url::parse("crust:action?op=ext_add&name=MyHelper&description=Local+test&shortcut=Alt+M&ret=crust:extensions").unwrap(),
+                &act("op=ext_add&name=MyHelper&description=Local+test&shortcut=Alt+M&ret=crust:extensions"),
                 &store,
                 &shelves,
                 &shields,
@@ -1956,10 +2082,7 @@ mod tests {
                 .id
                 .clone();
             let _ = handle(
-                &Url::parse(&format!(
-                    "crust:action?op=ext_toggle&id={ext_id}&ret=crust:extensions"
-                ))
-                .unwrap(),
+                &act(&format!("op=ext_toggle&id={ext_id}&ret=crust:extensions")),
                 &store,
                 &shelves,
                 &shields,
@@ -1967,10 +2090,7 @@ mod tests {
             )
             .await;
             let _ = handle(
-                &Url::parse(&format!(
-                    "crust:action?op=ext_pin&id={ext_id}&ret=crust:extensions"
-                ))
-                .unwrap(),
+                &act(&format!("op=ext_pin&id={ext_id}&ret=crust:extensions")),
                 &store,
                 &shelves,
                 &shields,
@@ -1987,7 +2107,7 @@ mod tests {
 
             // Reset without confirm keeps changes; with confirm resets defaults.
             let no_confirm = handle(
-                &Url::parse("crust:action?op=reset_settings&ret=crust:settings").unwrap(),
+                &act("op=reset_settings&ret=crust:settings"),
                 &store,
                 &shelves,
                 &shields,
@@ -1998,7 +2118,7 @@ mod tests {
             assert!(store.settings().appearance.vertical_tabs);
 
             let confirmed = handle(
-                &Url::parse("crust:action?op=reset_settings&confirm=1&ret=crust:settings").unwrap(),
+                &act("op=reset_settings&confirm=1&ret=crust:settings"),
                 &store,
                 &shelves,
                 &shields,
@@ -2007,6 +2127,20 @@ mod tests {
             .await;
             assert!(confirmed.chrome_changed);
             assert!(!store.settings().appearance.vertical_tabs);
+
+            // Every rendered crust:action link/form must carry the CSRF token.
+            let fresh_settings = handle(&address::own(SETTINGS), &store, &shelves, &shields, 0)
+                .await
+                .html;
+            assert!(fresh_settings.contains(&format!("name=\"csrf\" value=\"{tok}\"")));
+            for seg in fresh_settings.split("href=").skip(1) {
+                let q = seg.chars().next().unwrap_or('"');
+                if let Some(val) = seg[1..].split(q).next()
+                    && val.starts_with("crust:action?")
+                {
+                    assert!(val.contains(&format!("csrf={tok}")), "missing csrf in {val}");
+                }
+            }
         });
 
         assert!(dir.join("settings.json").is_file());

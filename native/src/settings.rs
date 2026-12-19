@@ -940,17 +940,56 @@ pub fn url_encode(input: &str) -> String {
     out
 }
 
+#[cfg(target_os = "windows")]
+fn system32_exe(rel: &str) -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join(rel))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32").join(rel))
+}
+
+#[cfg(target_os = "windows")]
+fn shell_open_uri(uri: &str) {
+    use std::ffi::{OsStr, c_void};
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    let wide = |s: &str| -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() };
+    let verb = wide("open");
+    let target = wide(uri);
+    unsafe {
+        let _ = ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        );
+    }
+}
+
 /// Wires "Launch Crust when Windows starts" to HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
 pub fn apply_windows_startup(enable: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let key = r"HKCUSoftwareMicrosoftWindowsCurrentVersionRun";
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let reg = system32_exe("reg.exe");
         if enable {
             let exe = std::env::current_exe()
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .into_owned();
-            let status = Command::new("reg.exe")
+            let status = Command::new(reg)
                 .args([
                     "add",
                     key,
@@ -968,7 +1007,7 @@ pub fn apply_windows_startup(enable: bool) -> Result<(), String> {
                 return Err("Could not update Windows startup registry entry.".to_owned());
             }
         } else {
-            let _ = Command::new("reg.exe")
+            let _ = Command::new(reg)
                 .args(["delete", key, "/v", "Crust", "/f"])
                 .status();
         }
@@ -984,21 +1023,13 @@ pub fn apply_windows_startup(enable: bool) -> Result<(), String> {
 /// Opens Windows system proxy settings (`ms-settings:network-proxy`).
 pub fn open_windows_proxy_settings() {
     #[cfg(target_os = "windows")]
-    {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", "ms-settings:network-proxy"])
-            .spawn();
-    }
+    shell_open_uri("ms-settings:network-proxy");
 }
 
 /// Opens Windows Default Apps settings (`ms-settings:defaultapps`).
 pub fn open_windows_default_apps() {
     #[cfg(target_os = "windows")]
-    {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", "ms-settings:defaultapps"])
-            .spawn();
-    }
+    shell_open_uri("ms-settings:defaultapps");
 }
 
 /// Checks GitHub Releases for the latest Crust version using pure-Rust TLS.

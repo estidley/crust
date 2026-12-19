@@ -21,6 +21,24 @@ use std::ffi::c_void;
 /// The icon the packaging step adds to crust.exe.
 const ICON_ID: i32 = 1;
 
+const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetDllDirectoryW(path_name: *const u16) -> i32;
+    fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+}
+
+/// Removes the current working directory from the Windows DLL search order so
+/// launching Crust from Downloads or opening a local file cannot hijack DLLs.
+fn harden_dll_search_order() {
+    let empty = [0u16];
+    unsafe {
+        let _ = SetDllDirectoryW(empty.as_ptr());
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    }
+}
+
 /// Called by the launcher in the browser process and in every child process.
 ///
 /// # Safety
@@ -33,6 +51,7 @@ pub unsafe extern "C" fn RunWinMain(
     sandbox: *mut u8,
     _version: *mut c_void,
 ) -> i32 {
+    harden_dll_search_order();
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = Args::from(MainArgs { instance });
     let mut app = app::CrustApp::new();

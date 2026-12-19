@@ -74,7 +74,7 @@ Antigravity, this part is for you, and for any other agent new to Crust.
 
 The rules, for every agent:
 
-- **The repository is private, and stays private.** Never change who can see it.
+- **Repository visibility:** Public (flipped at owner request after a full git-history PII/secret audit); still review [docs/MEDIA_CODECS.md](MEDIA_CODECS.md#licenses-review-before-distributing-public-binaries) before commercial binary redistribution.
 - **Nothing personal goes in.** No names, email addresses or home folder paths
   in files or commits. Commit as the GitHub `noreply` address.
 - **Build and test on the C: drive**, which is the fast one on this machine.
@@ -117,6 +117,19 @@ Started
       browser registration, `ms-settings:defaultapps` deep link, and sign-in
       `Run` entry in `crates/crust/src/os.rs`, verified with
       `tools/check_windows_integration.py`). *Antigravity, PR #10*
+- [x] Security & anti-injection hardening pass across Crust Chromium, CrustSetup/updater,
+      and Crust All-Rust Native: `crust://` origin/initiator isolation + strict CSP +
+      per-launch CSRF tokens, one-shot nonce element picker with server-derived tab hosts,
+      hardened loopback Shields extension bridge (`Host` anti-DNS-rebinding, extension `Origin`
+      allowlist, constant-time token comparison, bounded headers), fail-closed mandatory
+      SHA-256 updater verification with HTTPS/GitHub host allowlisting, pure Win32 process
+      teardown & injection-safe uninstall self-delete, archive traversal/symlink/gzip-bomb
+      caps, Windows DLL search-order hardening across all binaries, and authenticated
+      `__crust_deliver` / bounded buffer stash in Native (verified with `cargo test --workspace`,
+      Native tests, and `tools/check_security.py`). *Antigravity*
+- [x] Automated build, PII/secret audit, git push, and GitHub Release publisher
+      (`tools/publish_release.py`) plus bundled Chromium/CEF BSD-3-Clause license notices
+      (`LICENSE.txt`, `CREDITS.html`, `THIRD_PARTY_LICENSES.md`). *Antigravity*
 - [x] Put idle tabs to sleep, and free memory when Windows runs low (Chromium
       Memory Saver Balanced + tab freezing + discard rings enabled on new
       profiles in `crates/crust/src/profile.rs`, Windows low-memory working-set

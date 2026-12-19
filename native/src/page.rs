@@ -227,6 +227,16 @@ pub struct Loaded {
 pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> Loaded {
     let asked = request.url.clone();
     if asked.scheme() == "crust" {
+        // Defense-in-depth: never let an external web/file origin navigate to internal `crust:` pages.
+        if from.as_ref().is_some_and(|u| u.scheme() != "crust") {
+            return build(
+                asked,
+                &message("Blocked", "Web pages cannot open internal Crust pages."),
+                false,
+                around,
+            )
+            .await;
+        }
         let reply = internal::handle(
             &asked,
             &around.store,
@@ -352,6 +362,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         }
         None => false,
     };
+    let deliver_token = new_deliver_token();
     let about = json!({
         "saved": serde_json::from_str::<Value>(&saved).unwrap_or_default(),
         "web": is_web(&url),
@@ -360,6 +371,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         "fpBlock": fp_block,
         "fpSeed": fp_seed,
         "allowCookies": policy.should_allow_script_cookies(),
+        "deliverToken": &deliver_token,
     });
     prepare(&mut script, &about, MOST_LOOPS);
     if !block_scripts {
@@ -375,6 +387,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         site,
         url: url.clone(),
         mailbox,
+        deliver_token,
         clicked: None,
         title: String::new(),
         orders,
@@ -394,6 +407,28 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
     }
 }
 
+/// Generates an unpredictable per-context 128-bit secret authenticating
+/// host-to-JS `__crust_deliver` bridge deliveries so page scripts cannot spoof them.
+pub fn new_deliver_token() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Serializes JSON safely for embedding inside a JavaScript eval expression.
+pub fn json_for_js(value: &Value) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "null".to_owned())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+        .replace("</", "<\\/")
+}
+
 /// Adds what the script engine lacks. `about` tells `web/` where it runs.
 pub fn prepare(script: &mut ScriptDocument, about: &Value, most_loops: u64) {
     prepare_with(script, about, most_loops, WEB);
@@ -408,8 +443,9 @@ fn prepare_with(script: &mut ScriptDocument, about: &Value, most_loops: u64, shi
     script
         .runtime_limits_mut()
         .set_loop_iteration_limit(most_loops);
+    let about_js = json_for_js(about);
     script.eval(&format!(
-        "globalThis.__crust = {{ ...{about}, agent: '{USER_AGENT}' }};\
+        "globalThis.__crust = {{ ...{about_js}, agent: '{USER_AGENT}' }};\
          addEventListener('error', (event) => {{\
             if (globalThis.__crust) __crust.nativeEvent ??= Object.getPrototypeOf(event);\
          }});"
@@ -420,20 +456,25 @@ fn prepare_with(script: &mut ScriptDocument, about: &Value, most_loops: u64, shi
     script.eval(shim);
 }
 
-/// Gives scripts what they were waiting for.
-pub fn deliver(mailbox: &mut Mailbox, script: &mut ScriptDocument) -> bool {
+/// Gives scripts what they were waiting for, authenticated with the context's
+/// private `deliver_token` so untrusted page scripts cannot forge messages.
+pub fn deliver(mailbox: &mut Mailbox, script: &mut ScriptDocument, deliver_token: &str) -> bool {
     let mut any = false;
+    let tok_js = json_for_js(&Value::String(deliver_token.to_owned()));
     while let Some(mail) = mailbox.next() {
         any = true;
         let message = match mail {
             Mail::Say(message) => message,
             Mail::Run { id, code } => {
-                script.eval(&format!("__crust_deliver({{id:{id},starts:true}})"));
+                script.eval(&format!(
+                    "__crust_deliver({tok_js},{{id:{id},starts:true}})"
+                ));
                 script.eval(&code);
                 json!({ "id": id, "ran": true })
             }
         };
-        script.eval(&format!("__crust_deliver({message})"));
+        let msg_js = json_for_js(&message);
+        script.eval(&format!("__crust_deliver({tok_js},{msg_js})"));
     }
     any
 }
@@ -460,6 +501,7 @@ struct Page {
     site: String,
     url: Url,
     mailbox: Mailbox,
+    deliver_token: String,
     /// When someone last clicked or typed in the page.
     clicked: Option<Instant>,
     title: String,
@@ -694,7 +736,8 @@ impl Document for Page {
         }
         self.keep_shell();
         blitz_dom::node::forget_unused_pixels();
-        let ran = deliver(&mut self.mailbox, &mut self.script) | self.script.poll(context);
+        let ran = deliver(&mut self.mailbox, &mut self.script, &self.deliver_token)
+            | self.script.poll(context);
         if ran {
             self.after_scripts();
         } else if !changed {
@@ -743,6 +786,7 @@ fn message(title: &str, detail: &str) -> String {
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
+        .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }

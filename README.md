@@ -10,9 +10,12 @@ Crust should feel familiar from the first minute: tabs on top, one toolbar, and
 everything where Chrome has it. It blocks ads and has no AI features and no
 usage reporting.
 
-> **Status: early development.** Crust opens, with tabs, extensions, settings
-> and ad blocking working. It isn't ready for everyday use, and there is nothing
-> to download yet. See the [roadmap](docs/DESIGN.md#roadmap).
+> **Status: active beta (`v0.1.0`).** Crust ships with a standalone Windows
+> installer & built-in updater (`CrustSetup.exe`), native H.264/AAC/HEVC/PlayReady/Widevine
+> video, hardware acceleration ON/OFF toggle, pinned toolbar Shields, extensions,
+> and an experimental all-Rust portable build (`crust-native.exe`). See
+> [Releases](https://github.com/estidley/crust/releases) and the
+> [roadmap](docs/DESIGN.md#roadmap).
 
 ## Two versions
 
@@ -26,28 +29,48 @@ Both share the ad blocker, which uses Brave's
 [adblock-rust](https://github.com/brave/adblock-rust). Crust comes with a small
 starter list, and takes more lists from its profile folder.
 
-## How they compare
+## Benchmarks: Crust vs. Chrome vs. Brave
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/charts/measurements-dark.svg">
-  <img src="assets/charts/measurements-light.svg" width="760" alt="Bar chart, shorter is better. Window opens: Chromium version 250 ms, all-Rust version 73 ms. First page is done: 458 ms and 708 ms. Script test: 62 ms and 55 ms. Memory: example.com 124 and 104 MB; Hacker News 129 and 106 MB; The Rust book 143 and 124 MB; A GitHub page 224 and 229 MB; A page with workers 144 and 128 MB.">
-</picture>
+Measured on 18 December 2026 on Windows 11 (32 logical cores, 64 GB RAM, NVIDIA
+GeForce RTX 5080) with [`tools/compare/stress_suite.py`](tools/compare/stress_suite.py):
+one browser at a time, fresh profile per round, 1280×900 window, warm-up
+excluded, **10 timed rounds per test** (3 rounds per live site), with local
+`127.0.0.1` stress pages and token-bucket paced 4K60 H.264/VP9 streams so
+results reflect real browser speed and accuracy without network jitter. Every
+round and standard deviation is in
+[`docs/chrome_brave_crust_comparison.json`](docs/chrome_brave_crust_comparison.json),
+and these dashboards are generated directly from it via
+[`tools/compare/render_dashboard.py`](tools/compare/render_dashboard.py).
 
-Measured on 18 December 2026 on one Windows 11 computer, with release builds, fresh
-profiles and a window of 1280 by 900. The browsers took turns, one at a time.
-Each number is the middle of 15 rounds for time, and of 3
-for memory. Memory is what Crust's processes use on their own.
-[`tools/compare`](tools/compare/README.md) takes the measurements and draws this
-chart, and [`docs/measurements.json`](docs/measurements.json) has every round.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark_overview_dark.png">
+    <img src="assets/charts/benchmark_overview_light.png" width="960" alt="Crust vs. Chrome vs. Brave — Core Speed, Compute, Accuracy and Memory across 10-round averages (Tests 01-04, 06-08, 13-15). Crust Native opens in 97.4 ms (2.75x faster than Chrome), wins the 6,000-card heavy page load at 579.2 ms, runs WebAssembly 2.41x faster at 308.2 ms, and uses the lowest real-site RAM (143.4 MB). Crust Chromium opens in 241.2 ms, wins First Local Page Ready at 383.8 ms, scores 97.0% Web Standards parity (ahead of Brave 94.7%), uses less RAM than Chrome and Brave (172.3 MB HW ON / 154.1 MB HW OFF), and both Crust versions block 5/5 trackers with DNT=1 out of the box.">
+  </picture>
+</p>
 
-The all-Rust version's window opens three times as fast, in Crust's colors, but
-Chromium still finishes the first page sooner. The script test is five short
-tests, and it shows
-the best case: apps that mostly use objects and classes, and 3D scenes with
-thousands of shapes, still run faster in Chromium. The all-Rust version also
-can't do everything yet. It has no sandbox, can't play YouTube's videos, and
-forgets cookies when it closes. [The design notes](docs/DESIGN.md#the-all-rust-version)
-list what's missing.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/charts/benchmark_graphics_video_dark.png">
+    <img src="assets/charts/benchmark_graphics_video_light.png" width="960" alt="Hardware Acceleration ON vs. OFF — 2D/3D Graphics Stress, Local Paced 4K60 Video Efficiency, and Pure-Rust Optimization Gains (Tests 05, 09-12). Crust Native leads 2.15M-triangle 3D WebGL at 164.2 fps (+18% vs Chrome 138.9 fps); Crust Chromium hits 137.7 fps at the lowest 3D GPU CPU (1.87%). Turning Hardware Acceleration OFF drops 3D WebGL 34x and increases 4K60 H.264/VP9 decode CPU 10-14x across all Chromium browsers.">
+  </picture>
+</p>
+
+**Honest trade-offs:**
+- **Crust (Chromium)** is built from CEF 158 with `chrome_pgo_phase=0` and
+  `disable_fieldtrial_testing_config=true` (without Google's proprietary PGO
+  profile), so CPU-bound Blink/V8 workloads (`Heavy Page Load`, `DOM Thrash`,
+  `JS Compute`, `CSS Paint`, `2D Canvas`, `Crypto+IDB`) currently trail PGO
+  Chrome 159 and Brave 159 even as Crust leads on cold open (`241 ms`), first
+  page ready (`384 ms`), 3D GPU CPU efficiency (`1.87%`), 4K60 VP9 efficiency vs
+  Chrome, Web Standards parity vs Brave (`97.0%` vs `94.7%`), real-world memory
+  (`172 MB` HW ON / `154 MB` HW OFF), and out-of-the-box tracker blocking (`5/5`).
+- **Crust (All-Rust Native)** wins Cold Open (`97.4 ms`), 6,000-Card Page Load
+  (`579 ms`), WebAssembly (`308 ms`), 2.15M-tri 3D WebGL (`164.2 fps`), and
+  real-site memory (`143 MB`), while trailing V8 on heavy JS/worker loops and
+  running CPU `tiny-skia` for 2D Canvas. It is still experimental (no process
+  sandbox, no YouTube MSE yet, and cookies reset on close — see
+  [the design notes](docs/DESIGN.md#the-all-rust-version)).
 
 ## Goals
 

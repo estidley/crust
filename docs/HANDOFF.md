@@ -142,7 +142,8 @@ Still needed
 
 - [ ] Keep filter lists up to date. Ask before shipping lists made by others.
 - [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
-- [ ] An installer, automatic updates and signed releases.
+- [x] Chrome-style standalone Windows installer (`CrustSetup.exe` via `crates/installer` and `cargo xtask installer --release`, official toast icon, Desktop/Start Menu shortcuts, Windows Installed Apps + Default Apps registration, PlayReady AppContainer ACLs, and uninstaller stub; verified end-to-end with `tools/check_installer.py`). *Antigravity*
+- [ ] Automatic updates and signed releases.
 - [ ] Follow CEF's security updates closely.
 - [ ] Sync, last, and only if wanted.
 
@@ -222,7 +223,8 @@ Still needed for a complete browser, most important first
 |---|---|
 | `crates/crust` | The Chromium version's app |
 | `crates/blocker` | The ad blocker, which both versions use |
-| `crates/xtask` | Builds and bundles the Chromium version |
+| `crates/installer` | Chrome-style standalone Windows GUI installer & uninstaller (`CrustSetup.exe`) |
+| `crates/xtask` | Builds, bundles, and packages the Chromium version & `CrustSetup.exe` |
 | `native/src` | The all-Rust version's app (including Chrome-parity settings, menu, local profiles, pure-Rust QR, and Brave-style Crust Shields in `shields.rs`) |
 | docs/SETTINGS_SPEC.md | Full Chrome-parity settings, 3-dot menu, and local profile specification |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |

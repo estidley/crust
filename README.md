@@ -71,13 +71,16 @@ You need Windows 10 or 11 (64-bit), [Rust](https://rustup.rs), and the
 git clone https://github.com/estidley/crust
 cd crust
 cargo xtask bundle --release
+# Or build the standalone Chrome-style Windows installer (CrustSetup.exe):
+cargo xtask installer --release
 ```
 
 The first build downloads Chromium's engine (about 170 MB). Set `CEF_PATH` to a
 folder to keep it there and reuse it. To include H.264, AAC, HEVC, Dolby audio,
 and Windows 11 PlayReady SL3000, build Crust's own CEF with
 `tools/build_cef.py` (see [docs/MEDIA_CODECS.md](docs/MEDIA_CODECS.md)). Crust
-ends up in `target/bundle/release/crust.exe`. Run the tests with
+ends up in `target/bundle/release/crust.exe` and the standalone installer in
+`target/installer/release/CrustSetup.exe`. Run the tests with
 `cargo test --workspace`.
 
 The all-Rust version builds on its own:

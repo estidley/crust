@@ -1,23 +1,31 @@
-//! Builds Crust and gathers everything it needs into one folder.
+//! Builds Crust and gathers everything it needs into one folder, or packages
+//! a standalone Chrome-style Windows installer (`CrustSetup.exe`).
 //!
-//! usage: cargo xtask bundle [--release]
+//! usage:
+//!   cargo xtask bundle [--release]
+//!   cargo xtask installer [--release]
 
 mod brand;
 mod pak;
 
 use editpe::constants::RT_GROUP_ICON;
 use editpe::{Image, ResourceEntry, ResourceEntryName, VersionStringTable};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use pak::Pak;
+use std::env;
 use std::error::Error;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::{env, fs};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const ICON: &[u8] = include_bytes!("../../../assets/crust.ico");
-/// `crates/crust` asks Chromium for this icon by number.
+/// `crates/crust` and `crates/installer` ask Windows/Chromium for this icon by number.
 const ICON_ID: u32 = 1;
+const PACKAGE_MAGIC: &[u8; 8] = b"CRUSTPKG";
 const IMAGES: [&str; 3] = [
     "chrome_100_percent.pak",
     "chrome_200_percent.pak",
@@ -28,13 +36,15 @@ fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["bundle"] => bundle(false),
-        ["bundle", "--release"] => bundle(true),
-        _ => Err("usage: cargo xtask bundle [--release]".into()),
+        ["bundle"] => bundle(false).map(|f| f.join("crust.exe")),
+        ["bundle", "--release"] => bundle(true).map(|f| f.join("crust.exe")),
+        ["installer"] => build_installer(false),
+        ["installer", "--release"] => build_installer(true),
+        _ => Err("usage: cargo xtask <bundle|installer> [--release]".into()),
     };
     match result {
-        Ok(folder) => {
-            println!("Crust is ready: {}", folder.join("crust.exe").display());
+        Ok(out) => {
+            println!("Crust is ready: {}", out.display());
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -93,6 +103,95 @@ fn bundle(release: bool) -> Result<PathBuf> {
     Ok(folder)
 }
 
+/// Builds the standalone Chrome-style `CrustSetup.exe` with the official toast icon
+/// and a compressed `CRUSTPKG` overlay containing the entire browser bundle.
+fn build_installer(release: bool) -> Result<PathBuf> {
+    let bundle_dir = bundle(release)?;
+
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or("cargo".into()));
+    cargo.args(["build", "--package", "crust-installer", "--locked"]);
+    if release {
+        cargo.arg("--release");
+    }
+    if !cargo.status()?.success() {
+        return Err("building crust-installer failed".into());
+    }
+
+    let tool = env::current_exe()?;
+    let target = tool
+        .ancestors()
+        .nth(2)
+        .ok_or("can't find the target folder")?;
+    let profile = if release { "release" } else { "debug" };
+    let stub = target.join(profile).join("crust-installer.exe");
+    let out_dir = target.join("installer").join(profile);
+    fs::create_dir_all(&out_dir)?;
+    let setup_exe = out_dir.join("CrustSetup.exe");
+
+    stamp_pe(
+        &stub,
+        &setup_exe,
+        "Crust Installer",
+        "crust-setup",
+        "CrustSetup.exe",
+    )?;
+    append_bundle_payload(&bundle_dir, &setup_exe)?;
+    Ok(setup_exe)
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(root, &path, out)?;
+        } else if path.is_file() {
+            let rel = path
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push((rel, path));
+        }
+    }
+    Ok(())
+}
+
+fn append_bundle_payload(bundle_dir: &Path, setup_exe: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    collect_files(bundle_dir, bundle_dir, &mut files)?;
+
+    let mut out = OpenOptions::new().read(true).write(true).open(setup_exe)?;
+    let payload_offset = out.seek(SeekFrom::End(0))?;
+
+    let mut total_uncompressed: u64 = 0;
+    {
+        let writer = BufWriter::with_capacity(256 * 1024, &mut out);
+        let mut gz = GzEncoder::new(writer, Compression::fast());
+        for (rel, path) in &files {
+            let mut src = File::open(path)?;
+            let len = src.metadata()?.len();
+            gz.write_all(&(rel.len() as u32).to_le_bytes())?;
+            gz.write_all(rel.as_bytes())?;
+            gz.write_all(&len.to_le_bytes())?;
+            io::copy(&mut src, &mut gz)?;
+            total_uncompressed += len;
+        }
+        gz.write_all(&0u32.to_le_bytes())?;
+        let mut writer = gz.finish()?;
+        writer.flush()?;
+    }
+
+    let payload_end = out.seek(SeekFrom::End(0))?;
+    let payload_len = payload_end - payload_offset;
+    out.write_all(PACKAGE_MAGIC)?;
+    out.write_all(&payload_offset.to_le_bytes())?;
+    out.write_all(&payload_len.to_le_bytes())?;
+    out.write_all(&total_uncompressed.to_le_bytes())?;
+    out.flush()?;
+    Ok(())
+}
+
 /// Writes a changed copy of one of Chromium's `.pak` files.
 fn rewrite(
     from: &Path,
@@ -131,7 +230,18 @@ fn copy(from: &Path, to: &Path, extensions: &[&str]) -> Result<()> {
 /// Turns CEF's launcher into `crust.exe` by giving it Crust's icon and name.
 /// It loads `crust.dll` because the two share a name.
 fn write_launcher(launcher: &Path, crust: &Path) -> Result<()> {
-    let mut image = Image::parse_file(launcher)?;
+    stamp_pe(launcher, crust, "Crust", "crust", "crust.exe")
+}
+
+/// Stamps Crust's official toast icon (`MAINICON` + ID 1) and version metadata onto a PE binary.
+fn stamp_pe(
+    source: &Path,
+    dest: &Path,
+    description: &str,
+    internal_name: &str,
+    original_filename: &str,
+) -> Result<()> {
+    let mut image = Image::parse_file(source)?;
     let mut resources = image.resource_directory().cloned().unwrap_or_default();
 
     resources.set_main_icon(ICON.to_vec())?;
@@ -139,7 +249,7 @@ fn write_launcher(launcher: &Path, crust: &Path) -> Result<()> {
         .root_mut()
         .get_mut(ResourceEntryName::ID(RT_GROUP_ICON.into()))
     else {
-        return Err("the launcher has no icon table".into());
+        return Err("the binary has no icon table".into());
     };
     let main = icons
         .get(ResourceEntryName::from_string("MAINICON"))
@@ -157,10 +267,10 @@ fn write_launcher(launcher: &Path, crust: &Path) -> Result<()> {
     for table in &mut version.strings {
         for (name, value) in [
             ("CompanyName", "Crust"),
-            ("FileDescription", "Crust"),
+            ("FileDescription", description),
             ("FileVersion", env!("CARGO_PKG_VERSION")),
-            ("InternalName", "crust"),
-            ("OriginalFilename", "crust.exe"),
+            ("InternalName", internal_name),
+            ("OriginalFilename", original_filename),
             ("ProductName", "Crust"),
             ("ProductVersion", env!("CARGO_PKG_VERSION")),
         ] {
@@ -170,7 +280,7 @@ fn write_launcher(launcher: &Path, crust: &Path) -> Result<()> {
     resources.set_version_info(&version)?;
 
     image.set_resource_directory(resources)?;
-    image.write_file(crust)?;
+    image.write_file(dest)?;
     Ok(())
 }
 

@@ -354,6 +354,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crust-installer"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "cssparser"
 version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

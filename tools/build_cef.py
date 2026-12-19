@@ -16,10 +16,163 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Official Crust toast icon (assets/brand/crust.svg) in Chromium's Skia vector
+# .icon syntax so compiled C++ Chrome/Chromium product icons (Omnibox chip,
+# 3-dot Help -> About Crust menu, notifications) render the Crust toast.
+CRUST_PRODUCT_VECTOR_ICON = """\
+// Crust browser official toast vector icon (converted from assets/brand/crust.svg)
+
+CANVAS_DIMENSIONS, 64,
+FILL_RULE_NONZERO,
+PATH_COLOR_ARGB, 0xFF, 0x91, 0x43, 0x22,
+MOVE_TO, 10, 49,
+LINE_TO, 16, 24,
+CUBIC_TO, 11, 16, 20, 6, 30, 6,
+R_CUBIC_TO, 6, 0, 9, 2, 11, 5,
+R_CUBIC_TO, 9, -3, 17, 1, 19, 8,
+R_CUBIC_TO, 2, 6, -1, 13, -6, 16,
+R_LINE_TO, -7, 23,
+R_CUBIC_TO, -0.7f, 2, -2, 3, -5, 2,
+LINE_TO, 11, 54,
+R_CUBIC_TO, -2, -0.5f, -3, -2, -1, -5,
+CLOSE,
+NEW_PATH,
+STROKE, 2.5f,
+PATH_COLOR_ARGB, 0xFF, 0x35, 0x22, 0x19,
+MOVE_TO, 10, 49,
+LINE_TO, 16, 24,
+CUBIC_TO, 11, 16, 20, 6, 30, 6,
+R_CUBIC_TO, 6, 0, 9, 2, 11, 5,
+R_CUBIC_TO, 9, -3, 17, 1, 19, 8,
+R_CUBIC_TO, 2, 6, -1, 13, -6, 16,
+R_LINE_TO, -7, 23,
+R_CUBIC_TO, -0.7f, 2, -2, 3, -5, 2,
+LINE_TO, 11, 54,
+R_CUBIC_TO, -2, -0.5f, -3, -2, -1, -5,
+CLOSE,
+NEW_PATH,
+FILL_RULE_NONZERO,
+PATH_COLOR_ARGB, 0xFF, 0xC8, 0x6E, 0x31,
+MOVE_TO, 6, 47,
+R_LINE_TO, 7, -23,
+CUBIC_TO, 8, 17, 17, 6, 27, 5,
+R_CUBIC_TO, 6, -0.5f, 10, 2, 13, 5,
+R_CUBIC_TO, 8, -4, 16, 0, 18, 6,
+R_CUBIC_TO, 2, 6, -2, 12, -7, 15,
+R_LINE_TO, -7, 24,
+R_CUBIC_TO, -0.4f, 1.4f, -1.7f, 2, -3, 1.7f,
+LINE_TO, 8, 51,
+R_CUBIC_TO, -2, -0.4f, -2.7f, -1.8f, -2, -4,
+CLOSE,
+NEW_PATH,
+STROKE, 2.5f,
+PATH_COLOR_ARGB, 0xFF, 0x35, 0x22, 0x19,
+MOVE_TO, 6, 47,
+R_LINE_TO, 7, -23,
+CUBIC_TO, 8, 17, 17, 6, 27, 5,
+R_CUBIC_TO, 6, -0.5f, 10, 2, 13, 5,
+R_CUBIC_TO, 8, -4, 16, 0, 18, 6,
+R_CUBIC_TO, 2, 6, -2, 12, -7, 15,
+R_LINE_TO, -7, 24,
+R_CUBIC_TO, -0.4f, 1.4f, -1.7f, 2, -3, 1.7f,
+LINE_TO, 8, 51,
+R_CUBIC_TO, -2, -0.4f, -2.7f, -1.8f, -2, -4,
+CLOSE,
+NEW_PATH,
+FILL_RULE_NONZERO,
+PATH_COLOR_ARGB, 0xFF, 0xFF, 0xD8, 0x8C,
+MOVE_TO, 10, 46,
+R_LINE_TO, 7, -23,
+R_CUBIC_TO, -4, -5, 3, -13, 11, -14,
+R_CUBIC_TO, 5, -0.6f, 9, 2, 11, 5,
+R_CUBIC_TO, 7, -4, 13, -2, 15, 3,
+R_CUBIC_TO, 2, 5, -2, 10, -6, 12,
+R_LINE_TO, -7, 24,
+R_LINE_TO, -30, -5,
+R_CUBIC_TO, -1, -0.2f, -1.4f, -0.9f, -1, -2,
+CLOSE,
+NEW_PATH,
+FILL_RULE_NONZERO,
+PATH_COLOR_ARGB, 0xFF, 0xEF, 0xA1, 0x4A,
+MOVE_TO, 14, 43,
+R_CUBIC_TO, 10, -4, 11, -10, 19, -13,
+R_CUBIC_TO, 6, -2, 12, -3, 16, -10,
+R_CUBIC_TO, 1, 5, -4, 9, -9, 11,
+R_CUBIC_TO, -7, 3, -8, 7, -13, 10,
+R_CUBIC_TO, -4, 2, -9, 2, -13, 2,
+CLOSE,
+NEW_PATH,
+FILL_RULE_NONZERO,
+PATH_COLOR_ARGB, 0xA6, 0xEF, 0xA1, 0x4A,
+MOVE_TO, 19, 17,
+R_CUBIC_TO, 3, -4, 9, -6, 14, -4,
+R_CUBIC_TO, -5, 0.6f, -7, 4, -14, 4,
+CLOSE,
+MOVE_TO, 32, 48,
+R_CUBIC_TO, 2, -3, 6, -4, 9, -4,
+R_LINE_TO, -2, 6,
+CLOSE
+"""
+
+PRODUCT_VECTOR_ICONS = (
+    "components/omnibox/browser/vector_icons/chrome_product.icon",
+    "components/omnibox/browser/vector_icons/product_chrome_refresh_old.icon",
+    "components/omnibox/browser/vector_icons/product_old.icon",
+    "components/vector_icons/chromium/product.icon",
+    "components/vector_icons/chromium/product_refresh.icon",
+    "chrome/app/vector_icons/chrome_product.icon",
+    "chrome/app/vector_icons/browser_logo_old.icon",
+    "ui/message_center/vector_icons/chrome_product.icon",
+    "ui/message_center/vector_icons/product_old.icon",
+)
+
+
+def apply_crust_icons(src_dir: Path):
+    """Replaces Chromium's compiled-in product vector icons and Win32 ICOs with Crust's toast art."""
+    for rel in PRODUCT_VECTOR_ICONS:
+        target = src_dir / rel
+        if target.exists():
+            target.write_text(CRUST_PRODUCT_VECTOR_ICON, encoding="utf-8")
+
+    brand_dir = REPO_ROOT / "assets" / "brand" / "crust"
+    sizes = (16, 24, 32, 64, 128, 256)
+    imgs = [(sz, (brand_dir / f"{sz}.png").read_bytes()) for sz in sizes]
+    header = struct.pack("<HHH", 0, 1, len(imgs))
+    offset = 6 + 16 * len(imgs)
+    entries = bytearray()
+    blobs = bytearray()
+    for sz, blob in imgs:
+        dim = 0 if sz >= 256 else sz
+        entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(blob), offset)
+        blobs += blob
+        offset += len(blob)
+    ico_bytes = header + bytes(entries) + bytes(blobs)
+
+    win_dir = src_dir / "chrome" / "app" / "theme" / "chromium" / "win"
+    for name in (
+        "chromium.ico",
+        "app_list.ico",
+        "chromium_doc.ico",
+        "chromium_pdf.ico",
+        "isolated.ico",
+        "omnibox_everywhere.ico",
+    ):
+        target = win_dir / name
+        if target.exists():
+            target.write_bytes(ico_bytes)
+    tiles_dir = win_dir / "tiles"
+    if tiles_dir.is_dir():
+        shutil.copy2(brand_dir / "256.png", tiles_dir / "Logo.png")
+        shutil.copy2(brand_dir / "64.png", tiles_dir / "SmallLogo.png")
+    print("Applied Crust toast vector icons and Win32 ICOs to Chromium source.", flush=True)
 
 # Keep in sync with `cef` in crates/crust/Cargo.toml and Cargo.lock.
 CEF_VERSION = "158.0.7"
@@ -218,6 +371,7 @@ def main():
 
     src_dir = work_dir / "chromium_git" / "chromium" / "src"
     cef_dir = src_dir / "cef"
+    apply_crust_icons(src_dir)
     run(["cmd", "/c", "cef_create_projects.bat"], env=env, cwd=cef_dir)
 
     autoninja = work_dir / "depot_tools" / "autoninja.bat"

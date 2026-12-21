@@ -37,8 +37,6 @@ COLORS = {
     "chrome_hw_off": "#8AB4F8",
     "brave_hw_on": "#FB542B",
     "brave_hw_off": "#FF9A80",
-    "crust_chromium_hw_on": "#D87839",
-    "crust_chromium_hw_off": "#F0B06A",
     "crust_native_gpu": "#2E9E6B",
 }
 
@@ -48,8 +46,6 @@ DARK_COLORS = {
     "chrome_hw_off": "#3B5E94",
     "brave_hw_on": "#FF6540",
     "brave_hw_off": "#9C4A36",
-    "crust_chromium_hw_on": "#E88743",
-    "crust_chromium_hw_off": "#9C6136",
     "crust_native_gpu": "#34D399",
 }
 
@@ -58,25 +54,20 @@ SHORT_LABELS = {
     "chrome_hw_off": "Chrome (SW)",
     "brave_hw_on": "Brave",
     "brave_hw_off": "Brave (SW)",
-    "crust_chromium_hw_on": "Crust (Main)",
-    "crust_chromium_hw_off": "Crust (Main, SW)",
-    "crust_native_gpu": "Crust Native",
+    "crust_native_gpu": "Crust",
 }
 
 HW_ON_ORDER = [
     "chrome_hw_on",
     "brave_hw_on",
-    "crust_chromium_hw_on",
     "crust_native_gpu",
 ]
 
-ALL_7_ORDER = [
+EVERY_ORDER = [
     "chrome_hw_on",
     "chrome_hw_off",
     "brave_hw_on",
     "brave_hw_off",
-    "crust_chromium_hw_on",
-    "crust_chromium_hw_off",
     "crust_native_gpu",
 ]
 
@@ -429,7 +420,7 @@ def base_css(mode: str) -> str:
     }}
     .opt-strip {{
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(3, 1fr);
         gap: 12px;
     }}
     .opt-box {{
@@ -450,9 +441,6 @@ def base_css(mode: str) -> str:
         letter-spacing: -0.02em;
         color: var(--green);
         line-height: 1.15;
-    }}
-    .opt-gain.cef {{
-        color: var(--accent);
     }}
     .opt-detail {{
         font-size: 11px;
@@ -666,12 +654,12 @@ def build_overview_html(data: dict, mode: str) -> str:
     <div class="kpi green">
       <div class="kpi-kicker">01 · Cold Window Open</div>
       <div class="kpi-val">97.4 ms<span>2.75× faster</span></div>
-      <div class="kpi-sub">Crust Native vs Chrome 267.6 ms · Crust (Main) 241.2 ms</div>
+      <div class="kpi-sub">Crust vs Chrome 267.6 ms &amp; Brave 320.0 ms</div>
     </div>
     <div class="kpi green">
       <div class="kpi-kicker">03 · 6,000-Card Page Load</div>
       <div class="kpi-val">579 ms<span>#1 overall</span></div>
-      <div class="kpi-sub">Crust Native beats Chrome (680 ms) &amp; Brave (621 ms)</div>
+      <div class="kpi-sub">Crust beats Chrome (680 ms) &amp; Brave (621 ms)</div>
     </div>
     <div class="kpi green">
       <div class="kpi-kicker">07 · WebAssembly 200M</div>
@@ -681,7 +669,7 @@ def build_overview_html(data: dict, mode: str) -> str:
     <div class="kpi">
       <div class="kpi-kicker">15 · Privacy &amp; Real-Site RAM</div>
       <div class="kpi-val">143 MB<span>5/5 blocked</span></div>
-      <div class="kpi-sub">Native 143 MB · Crust (Main) 172 MB vs Chrome 189 MB &amp; Brave 178 MB</div>
+      <div class="kpi-sub">Crust 143 MB vs Chrome 189 MB &amp; Brave 178 MB</div>
     </div>
   </div>
 
@@ -689,7 +677,7 @@ def build_overview_html(data: dict, mode: str) -> str:
   <div class="grid-2" style="margin-bottom:12px;">{c3}{c4}</div>
 
   <div class="footer">
-    <span>Chrome 159 · Brave 159 · Crust (Main) 0.1.0 (no Google PGO) · Crust Native 0.1.0 (100% Rust)</span>
+    <span>Chrome 159 · Brave 159 · Crust 0.1.0 (100% Rust)</span>
     <span>Tests 06 &amp; 08 bars capped at 300 ms for readability (exact values shown) · Data: docs/chrome_brave_crust_comparison.json</span>
   </div>
 </div>
@@ -707,17 +695,17 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
     g05_vals = [
         (cid, get_test(cfgs[cid], "05_css_paint_stress", "fps"),
          f"{fmt_fps(get_test(cfgs[cid], '05_css_paint_stress', 'fps'))}<span class=\"meta-tag\">({get_test(cfgs[cid], '05_css_paint_stress', 'activeCpuPct'):.1f}% CPU)</span>")
-        for cid in ALL_7_ORDER
+        for cid in EVERY_ORDER
     ]
     g09_vals = [
         (cid, get_test(cfgs[cid], "09_canvas_2d_stress", "fps"),
          f"{fmt_fps(get_test(cfgs[cid], '09_canvas_2d_stress', 'fps'))}")
-        for cid in ALL_7_ORDER
+        for cid in EVERY_ORDER
     ]
     g10_vals = [
         (cid, get_test(cfgs[cid], "10_webgl_3d_heavy", "fps"),
          f"{fmt_fps(get_test(cfgs[cid], '10_webgl_3d_heavy', 'fps'))}<span class=\"meta-tag\">({get_test(cfgs[cid], '10_webgl_3d_heavy', 'activeCpuPct'):.1f}% CPU)</span>")
-        for cid in ALL_7_ORDER
+        for cid in EVERY_ORDER
     ]
 
     row1 = f"""
@@ -727,28 +715,28 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
           <div class="card-title">05 · CSS Paint (2,500 Tiles)</div>
           <div class="card-dir">Higher FPS</div>
         </div>
-        {render_bars(cfgs, ALL_7_ORDER, pal, g05_vals, False, row_cls="compact-7")}
+        {render_bars(cfgs, EVERY_ORDER, pal, g05_vals, False, row_cls="compact-7")}
       </div>
       <div class="card">
         <div class="card-head">
           <div class="card-title">09 · 2D Canvas (40k Shapes)</div>
           <div class="card-dir">Higher FPS</div>
         </div>
-        {render_bars(cfgs, ALL_7_ORDER, pal, g09_vals, False, row_cls="compact-7")}
+        {render_bars(cfgs, EVERY_ORDER, pal, g09_vals, False, row_cls="compact-7")}
       </div>
       <div class="card">
         <div class="card-head">
           <div class="card-title">10 · 3D WebGL (2.15M Tris)</div>
           <div class="card-dir">Higher FPS</div>
         </div>
-        {render_bars(cfgs, ALL_7_ORDER, pal, g10_vals, False, row_cls="compact-7")}
+        {render_bars(cfgs, EVERY_ORDER, pal, g10_vals, False, row_cls="compact-7")}
       </div>
     </div>
     """
 
     # Row 2: 2 Paced 4K60 Video cards (all 7 configs: CPU % bar + FPS/Drop/RAM!)
     v11_vals = []
-    for cid in ALL_7_ORDER:
+    for cid in EVERY_ORDER:
         t = cfgs[cid]["tests"]["11_video_4k60_h264_paced"]
         cpu = t["activeCpuPct"]
         fps = t["effectiveFps"]
@@ -756,7 +744,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
         v11_vals.append((cid, cpu, f"{cpu:.2f}% CPU<span class=\"meta-tag\">· {fps:.1f}fps · {mb:.0f}MB</span>"))
 
     v12_vals = []
-    for cid in ALL_7_ORDER:
+    for cid in EVERY_ORDER:
         t = cfgs[cid]["tests"]["12_video_4k60_vp9_paced"]
         cpu = t["activeCpuPct"]
         fps = t["effectiveFps"]
@@ -770,14 +758,14 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
           <div class="card-title">11 · Local Paced 4K60 H.264 (39.5 Mbps, 52 Mbps cap)</div>
           <div class="card-dir">Lower CPU · Full Bitrate Pull</div>
         </div>
-        {render_bars(cfgs, ALL_7_ORDER, pal, v11_vals, True, row_cls="wide-val")}
+        {render_bars(cfgs, EVERY_ORDER, pal, v11_vals, True, row_cls="wide-val")}
       </div>
       <div class="card">
         <div class="card-head">
           <div class="card-title">12 · Local Paced 4K60 VP9 (43.7 Mbps, 56 Mbps cap)</div>
           <div class="card-dir">Lower CPU · YouTube Codec</div>
         </div>
-        {render_bars(cfgs, ALL_7_ORDER, pal, v12_vals, True, row_cls="wide-val")}
+        {render_bars(cfgs, EVERY_ORDER, pal, v12_vals, True, row_cls="wide-val")}
       </div>
     </div>
     """
@@ -791,37 +779,28 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
     a_wrk = get_test(cfgs["crust_native_gpu"], "08_web_workers_parallel", "ms")
     b_wram = get_test(before["crust_native_gpu"], "08_web_workers_parallel", "memMb")
     a_wram = get_test(cfgs["crust_native_gpu"], "08_web_workers_parallel", "memMb")
-    b_open = get_test(before["crust_chromium_hw_on"], "01_cold_window_open", "openedMs")
-    a_open = get_test(cfgs["crust_chromium_hw_on"], "01_cold_window_open", "openedMs")
-    b_css = get_test(before["crust_chromium_hw_on"], "05_css_paint_stress", "fps")
-    a_css = get_test(cfgs["crust_chromium_hw_on"], "05_css_paint_stress", "fps")
 
     row3 = f"""
     <div class="card" style="margin-bottom:12px;">
       <div class="card-head" style="margin-bottom:9px;">
         <div class="card-title">Pure-Rust Optimization Gains (Before vs. After · Zero New Dependencies)</div>
-        <div class="card-dir">Applied to Both Crust Variations</div>
+        <div class="card-dir">Crust, before vs. after</div>
       </div>
       <div class="opt-strip">
         <div class="opt-box">
-          <div class="opt-title">Native · 03 Heavy 6k-Card Page</div>
+          <div class="opt-title">03 Heavy 6k-Card Page</div>
           <div class="opt-gain">{b_load / a_load:.1f}× faster</div>
           <div class="opt-detail">{b_load:,.0f} ms → {a_load:.1f} ms (O(1) baseURI + OnceCell dedup)</div>
         </div>
         <div class="opt-box">
-          <div class="opt-title">Native · 13 Web Crypto (32 MB)</div>
+          <div class="opt-title">13 Web Crypto (32 MB)</div>
           <div class="opt-gain">{b_cry / a_cry:.1f}× faster</div>
           <div class="opt-detail">{b_cry:,.0f} ms → {a_cry:.1f} ms (direct TypedArray bytes + Graviola)</div>
         </div>
         <div class="opt-box">
-          <div class="opt-title">Native · 08 Parallel Workers (32 MB)</div>
+          <div class="opt-title">08 Parallel Workers (32 MB)</div>
           <div class="opt-gain">{b_wrk / a_wrk:.2f}× · {b_wram / a_wram:.1f}× RAM</div>
           <div class="opt-detail">{b_wrk / 1000:.1f}s / {b_wram:.0f}MB → {a_wrk / 1000:.1f}s / {a_wram:.0f}MB (zero-copy AlignedVec)</div>
-        </div>
-        <div class="opt-box">
-          <div class="opt-title">Crust (Main) · Startup &amp; CSS Paint</div>
-          <div class="opt-gain cef">241 ms · +{(a_css / b_css - 1) * 100:.1f}%</div>
-          <div class="opt-detail">Open {b_open:.0f}→{a_open:.1f}ms · CSS {b_css:.1f}→{a_css:.1f}fps (parallel Shields)</div>
         </div>
       </div>
     </div>
@@ -832,9 +811,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
         (pal["chrome_hw_off"], True, "HW OFF (SW)"),
         (pal["brave_hw_on"], False, "Brave HW ON"),
         (pal["brave_hw_off"], True, "HW OFF (SW)"),
-        (pal["crust_chromium_hw_on"], False, "Crust (Main) HW ON"),
-        (pal["crust_chromium_hw_off"], True, "HW OFF (SW)"),
-        (pal["crust_native_gpu"], False, "Crust Native (Vulkan)"),
+        (pal["crust_native_gpu"], False, "Crust (Vulkan)"),
     ]
     legend_html = "".join(
         f'<span class="leg-item"><span class="swatch{" sw" if sw else ""}" style="background-color:{c}"></span>{e(lbl)}</span>'
@@ -849,7 +826,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
     <div class="brand">
       <img src="{logo}" alt="Crust">
       <div>
-        <div class="title" style="font-size:20.5px;">Hardware Acceleration ON vs. OFF — 2D/3D, 4K60 Video &amp; Rust Gains</div>
+        <div class="title" style="font-size:20.5px;">Hardware Acceleration ON vs. OFF — 2D, 3D &amp; 4K60 Video</div>
         <div class="subtitle">{rounds}-round averages · 2.15M-tri 16-oct FBM WebGL · Local paced 4K60 streams (zero network jitter)</div>
       </div>
     </div>
@@ -860,12 +837,12 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
     <div class="kpi green">
       <div class="kpi-kicker">10 · Ultra-Heavy 3D WebGL</div>
       <div class="kpi-val">164.2 fps<span>+18% vs Chrome</span></div>
-      <div class="kpi-sub">353.3M tris/s on Crust Native · exact RGB probe match</div>
+      <div class="kpi-sub">353.3M tris/s on Crust · exact RGB probe match</div>
     </div>
     <div class="kpi">
-      <div class="kpi-kicker">10 · Lowest 3D GPU CPU</div>
-      <div class="kpi-val">1.87% CPU<span>137.7 fps</span></div>
-      <div class="kpi-sub">Crust (Main) vs Chrome 2.41% &amp; Brave 2.84% (34× drop HW OFF)</div>
+      <div class="kpi-kicker">09 · 2D Canvas</div>
+      <div class="kpi-val">4.6 fps<span>needs work</span></div>
+      <div class="kpi-sub">Crust draws it on the processor · Chrome 63.0 fps &amp; Brave 64.8 fps</div>
     </div>
     <div class="kpi">
       <div class="kpi-kicker">11/12 · Paced 4K60 Efficiency</div>
@@ -875,7 +852,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
     <div class="kpi green">
       <div class="kpi-kicker">Pure-Rust Optimization Pass</div>
       <div class="kpi-val">38.3×<span>max speedup</span></div>
-      <div class="kpi-sub">Native 6k-card page 22.2s → 579 ms · Crypto 11.2× · 5/5 Privacy</div>
+      <div class="kpi-sub">6k-card page 22.2s → 579 ms · Crypto 11.2× · 5/5 Privacy</div>
     </div>
   </div>
 
@@ -884,7 +861,7 @@ def build_graphics_video_html(data: dict, mode: str) -> str:
   {row3}
 
   <div class="footer">
-    <span>Striped bars = HW Acceleration OFF (WARP + CPU software decode) · Crust Native uses Vulkan GPU</span>
+    <span>Striped bars = HW Acceleration OFF (WARP + CPU software decode) · Crust uses Vulkan GPU</span>
     <span>4K60 verified 3840×2160 pixel readback &amp; full bitrate pull · Data: docs/chrome_brave_crust_comparison.json</span>
   </div>
 </div>
@@ -927,10 +904,10 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     jobs = [
-        ("benchmark_overview_dark.png", build_overview_html(data, "dark"), 1280, 1048),
-        ("benchmark_overview_light.png", build_overview_html(data, "light"), 1280, 1048),
-        ("benchmark_graphics_video_dark.png", build_graphics_video_html(data, "dark"), 1280, 935),
-        ("benchmark_graphics_video_light.png", build_graphics_video_html(data, "light"), 1280, 935),
+        ("benchmark_overview_dark.png", build_overview_html(data, "dark"), 1280, 916),
+        ("benchmark_overview_light.png", build_overview_html(data, "light"), 1280, 916),
+        ("benchmark_graphics_video_dark.png", build_graphics_video_html(data, "dark"), 1280, 772),
+        ("benchmark_graphics_video_light.png", build_graphics_video_html(data, "light"), 1280, 772),
     ]
     for name, doc, w, h in jobs:
         out = OUT_DIR / name

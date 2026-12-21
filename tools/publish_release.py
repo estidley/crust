@@ -1,9 +1,8 @@
 """Automated build, security-audit, git push, and GitHub Release publisher for Crust.
 
 Builds (or reuses) the release artifacts:
-  - CrustSetup.exe  (standalone Chrome-style installer + built-in updater/uninstaller)
-  - crust-native.exe (portable all-Rust experimental browser)
-  - SHA256SUMS.txt  (mandatory SHA-256 checksum manifest verified by Crust's updater)
+  - crust-native.exe (Crust, a single file)
+  - SHA256SUMS.txt   (its checksum)
 
 Runs a PII / secret hygiene scan before pushing `main` (`git push -4 origin main`)
 and creating or updating the GitHub Release via `gh release`.
@@ -70,24 +69,6 @@ def run(cmd, cwd=REPO_ROOT, env=None, check=True, capture=False):
                 print(res.stderr, file=sys.stderr)
         raise SystemExit(f"Command failed (exit {res.returncode}): {shown}")
     return res
-
-
-def cargo_env(target_dir: Path):
-    env = os.environ.copy()
-    cargo_home = Path(env.get("CARGO_HOME", r"D:\AeternBuild\toolchains\cargo"))
-    rustup_home = Path(env.get("RUSTUP_HOME", r"D:\AeternBuild\toolchains\rustup"))
-    if cargo_home.exists():
-        env["CARGO_HOME"] = str(cargo_home)
-        env["PATH"] = f"{cargo_home / 'bin'};{env.get('PATH', '')}"
-    if rustup_home.exists():
-        env["RUSTUP_HOME"] = str(rustup_home)
-    env.setdefault("CEF_PATH", r"F:\cef-build\cef-out")
-    env["CARGO_TARGET_DIR"] = str(target_dir)
-    tmp = Path(r"F:\cef-build\tmp")
-    if tmp.exists():
-        env["TEMP"] = str(tmp)
-        env["TMP"] = str(tmp)
-    return env
 
 
 def sha256_file(path: Path) -> str:
@@ -169,70 +150,32 @@ def audit_git_history() -> list[str]:
     return findings
 
 
-def resolve_artifacts(crust_target: Path, native_target: Path) -> tuple[Path, Path]:
-    setup_exe = crust_target / "installer" / "release" / "CrustSetup.exe"
-    native_exe = native_target / "release" / "crust-native.exe"
-    return setup_exe, native_exe
-
-
-def build_all(crust_target: Path, native_target: Path, run_tests: bool, run_e2e: bool):
-    w_env = cargo_env(crust_target)
-    n_env = cargo_env(native_target)
-
+def build_all(run_tests: bool):
+    native = REPO_ROOT / "native"
     if run_tests:
-        print("\n[1/4] Running workspace Clippy and unit tests...")
-        run(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--offline", "--", "-D", "warnings"], env=w_env)
-        run(["cargo", "test", "--workspace", "--locked", "--offline"], env=w_env)
-
-    print("\n[2/4] Building hardened Crust Chromium bundle & CrustSetup.exe installer/updater...")
-    run(["cargo", "xtask", "installer", "--release"], env=w_env)
-
-    if run_tests:
-        print("\n[3/4] Running Native Clippy, unit tests, and release build...")
-        run(["cargo", "clippy", "--all-targets", "--locked", "--offline", "--", "-D", "warnings"], cwd=REPO_ROOT / "native", env=n_env)
-        run(["cargo", "test", "--locked", "--offline"], cwd=REPO_ROOT / "native", env=n_env)
-    else:
-        print("\n[3/4] Building Native release binary...")
-    run(["cargo", "build", "--release", "--locked", "--offline"], cwd=REPO_ROOT / "native", env=n_env)
-
-    if run_e2e:
-        print("\n[4/4] Running live E2E security, Shields, branding, and installer checks...")
-        bundle_exe = crust_target / "bundle" / "release" / "crust.exe"
-        setup_exe = crust_target / "installer" / "release" / "CrustSetup.exe"
-        run([sys.executable, "tools/check_security.py", str(bundle_exe)])
-        run([sys.executable, "tools/check_cef_shields.py", str(bundle_exe)])
-        run([sys.executable, "tools/check_branding_and_urls.py", str(bundle_exe)])
-        run([sys.executable, "tools/check_installer.py", str(setup_exe)])
+        print("\n[1/2] Running Clippy and unit tests...")
+        run(["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"], cwd=native)
+        run(["cargo", "test", "--release", "--locked"], cwd=native)
+    print("\n[2/2] Building the release program...")
+    run(["cargo", "build", "--release", "--locked"], cwd=native)
 
 
 def release_notes_text(tag: str, sums_text: str) -> str:
-    return f"""# Crust Browser {tag}
+    return f"""# Crust {tag}
 
-Fast, privacy-first, Chrome-compatible browser built in Rust for Windows.
+A web browser for Windows in which every part is Rust, the page engine included.
+
+It's experimental. Pages share one process with the window, so don't sign in to
+anything important with it.
 
 ## Downloads
 
 | File | Description |
 | :--- | :--- |
-| **`CrustSetup.exe`** | Standalone Windows installer, updater, and uninstaller for **Crust (Main Browser)** with native toast branding, Crust Shields ad/tracker/fingerprinting protection, and built-in updater (`setup.exe --update`). |
-| **`crust-native.exe`** | Portable experimental **All-Rust** browser (`Blitz + Boa + Stylo + wgpu`, zero Chromium). |
-| **`SHA256SUMS.txt`** | Mandatory SHA-256 checksum manifest automatically verified by Crust's updater before executing any update. |
+| **`crust-native.exe`** | Crust. There is nothing to install: download it and run it. |
+| **`SHA256SUMS.txt`** | The checksum of the file above. |
 
-## Install & Update
-
-- **Install:** Double-click `CrustSetup.exe` (or run `CrustSetup.exe --silent` for an unattended install to `%LOCALAPPDATA%\\Crust\\Application`).
-- **Check for updates:** `"%LOCALAPPDATA%\\Crust\\Application\\setup.exe" --check-update`
-- **Update in place:** `"%LOCALAPPDATA%\\Crust\\Application\\setup.exe" --update` (downloads the latest `CrustSetup.exe`, verifies its SHA-256 against `SHA256SUMS.txt`, and upgrades cleanly).
-- **Uninstall:** Windows Settings -> Installed Apps -> **Crust**, or `"%LOCALAPPDATA%\\Crust\\Application\\setup.exe" --uninstall`.
-
-## Security Hardening Highlights
-
-- Strict `crust://` local-scheme isolation, per-launch CSRF tokens, and `Content-Security-Policy` headers blocking web pages from accessing or modifying Shields settings.
-- One-shot cryptographic nonce authentication and server-derived tab hosts for the Shields element picker.
-- Hardened loopback Shields extension bridge (`Host` anti-DNS-rebinding validation, strict built-in extension `Origin` allowlist, constant-time token comparison, bounded headers).
-- Fail-closed mandatory SHA-256 verification, HTTPS/GitHub host allowlisting, System32-resolved tools, pure Win32 process teardown, archive traversal/symlink/gzip-bomb defenses, and Windows DLL search-order hardening across all binaries.
-
-## SHA-256 Checksums
+## SHA-256 checksum
 
 ```text
 {sums_text.strip()}
@@ -244,11 +187,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True, help="Release tag (e.g. v0.1.0 or v0.1.1)")
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"GitHub owner/repo (default: {DEFAULT_REPO})")
-    parser.add_argument("--crust-target", default=r"F:\cef-build\crust-target", help="Cargo target dir for workspace")
-    parser.add_argument("--native-target", default=r"F:\cef-build\native-target", help="Cargo target dir for native/")
+    target = Path(os.environ.get("CARGO_TARGET_DIR", REPO_ROOT / "native/target"))
+    parser.add_argument("--exe", type=Path, default=target / "release/crust-native.exe", help="The built program")
     parser.add_argument("--skip-build", action="store_true", help="Reuse already-built release binaries")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Clippy and unit tests during build")
-    parser.add_argument("--run-e2e", action="store_true", help="Run live E2E verification suite before publishing")
     parser.add_argument("--skip-push", action="store_true", help="Do not run git push before creating/updating release")
     parser.add_argument("--allow-dirty", action="store_true", help="Allow uncommitted working-tree changes")
     parser.add_argument("--audit-history", action="store_true", help="Scan full git commit history for secrets/PII")
@@ -278,31 +220,20 @@ def main():
         sys.exit(1)
     print("Audit clean: 0 secret/PII findings.")
 
-    crust_target = Path(args.crust_target)
-    native_target = Path(args.native_target)
-
     if not args.skip_build:
-        build_all(crust_target, native_target, run_tests=not args.skip_tests, run_e2e=args.run_e2e)
+        build_all(run_tests=not args.skip_tests)
 
-    setup_exe, native_exe = resolve_artifacts(crust_target, native_target)
-    for asset in (setup_exe, native_exe):
-        if not asset.is_file():
-            sys.exit(f"Missing release artifact: {asset}")
+    if not args.exe.is_file():
+        sys.exit(f"Missing release artifact: {args.exe}")
 
     # 2. Stage release artifacts and generate SHA256SUMS.txt
     with tempfile.TemporaryDirectory(prefix="crust-release-") as stage_str:
         stage = Path(stage_str)
-        staged_setup = stage / "CrustSetup.exe"
         staged_native = stage / "crust-native.exe"
-        shutil.copy2(setup_exe, staged_setup)
-        shutil.copy2(native_exe, staged_native)
+        shutil.copy2(args.exe, staged_native)
 
-        setup_sha = sha256_file(staged_setup)
         native_sha = sha256_file(staged_native)
-        sums_text = (
-            f"{setup_sha}  CrustSetup.exe\n"
-            f"{native_sha}  crust-native.exe\n"
-        )
+        sums_text = f"{native_sha}  crust-native.exe\n"
         sums_path = stage / "SHA256SUMS.txt"
         sums_path.write_text(sums_text, encoding="utf-8", newline="\n")
 
@@ -310,7 +241,6 @@ def main():
         notes_path.write_text(release_notes_text(args.tag, sums_text), encoding="utf-8", newline="\n")
 
         print("\nStaged Release Artifacts:")
-        print(f"  CrustSetup.exe   : {staged_setup.stat().st_size / (1024 * 1024):.2f} MB  sha256={setup_sha}")
         print(f"  crust-native.exe : {staged_native.stat().st_size / (1024 * 1024):.2f} MB  sha256={native_sha}")
         print(f"  SHA256SUMS.txt   : {sums_path.stat().st_size} bytes")
 
@@ -335,7 +265,7 @@ def main():
         if exists:
             run([
                 "gh", "release", "upload", args.tag,
-                str(staged_setup), str(staged_native), str(sums_path),
+                str(staged_native), str(sums_path),
                 "--repo", args.repo, "--clobber",
             ])
             run([
@@ -347,7 +277,7 @@ def main():
         else:
             run([
                 "gh", "release", "create", args.tag,
-                str(staged_setup), str(staged_native), str(sums_path),
+                str(staged_native), str(sums_path),
                 "--repo", args.repo,
                 "--title", f"Crust {args.tag}",
                 "--notes-file", str(notes_path),

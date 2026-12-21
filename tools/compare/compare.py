@@ -1,4 +1,4 @@
-"""Opens test pages in both versions of Crust and compares what they report.
+"""Opens test pages in Crust and in Google Chrome, and compares what they report.
 
 One browser and one page at a time, each with a fresh profile and a window of
 1280 by 900. README.md in this folder says how to use it.
@@ -28,11 +28,13 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 PAGES = HERE / "pages"
 BROWSERS = {
-    "chromium": REPO / "target/bundle/release/crust.exe",
+    "chrome": Path(os.environ.get("ProgramFiles", "")) / "Google/Chrome/Application/chrome.exe",
     "rust": REPO / "native/target/release/crust-native.exe",
 }
 CHROMIUM_OPTIONS = [
     "--window-size=1280,900",
+    "--no-first-run",
+    "--no-default-browser-check",
     # Without these it draws less while another window covers it.
     "--disable-features=CalculateNativeWinOcclusion",
     "--disable-backgrounding-occluded-windows",
@@ -169,6 +171,9 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    # Chrome opens many connections at once, and the usual line of 5 turns some away.
+    request_queue_size = 128
+
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.site = f"http://127.0.0.1:{self.server_port}"
@@ -234,7 +239,7 @@ def run(server, name, program, page):
     """Opens one page in one browser, and says how that went."""
     server.reports.clear()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
-        options = CHROMIUM_OPTIONS if name == "chromium" else []
+        options = CHROMIUM_OPTIONS if name == "chrome" else []
         command = [program, f"--user-data-dir={profile}", *options]
         started = time.perf_counter()
         process = subprocess.Popen(
@@ -288,14 +293,14 @@ def show(page, results):
                 print(f"  {check}: {json.dumps(answer)[:200]}")
     if len(results) < 2 or page == "speed":
         return
-    ours, theirs = (results[name]["report"] for name in ("rust", "chromium"))
+    ours, theirs = (results[name]["report"] for name in ("rust", "chrome"))
     checks = list({**theirs, **ours})
     different = [check for check in checks if ours.get(check) != theirs.get(check)]
     print(f"  {len(checks) - len(different)} of {len(checks)} answers are the same")
     for check in different:
         print(f"  {check}")
-        print(f"    rust      {json.dumps(ours.get(check))[:300]}")
-        print(f"    chromium  {json.dumps(theirs.get(check))[:300]}")
+        print(f"    rust    {json.dumps(ours.get(check))[:300]}")
+        print(f"    chrome  {json.dumps(theirs.get(check))[:300]}")
 
 
 def main():
@@ -309,7 +314,7 @@ def main():
     programs = {name: getattr(chosen, name) for name in BROWSERS if chosen.only in (None, name)}
     for name, program in programs.items():
         if not program.is_file():
-            sys.exit(f"There is no {program}. Build it, or say where it is with --{name}.")
+            sys.exit(f"There is no {program}. Get it, or say where it is with --{name}.")
     server = Server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for page in chosen.pages:

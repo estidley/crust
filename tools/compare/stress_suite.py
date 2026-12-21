@@ -1,6 +1,6 @@
 """15-test local-first speed, stress, 3D, high-bitrate video, and accuracy suite.
 
-Compares Google Chrome, Brave, Crust (Chromium), and Crust (All-Rust Native)
+Compares Google Chrome, Brave, and Crust
 across Hardware Acceleration ON and OFF using identical local tests on 127.0.0.1
 (plus one real-world multi-site load/footprint test), one browser at a time,
 with fresh profiles and a 1280x900 window.
@@ -53,8 +53,9 @@ import psutil
 from compare import CHROMIUM_OPTIONS, REPO, Server as StdServer, family, find_window, own_memory, stop
 
 OUT_JSON = REPO / "docs" / "chrome_brave_crust_comparison.json"
-ASSETS_DIR = Path(r"F:\cef-build\tmp\bench_assets")
-TMP_ROOT = Path(r"F:\cef-build\tmp")
+TMP_ROOT = Path(tempfile.gettempdir()) / "crust-bench"
+# The two 4K60 clips of tests 11 and 12 go here. They aren't in the repository.
+ASSETS_DIR = Path(os.environ.get("CRUST_BENCH_ASSETS", TMP_ROOT / "assets"))
 
 BROWSER_EXES = {
     "chrome": [
@@ -66,25 +67,18 @@ BROWSER_EXES = {
         Path(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
         Path(r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"),
     ],
-    "crust_chromium": [
-        Path(r"F:\cef-build\crust-target\bundle\release\crust.exe"),
-        REPO / "target/bundle/release/crust.exe",
-    ],
     "crust_native": [
-        Path(r"F:\cef-build\native-target\release\crust-native.exe"),
         REPO / "native/target/release/crust-native.exe",
     ],
 }
 
-# 7 browser x hardware-acceleration matrix entries
+# 5 browser x hardware-acceleration matrix entries
 CONFIGS = [
     ("chrome_hw_on", "Chrome (HW ON)", "chrome", True),
     ("chrome_hw_off", "Chrome (HW OFF)", "chrome", False),
     ("brave_hw_on", "Brave (HW ON)", "brave", True),
     ("brave_hw_off", "Brave (HW OFF)", "brave", False),
-    ("crust_chromium_hw_on", "Crust Chromium (HW ON)", "crust_chromium", True),
-    ("crust_chromium_hw_off", "Crust Chromium (HW OFF)", "crust_chromium", False),
-    ("crust_native_gpu", "Crust Native Rust (Vulkan GPU)", "crust_native", True),
+    ("crust_native_gpu", "Crust (Vulkan GPU)", "crust_native", True),
 ]
 
 COMMON_CHROMIUM_FLAGS = [

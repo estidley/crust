@@ -4,33 +4,29 @@ Start here to pick up work on Crust. It says where things stand, how to work on
 them, and what comes next. [The design notes](DESIGN.md) explain why things are
 the way they are.
 
-*Last updated 18 December 2026.*
+*Last updated 21 December 2026.*
 
 ## Where things stand
 
-There are two versions of Crust in this repository.
+Crust is one browser, and every part of it is Rust: `native/`, built on Blitz and
+Boa with changes. The owner decided on 21 December 2026 to drop the version on
+Chromium and work only on this one. Commit `256cf22` is the last with the Chromium
+version, its installer and its updater. Don't bring Chromium or CEF back.
 
-| | Chromium version | All-Rust version |
-|---|---|---|
-| Folder | `crates/` | `native/` |
-| Page engine | Chromium, through CEF | Blitz and Boa, with changes |
-| Meant for | Everyday use, once it's finished | Finding out how far Rust alone can go |
-| Follows | [The roadmap](DESIGN.md#roadmap) | The goal below |
+**The goal** is a complete browser that is as fast and as correct as Chrome, opens
+its window in about 0.1 seconds, and uses less memory.
 
-**The goal of the all-Rust version** is to match the Chromium version's script
-speed and the pages it can show, open its window in about 0.1 seconds, and use
-less memory.
-
-| Goal | State |
+| Goal | State, measured on 18 December 2026 |
 |---|---|
-| Script speed | Reached: 55 ms, and 62 in Chromium, in the latest measurement |
-| Window opens | Reached: 73 ms (against 250 in Chromium). The first page is done later than in Chromium, though: 708 ms against 458 |
-| Page features | Reached: 27 of 27 |
-| Memory | Better on simple pages (19–23 MB less) and on a page with workers (128 MB against 144 MB in Chromium). A GitHub page needs 229 MB, Chromium 224 MB |
+| Window opens in about 0.1 seconds | Reached: 97 ms, Chrome 268 |
+| First page as soon as in Chrome | Not yet: 805 ms, Chrome 398 |
+| Script speed | Even on the small speed test (55 ms). Far behind on heavy scripts: 3,027 ms, Chrome 105 |
+| Web standards | 91.7% of 133 checks, Chrome 99.2% |
+| Memory | Better on four real sites: 143 MB on average, Chrome 189 |
 
-[The design notes](DESIGN.md#the-all-rust-version) have all measurements and the
-list of what doesn't work yet. Read the part about pages sharing one process
-before signing in to anything with this version.
+[The design notes](DESIGN.md) have all measurements and the list of
+[what doesn't work yet](DESIGN.md#what-it-cant-do-yet). Read the part about pages
+sharing one process before signing in to anything with Crust.
 
 ## Branches
 
@@ -55,33 +51,23 @@ things stand:
   branches that change the same files. Then claim it: put your name and branch
   on the item in your branch's first commit, and push that branch straight away.
 
-The Chromium version gets most of what Chrome does from Chromium itself, so its
-list is mostly settings and finishing. The all-Rust version has to build all of it.
-
 ### Starting out, for a new agent
-
-Antigravity, this part is for you, and for any other agent new to Crust.
 
 1. Read the [README](../README.md), [the design notes](DESIGN.md), and this file
    from the top: what's finished, the folders, and how to build and test.
-2. Pick an item below that has no name, and claim it as above. These have no
-   name and touch no open branch, so they are a good start:
-   - The Chromium version: hardware acceleration on or off, in the settings;
-     making Crust the default browser; a test for each thing Chrome brings.
-   - The all-Rust version: `alert`, `confirm` and `prompt`; `import.meta.url`;
-     Web Crypto.
-3. Open branches / pull requests: none currently open (PRs #1, #3, #4, #6, #7–#13 and `lighter-workers` are merged into `main`; PR #5 was superseded and its non-overlapping module cleanup + worker `FontContext` sharing were cherry-picked in `cc9eb5e`).
+2. Pick an item below that has no name, and claim it as above.
+3. Look at the open branches first, so that two agents don't change the same files.
 
 The rules, for every agent:
 
-- **Repository visibility:** Public (flipped at owner request after a full git-history PII/secret audit); still review [docs/MEDIA_CODECS.md](MEDIA_CODECS.md#licenses-review-before-distributing-public-binaries) before commercial binary redistribution.
+- **Treat everything here as public.** Files, commit messages and history alike.
 - **Nothing personal goes in.** No names, email addresses or home folder paths
   in files or commits. Commit as the GitHub `noreply` address.
 - **Build and test on the C: drive**, which is the fast one on this machine.
 - **Measure one thing at a time.** Speed and memory figures are only good when
   nothing else is building or running.
 - **Ask the owner before downloading anything new**, such as filter lists,
-  extensions, test suites or other builds of CEF.
+  extensions or test suites.
 - **Don't change another agent's open branch.** Say what you found in the
   checklist or on its pull request instead.
 - **No stand-ins.** A box gets ticked when the feature works and has a test, not
@@ -90,79 +76,11 @@ The rules, for every agent:
   [Build and test](#build-and-test), and update this checklist and the numbers
   in the docs.
 
-### The Chromium version: the everyday browser
+### What's finished
 
-Started
-
-- [x] A Rust app on CEF, with Chrome's own window, tabs and settings pages. *Claude*
-- [x] The ad blocker on every request, with a starter list, and hiding of the
-      empty boxes that blocked ads leave. *Claude*
-- [x] AI features, news feeds, shopping helpers and other extras turned off. *Claude*
-- [x] Protected video: Widevine works, and ordinary YouTube videos play. Tested on
-      17 December 2026. *Claude*
-- [x] Hardware acceleration on or off, in the settings (`chrome://settings/system`
-      toggle + Relaunch handling in `crates/crust/src/relaunch.rs`, verified end-to-end
-      with `tools/check_hardware_acceleration.py`). *Antigravity, PR #7*
-- [x] H.264 and AAC video, plus HEVC, MP3, MPEG-TS MSE, hardware video decode,
-      automatic first-launch Widevine, and Windows 11 hardware-secure PlayReady SL3000
-      via Crust's own CEF `158.0.7` build (`tools/build_cef.py`, `tools/check_media_codecs.py`,
-      `docs/MEDIA_CODECS.md`, licenses reviewed). *Antigravity, PR #8*
-- [x] Check that what Chrome brings works, with a test for each: bookmarks,
-      history, downloads, printing, find in page, zoom, PDF files, the settings
-      pages (with AI hidden), and browser games (`tools/check_chrome_features.py`). *Antigravity, PR #9*
-- [x] Passwords and autofill (`chrome://password-manager/passwords`,
-      `chrome://settings/addresses`, `chrome://settings/payments`, `Login Data`
-      and `Web Data` persistence verified with `tools/check_passwords_autofill.py`). *Antigravity, PR #9*
-- [x] Make Crust the default browser, and start it with Windows (per-user HKCU
-      browser registration, `ms-settings:defaultapps` deep link, and sign-in
-      `Run` entry in `crates/crust/src/os.rs`, verified with
-      `tools/check_windows_integration.py`). *Antigravity, PR #10*
-- [x] Security & anti-injection hardening pass across Crust Chromium, CrustSetup/updater,
-      and Crust All-Rust Native: `crust://` origin/initiator isolation + strict CSP +
-      per-launch CSRF tokens, one-shot nonce element picker with server-derived tab hosts,
-      hardened loopback Shields extension bridge (`Host` anti-DNS-rebinding, extension `Origin`
-      allowlist, constant-time token comparison, bounded headers), fail-closed mandatory
-      SHA-256 updater verification with HTTPS/GitHub host allowlisting, pure Win32 process
-      teardown & injection-safe uninstall self-delete, archive traversal/symlink/gzip-bomb
-      caps, Windows DLL search-order hardening across all binaries, and authenticated
-      `__crust_deliver` / bounded buffer stash in Native (verified with `cargo test --workspace`,
-      Native tests, and `tools/check_security.py`). *Antigravity*
-- [x] Automated build, PII/secret audit, git push, and GitHub Release publisher
-      (`tools/publish_release.py`) plus bundled Chromium/CEF BSD-3-Clause license notices
-      (`LICENSE.txt`, `CREDITS.html`, `THIRD_PARTY_LICENSES.md`). *Antigravity*
-- [x] Put idle tabs to sleep, and free memory when Windows runs low (Chromium
-      Memory Saver Balanced + tab freezing + discard rings enabled on new
-      profiles in `crates/crust/src/profile.rs`, Windows low-memory working-set
-      monitor in `crates/crust/src/memory.rs`, verified with
-      `tools/check_memory_saver.py`). *Antigravity, PR #11*
-- [x] Crust's toast colors, icon, and `crust://` internal URLs everywhere (warm
-      toast accent theme `#D87839` seeded in `crates/crust/src/profile.rs`,
-      `crust://` scheme + aliases for built-in Chromium pages in
-      `crates/crust/src/urls.rs` while leaving `crust://shields` for PR #6,
-      verified with `tools/check_branding_and_urls.py`). *Antigravity, PR #11*
-- [x] Split screen (native Chromium Split View button pinned by default,
-      `Ctrl+Alt+N` / `Alt+Shift+N`, and `--split <left> <right>` CLI support in
-      `crates/crust/src/app.rs`, verified with `tools/check_split_screen.py`). *Antigravity, PR #11*
-- [x] Compare memory and speed with Chrome, Edge, Brave, and both Crust variations on every release (`tools/compare/compare_browsers.py`, `docs/browser_comparison.json`, 15-test 10-round max-intensity suite in `tools/compare/stress_suite.py` + `tools/compare/stress_charts.py`, `docs/chrome_brave_crust_comparison.json`, light/dark charts in `assets/charts/stress_*.svg`, and honest tables in `docs/DESIGN.md`). *Antigravity, PR #12 + pure-Rust optimization pass*
-- [x] Turn off Chromium's background services and reporting (7 privacy switches + 4 disabled Chromium features in `crates/crust/src/app.rs` and 14 privacy prefs in `crates/crust/src/defaults.rs`, preserving fresh-profile Widevine CDM installation and local autofill/spellcheck, verified with `tools/check_privacy_defaults.py` and `tools/check_media_codecs.py`). *Grok & Antigravity, PR #1*
-- [x] A Shields-style panel and settings for the ad blocker (native pinned Chromium toolbar toast button + orange badge + anchored pop-down bubble via built-in MV3 extension and authenticated loopback bridge in `crates/crust/src/shields_ext.rs`, `crust://shields/panel`, `crust://settings#shields`, `crust://shields`, per-site UP/DOWN, host-level HTTPS upgrade with HTTP fallback, native script & cookie blocking controls, canvas + Web Audio + timer fingerprinting protection, interactive element picker, custom filters, and shared policy in `crates/blocker`, verified end-to-end with `tools/check_cef_shields.py`). *Grok & Antigravity, PR #6*
-- [x] Turn the ad blocker off for one site (per-site Shields UP/DOWN toggle persisted in `Shields.json`, verified with `tools/check_cef_shields.py`). *Grok & Antigravity, PR #6*
-
-Still needed
-
-- [ ] Keep filter lists up to date. Ask before shipping lists made by others.
-- [ ] Install extensions from the Chrome Web Store. Test 1Password first. *MV3 extension runtime (service worker, content script, storage, popup, `chrome://extensions`) and Chrome Web Store page load verified with `tools/check_extensions.py` (Antigravity, PR #9); installing 1Password awaits owner approval to download external extensions*
-- [x] Chrome-style standalone Windows installer & GitHub Releases updater (`CrustSetup.exe` / `setup.exe` via `crates/installer` and `cargo xtask installer --release`, official toast icon, Desktop/Start Menu shortcuts, Windows Installed Apps + Default Apps registration, PlayReady AppContainer ACLs, uninstaller stub, and pure-Rust SHA-256 verified `--check-update` / `--update` GitHub Releases updater in `crates/installer/src/updater.rs`; verified end-to-end with `tools/check_installer.py` and shipped in `v0.1.0` Release). *Antigravity*
-- [ ] Code-signed Authenticode releases (awaits Windows code-signing certificate).
-- [ ] Follow CEF's security updates closely.
-- [ ] Sync, last, and only if wanted.
-
-### The all-Rust version: the experiment
-
-The goal: as fast and as correct as the Chromium version, a window in 0.1 seconds,
-and less memory.
-
-- [x] Script speed even with Chromium: 55 ms against 62. *Claude & Antigravity*
+- [x] One browser instead of two: the Chromium version, its installer and its tools
+      are out of the repository, and the test tools compare with Google Chrome. *Claude*
+- [x] Script speed even with Chromium on the small speed test: 55 ms against 62. *Claude & Antigravity*
 - [x] The window opens in under 100 ms (73 ms against 250 in Chromium). *Claude & Antigravity*
 - [x] 27 of 27 page features, 46 of 46 behaviors. *Claude*
 - [x] Less memory than Chromium on simple pages (104–124 MB against 124–143 MB). *Claude & Antigravity*
@@ -181,7 +99,7 @@ and less memory.
 - [ ] Faster scripts that use objects: calling methods and making objects take
       100 to 200 times longer than in Chromium. See [below](#2-make-more-kinds-of-scripts-fast).
 
-Browser features that work
+### Browser features that work
 
 - [x] Tabs, back and forward, the address bar with search, bookmarks, history,
       reopening closed tabs, ad blocking, forms and links. *Claude*
@@ -205,10 +123,10 @@ Browser features that work
 - [x] Settings (`crust://settings`), `crust://extensions`, 3-dot menu, local profiles, themes, avatars, search engines, QR modal, keyboard shortcuts, and `docs/SETTINGS_SPEC.md` (verified with unit tests across `settings`, `qr`, `address`, and `internal` plus `compare.py` parity checks). *Grok & Antigravity, PR #3*
 - [x] A Shields-style panel and settings for the ad blocker (toast SVG toolbar button + badge, Shields pop-down, per-site UP/DOWN, host-level HTTPS upgrade with HTTP fallback, script/cookie/fingerprinting controls with localhost default exemption, Rust-side DOM element picker, global Shields settings in `crust://settings#shields`, verified with unit tests and `compare.py` parity checks). *Grok & Antigravity, PR #4*
 
-Still needed for a complete browser, most important first
+### Still needed for a complete browser, most important first
 
 - [ ] Each page in a process of its own, so that a crash or a hang only takes its
-      tab. Needed before anyone signs in to anything with this version.
+      tab. Needed before anyone signs in to anything with Crust.
 - [ ] Follow each site's content security policy, and keep pages in a sandbox.
 - [ ] Keep cookies, `localStorage` and IndexedDB after closing, and keep a cache
       of pages and pictures on disk.
@@ -222,27 +140,37 @@ Still needed for a complete browser, most important first
 - [ ] Camera, microphone and video calls (WebRTC).
 - [ ] Fullscreen, picture-in-picture, game controllers and pointer lock.
 - [ ] WebGPU, compressed textures, and WebGL on drivers without OpenGL ES 3.
-- [ ] Extensions.
+- [ ] Extensions, from the Chrome Web Store too. Test 1Password first.
 - [ ] Passwords and autofill.
 - [ ] Developer tools.
 - [ ] Screen readers, and spell checking.
+- [ ] Tell pages when Windows is in dark mode. They always hear "light" now
+      (`native/src/web/browser.js`, `native/src/window.rs`).
+- [ ] Requests to another site that ask for cookies (`credentials: "include"`).
+      Crust leaves the cookies out and hands over the answer. Chrome sends them, and
+      refuses the answer unless the other site allows it. `behave.html` shows both.
+- [ ] Split screen, and putting idle tabs to sleep.
+- [ ] Being the default browser. Starting with Windows works, from the settings.
+- [ ] An installer and updates. The ones for the Chromium version, in Rust, are in
+      `crates/installer` at commit `256cf22` and could be a start. Signed programs
+      need a certificate from the owner.
+- [ ] Keep filter lists up to date. Ask before shipping lists made by others.
+- [ ] Sync, last, and only if wanted.
 
 ## Find your way around
 
 | Path | What it is |
 |---|---|
-| `crates/crust` | The Chromium version's app |
-| `crates/blocker` | The ad blocker, which both versions use |
-| `crates/installer` | Chrome-style standalone Windows GUI installer & uninstaller (`CrustSetup.exe`) |
-| `crates/xtask` | Builds, bundles, and packages the Chromium version & `CrustSetup.exe` |
-| `native/src` | The all-Rust version's app (including Chrome-parity settings, menu, local profiles, pure-Rust QR, and Brave-style Crust Shields in `shields.rs`) |
-| docs/SETTINGS_SPEC.md | Full Chrome-parity settings, 3-dot menu, and local profile specification |
+| `crates/blocker` | The ad blocker |
+| `native/src` | The app (including Chrome-parity settings, menu, local profiles, pure-Rust QR, and Brave-style Crust Shields in `shields.rs`) |
+| `docs/SETTINGS_SPEC.md` | Full Chrome-parity settings, 3-dot menu, and local profile specification |
+| `native/lists` | The filter lists that come with the ad blocker |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
 | `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, its parser and its syntax tree, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
 | `native/vello-window` | What draws the window, from AnyRender, with only the shaders Crust uses |
-| `tools/compare` | Opens test pages in both versions and compares them |
+| `tools/compare` | Opens test pages in Crust and in Google Chrome, and compares them |
 
 `native/` is a workspace of its own, so run its commands from that folder.
 
@@ -261,15 +189,15 @@ changes over together.
 [The README](../README.md#build) covers the first build. Before each commit:
 
 ```powershell
-# In the main folder, for the Chromium version
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-
-# In native/, for the all-Rust version
+# In native/
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --release
+
+# In the main folder, after a change to the ad blocker
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 
 # In native/, after a change to the layout engine or the painter
 cargo test --release -p blitz-dom --lib
@@ -284,8 +212,8 @@ The script engine's own tests need a checkout of the Boa version pinned in
 cargo test -p boa_engine -p boa_parser -p boa_ast -p boa_gc -p boa_string --features annex-b,intl_bundled --lib
 ```
 
-[`tools/compare`](../tools/compare/README.md) shows where the all-Rust version
-differs from Chromium. Run its pages after every change to what pages can do, and
+[`tools/compare`](../tools/compare/README.md) shows where Crust
+differs from Google Chrome. Run its pages after every change to what pages can do, and
 add a page for each new feature.
 
 Follow the [rules for speed claims](DESIGN.md#rules-for-speed-claims) when you
@@ -295,8 +223,8 @@ measure something. Use a release build, and let nothing compile meanwhile.
 
 ### 1. Use less memory on heavy pages
 
-The GitHub page is the one to measure: 229 MB here, 224 MB in Chromium. The
-`worker` page now beats Chromium at 128 MB against 144 MB.
+The GitHub page is the one to measure. It needed 229 MB at the
+last measurement, and a browser on Chromium 224 MB.
 
 Already done: pictures keep only their file until they are painted, and their
 pixels go two seconds after they leave the screen (`blitz/dom/src/node/raster.rs`).
@@ -323,7 +251,7 @@ The speed test is as fast as in Chromium, but it only covers five things. Others
 are much slower here, and games need them most. Times for one step, in
 nanoseconds:
 
-| Step | Chromium | All-Rust |
+| Step | Chromium | Crust |
 |---|---|---|
 | Write to a `Float32Array` | 1 | 10 to 40 |
 | `Math.cos` | 21 | 80 |
@@ -337,8 +265,9 @@ numbers. Compiling whole functions that use objects would help the most.
 
 ### 3. Compare again
 
-`tools/compare/measure.py` measures both versions and `chart.py` draws the chart
-in the README. Run both after a change that could make Crust faster or lighter,
+`tools/compare/measure.py` measures Crust and Google Chrome, and `chart.py` draws
+the result. `stress_suite.py` runs the 15 heavier tests behind the charts in the
+README, and `render_dashboard.py` draws those. Run both after a change that could make Crust faster or lighter,
 and update the tables in the design notes with the new `docs/measurements.json`.
 
 ## How we work
@@ -346,13 +275,13 @@ and update the tables in the design notes with the new `docs/measurements.json`.
 - **Add features for real.** The feature page mostly checks that something
   exists. Never add an empty shell to pass it.
 - **Say what doesn't work.** When something is missing, the design notes say so.
-- **Rust first.** Don't bring in C or C++ libraries for the all-Rust version.
+- **Rust first.** Don't bring in C or C++ libraries.
 - **Ship what's ours.** Ask before adding filter lists, extensions or media made
   by others. Their licenses may not allow it.
 
-## Before this repository goes public
+## This repository is public
 
-It's private for now, but everything in it is written as if it were public. Keep
+GitHub shows this repository as public since December 2026. Keep
 personal details, local paths, keys and private notes out of files and commit
 messages, because the history becomes public too.
 

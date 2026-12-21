@@ -594,7 +594,8 @@ impl Sheet {
             if let Some((pixels, state)) = self.open() {
                 let clip = state.clip.as_deref();
                 if inner_l >= inner_r || inner_t >= inner_b {
-                    if let Some(full) = tiny_skia::Rect::from_ltrb(outer_l, outer_t, outer_r, outer_b)
+                    if let Some(full) =
+                        tiny_skia::Rect::from_ltrb(outer_l, outer_t, outer_r, outer_b)
                     {
                         pixels.fill_rect(full, &paint, Transform::identity(), clip);
                     }

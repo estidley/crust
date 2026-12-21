@@ -1,4 +1,4 @@
-//! An experimental Crust in which every part is Rust, the page engine included.
+//! Crust, a web browser in which every part is Rust, the page engine included.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod address;

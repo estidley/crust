@@ -21,9 +21,7 @@ CONFIG_ORDER = [
     ("chrome_hw_off", "Chrome (HW OFF)", "#8AB4F8"),
     ("brave_hw_on", "Brave (HW ON)", "#FB542B"),
     ("brave_hw_off", "Brave (HW OFF)", "#FF987D"),
-    ("crust_chromium_hw_on", "Crust Chromium (HW ON)", "#D87839"),
-    ("crust_chromium_hw_off", "Crust Chromium (HW OFF)", "#EFA14A"),
-    ("crust_native_gpu", "Crust All-Rust Native", "#2E9E6B"),
+    ("crust_native_gpu", "Crust", "#2E9E6B"),
 ]
 
 THEMES = {
@@ -37,7 +35,6 @@ THEMES = {
         "badge_bg": "#F7EDE3",
         "before": "#B5A597",
         "after": "#2E9E6B",
-        "after_cef": "#D87839",
     },
     "dark": {
         "bg": "#181411",
@@ -49,7 +46,6 @@ THEMES = {
         "badge_bg": "#2D251F",
         "before": "#6E5E50",
         "after": "#3FC085",
-        "after_cef": "#F0A060",
     },
 }
 
@@ -387,46 +383,34 @@ def render_chart_06_optimizations(before_cfgs: dict, after_cfgs: dict, theme: di
 
     items = [
         (
-            "Crust Native · 03 Heavy Page Load (6k cards + 600 imgs)",
+            "03 Heavy Page Load (6k cards + 600 imgs)",
             get_metric(before_cfgs, "crust_native_gpu", "03_heavy_page_load", "loadMs"),
             get_metric(after_cfgs, "crust_native_gpu", "03_heavy_page_load", "loadMs"),
             "ms", True, theme["after"],
         ),
         (
-            "Crust Native · 13 Web Crypto (32 MB SHA-256 + AES-GCM)",
+            "13 Web Crypto (32 MB SHA-256 + AES-GCM)",
             get_metric(before_cfgs, "crust_native_gpu", "13_crypto_and_indexeddb", "cryptoMs"),
             get_metric(after_cfgs, "crust_native_gpu", "13_crypto_and_indexeddb", "cryptoMs"),
             "ms", True, theme["after"],
         ),
         (
-            "Crust Native · 08 Web Workers (8×12M, 32 MB transfer)",
+            "08 Web Workers (8×12M, 32 MB transfer)",
             get_metric(before_cfgs, "crust_native_gpu", "08_web_workers_parallel", "ms"),
             get_metric(after_cfgs, "crust_native_gpu", "08_web_workers_parallel", "ms"),
             "ms", True, theme["after"],
         ),
         (
-            "Crust Native · 08 Web Workers Peak RAM",
+            "08 Web Workers Peak RAM",
             get_metric(before_cfgs, "crust_native_gpu", "08_web_workers_parallel", "memMb"),
             get_metric(after_cfgs, "crust_native_gpu", "08_web_workers_parallel", "memMb"),
             "MB", True, theme["after"],
         ),
         (
-            "Crust Native · 04 Heavy DOM & Layout Thrash (25k)",
+            "04 Heavy DOM & Layout Thrash (25k)",
             get_metric(before_cfgs, "crust_native_gpu", "04_dom_layout_thrash", "ms"),
             get_metric(after_cfgs, "crust_native_gpu", "04_dom_layout_thrash", "ms"),
             "ms", True, theme["after"],
-        ),
-        (
-            "Crust Chromium (HW ON) · 01 Cold Window Open",
-            get_metric(before_cfgs, "crust_chromium_hw_on", "01_cold_window_open", "openedMs"),
-            get_metric(after_cfgs, "crust_chromium_hw_on", "01_cold_window_open", "openedMs"),
-            "ms", True, theme["after_cef"],
-        ),
-        (
-            "Crust Chromium (HW ON) · 03 Heavy Multi-Asset Page Load",
-            get_metric(before_cfgs, "crust_chromium_hw_on", "03_heavy_page_load", "loadMs"),
-            get_metric(after_cfgs, "crust_chromium_hw_on", "03_heavy_page_load", "loadMs"),
-            "ms", True, theme["after_cef"],
         ),
     ]
 

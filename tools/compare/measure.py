@@ -1,4 +1,4 @@
-"""Measures speed and memory of both versions of Crust, for the README and the design notes.
+"""Measures speed and memory of Crust and Google Chrome, for the design notes.
 
 The browsers take turns, one at a time, each with a fresh profile and a window of
 1280 by 900. Every sample ends up in docs/measurements.json. chart.py draws them.
@@ -39,7 +39,7 @@ def open_page(server, name, program, address):
     """Opens a page. Says when the window was there, what the page reported, and who to stop."""
     server.reports.clear()
     profile = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-    options = CHROMIUM_OPTIONS if name == "chromium" else []
+    options = CHROMIUM_OPTIONS if name == "chrome" else []
     url = address if "://" in address else f"{server.site}/{address}.html"
     command = [program, f"--user-data-dir={profile.name}", *options, url]
     started = time.perf_counter()
@@ -121,7 +121,7 @@ def main():
     programs = {name: getattr(chosen, name) for name in BROWSERS}
     for name, program in programs.items():
         if not program.is_file():
-            sys.exit(f"There is no {program}. Build it, or say where it is with --{name}.")
+            sys.exit(f"There is no {program}. Get it, or say where it is with --{name}.")
     server = Server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -137,30 +137,30 @@ def main():
             for name, program in programs.items():
                 used[site][name].append(memory_round(server, name, program, address))
 
-    def by_version(pick):
+    def by_browser(pick):
         return {name: middle([pick(sample) for sample in times[name]]) for name in programs}
 
     names = ["Window opens", "First page is done", "Script test"]
     results = {
         "date": date.today().isoformat(),
         "system": f"Windows {platform.version()}",
-        "milliseconds": {what: by_version(lambda sample: sample[what]) for what in names},
+        "milliseconds": {what: by_browser(lambda sample: sample[what]) for what in names},
         "parts of the script test": {
-            part: by_version(lambda sample: sample["parts"][part])
+            part: by_browser(lambda sample: sample["parts"][part])
             for part in times["rust"][0]["parts"]
         },
         "megabytes": {
-            site: {name: middle(samples) for name, samples in versions.items()}
-            for site, versions in used.items()
+            site: {name: middle(samples) for name, samples in browsers.items()}
+            for site, browsers in used.items()
         },
     }
     text = json.dumps(results, indent=2)
     RESULTS.write_text(shorter(text) + "\n", encoding="utf8", newline="\n")
     for kind in ("milliseconds", "parts of the script test", "megabytes"):
-        for what, versions in results[kind].items():
+        for what, browsers in results[kind].items():
             row = ", ".join(
                 f"{name} {found['middle']} ({min(found['samples'])} to {max(found['samples'])})"
-                for name, found in versions.items()
+                for name, found in browsers.items()
             )
             print(f"{what}: {row}")
 

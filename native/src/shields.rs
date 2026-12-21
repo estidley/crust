@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-pub const STARTER_LIST: &str = include_str!("../../crates/crust/lists/starter.txt");
-pub const TRACKERS_LIST: &str = include_str!("../../crates/crust/lists/trackers.txt");
-pub const ANNOYANCES_LIST: &str = include_str!("../../crates/crust/lists/annoyances.txt");
-pub const AGGRESSIVE_LIST: &str = include_str!("../../crates/crust/lists/aggressive.txt");
+pub const STARTER_LIST: &str = include_str!("../lists/starter.txt");
+pub const TRACKERS_LIST: &str = include_str!("../lists/trackers.txt");
+pub const ANNOYANCES_LIST: &str = include_str!("../lists/annoyances.txt");
+pub const AGGRESSIVE_LIST: &str = include_str!("../lists/aggressive.txt");
 
 /// Maximum number of individual blocked request entries kept per tab for display.
 pub const MAX_LOGGED_ITEMS: usize = 200;

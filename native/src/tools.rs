@@ -74,7 +74,10 @@ fn fill_random(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
     let offset = args.get_or_undefined(1).to_number(context)? as usize;
     let len = args.get_or_undefined(2).to_number(context)? as usize;
     let mut data = ab.data_mut();
-    if let Some(slice) = data.as_deref_mut().and_then(|d| d.get_mut(offset..offset + len)) {
+    if let Some(slice) = data
+        .as_deref_mut()
+        .and_then(|d| d.get_mut(offset..offset + len))
+    {
         getrandom::fill(slice).map_err(|_| JsNativeError::error().with_message("random failed"))?;
     }
     Ok(JsValue::undefined())

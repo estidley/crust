@@ -1,4 +1,4 @@
-"""Generates THIRD_PARTY_LICENSES.md from Cargo.lock and native/Cargo.lock.
+"""Generates THIRD_PARTY_LICENSES.md from native/Cargo.lock.
 
 Reads crate metadata from the local Cargo cache (when available) so every
 shipped crate and engine component has an accurate, reproducible license list.
@@ -111,11 +111,8 @@ def main():
     roots = cargo_cache_roots()
     lic_index = build_license_index(roots)
 
-    cef_pkgs = parse_lock(REPO / "Cargo.lock")
-    native_pkgs = parse_lock(REPO / "native" / "Cargo.lock")
-
-    cef_ext, cef_sum, cef_rows = render_table(cef_pkgs, lic_index)
-    nat_ext, nat_sum, nat_rows = render_table(native_pkgs, lic_index)
+    packages = parse_lock(REPO / "native" / "Cargo.lock")
+    external, summary, rows = render_table(packages, lic_index)
 
     lines = [
         "# Third-Party Licenses",
@@ -126,60 +123,38 @@ def main():
         "",
         "## Core Engines and Bundled Components",
         "",
-        "| Component | Applies to | License / Notes |",
+        "| Component | Where | License / Notes |",
         "|---|---|---|",
-        "| Chromium & Chromium Embedded Framework (CEF) | Chromium version (`crates/`) | BSD-3-Clause (keep `CREDITS.html` and `LICENSE.txt` with distributed bundles) |",
-        "| FFmpeg (`ffmpeg_branding=\"Chrome\"`) | Custom CEF build | LGPL-2.1-or-later (obligations apply to public binary distribution; see `docs/MEDIA_CODECS.md`) |",
-        "| OpenH264 | Custom CEF build | BSD-2-Clause (source) |",
-        "| Widevine CDM | Optional runtime component | Proprietary Google component (downloaded at runtime; commercial VMP signing requires a Widevine agreement) |",
-        "| adblock-rust (`brave/adblock-rust`) | Both versions (`crates/blocker`) | MPL-2.0 |",
-        "| Blitz (`native/blitz` patched copy) | All-Rust version (`native/`) | MIT OR Apache-2.0 (license files kept in `native/blitz/`) |",
-        "| Boa (`native/boa` patched copy) | All-Rust version (`native/`) | Unlicense OR MIT (license files kept in `native/boa/`) |",
-        "| Vello / AnyRender (`native/vello-window`) | All-Rust version (`native/`) | MIT OR Apache-2.0 |",
-        "| Stylo (`stylo`) | All-Rust version (`native/`) | MPL-2.0 |",
-        "| Wasmtime (`wasmtime`) | All-Rust version (`native/`) | Apache-2.0 WITH LLVM-exception |",
-        "| Graviola (`graviola`, `rustls-graviola`) | All-Rust version (`native/`) | Apache-2.0 OR ISC OR MIT-0 |",
+        "| adblock-rust (`brave/adblock-rust`) | `crates/blocker` | MPL-2.0 |",
+        "| Blitz (`native/blitz` patched copy) | `native/` | MIT OR Apache-2.0 (license files kept in `native/blitz/`) |",
+        "| Boa (`native/boa` patched copy) | `native/` | Unlicense OR MIT (license files kept in `native/boa/`) |",
+        "| Vello / AnyRender (`native/vello-window`) | `native/` | MIT OR Apache-2.0 |",
+        "| Stylo (`stylo`) | `native/` | MPL-2.0 |",
+        "| Wasmtime (`wasmtime`) | `native/` | Apache-2.0 WITH LLVM-exception |",
+        "| Graviola (`graviola`, `rustls-graviola`) | `native/` | Apache-2.0 OR ISC OR MIT-0 |",
         "",
-        f"## Chromium Version Crates (`Cargo.lock` — {len(cef_ext)} external crates)",
+        f"## Crates (`native/Cargo.lock` — {len(external)} external crates)",
         "",
         "License breakdown:",
         "",
     ]
-    for lic, count in cef_sum.most_common():
+    for lic, count in summary.most_common():
         lines.append(f"- {lic}: {count}")
     lines.extend([
         "",
         "<details>",
-        "<summary>Full Chromium workspace crate list</summary>",
+        "<summary>Full crate list</summary>",
         "",
         "| Crate | Version | License |",
         "|---|---|---|",
-        *cef_rows,
-        "",
-        "</details>",
-        "",
-        f"## All-Rust Version Crates (`native/Cargo.lock` — {len(nat_ext)} external crates)",
-        "",
-        "License breakdown:",
-        "",
-    ])
-    for lic, count in nat_sum.most_common():
-        lines.append(f"- {lic}: {count}")
-    lines.extend([
-        "",
-        "<details>",
-        "<summary>Full All-Rust workspace crate list</summary>",
-        "",
-        "| Crate | Version | License |",
-        "|---|---|---|",
-        *nat_rows,
+        *rows,
         "",
         "</details>",
         "",
     ])
 
     OUT.write_text("\n".join(lines), encoding="utf-8", newline="\n")
-    print(f"Wrote {OUT} ({len(cef_ext)} Chromium crates, {len(nat_ext)} All-Rust crates)")
+    print(f"Wrote {OUT} ({len(external)} crates)")
 
 
 if __name__ == "__main__":

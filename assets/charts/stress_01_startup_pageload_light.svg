@@ -5,85 +5,67 @@
 <rect x="24" y="80" width="536" height="252" rx="10" fill="#FFFFFF" stroke="#E8DDD1" stroke-width="1"/>
 <text x="40" y="106" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700">01 · Cold Window Open</text>
 <text x="40" y="124" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Launch to visible top-level window · Lower is faster</text>
-<line x1="271" y1="136" x2="271" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="330" y1="136" x2="330" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="389" y1="136" x2="389" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="448" y1="136" x2="448" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="271" y1="136" x2="271" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="330" y1="136" x2="330" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="389" y1="136" x2="389" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="448" y1="136" x2="448" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="40" y="155" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW ON)</text>
 <rect x="212" y="144" width="192" height="15" rx="4" fill="#4285F4"/>
 <text x="411" y="155" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">268 ms</text>
-<text x="40" y="180" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW OFF)</text>
-<rect x="212" y="169" width="191" height="15" rx="4" fill="#8AB4F8"/>
-<text x="410" y="180" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">267 ms</text>
-<text x="40" y="205" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW ON)</text>
-<rect x="212" y="194" width="229" height="15" rx="4" fill="#FB542B"/>
-<text x="448" y="205" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">320 ms</text>
-<text x="40" y="230" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW OFF)</text>
-<rect x="212" y="219" width="236" height="15" rx="4" fill="#FF987D"/>
-<text x="455" y="230" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">329 ms</text>
-<text x="40" y="255" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Crust Chromium (HW ON)</text>
-<rect x="212" y="244" width="173" height="15" rx="4" fill="#D87839"/>
-<text x="392" y="255" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">241 ms</text>
-<text x="40" y="280" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Crust Chromium (HW OFF)</text>
-<rect x="212" y="269" width="181" height="15" rx="4" fill="#EFA14A"/>
-<text x="400" y="280" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">252 ms</text>
-<text x="40" y="305" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">Crust All-Rust Native</text>
-<rect x="212" y="294" width="70" height="15" rx="4" fill="#2E9E6B"/>
-<text x="289" y="305" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700">★ 97.4 ms</text>
+<text x="40" y="187" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW OFF)</text>
+<rect x="212" y="176" width="191" height="15" rx="4" fill="#8AB4F8"/>
+<text x="410" y="187" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">267 ms</text>
+<text x="40" y="219" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW ON)</text>
+<rect x="212" y="208" width="229" height="15" rx="4" fill="#FB542B"/>
+<text x="448" y="219" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">320 ms</text>
+<text x="40" y="251" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW OFF)</text>
+<rect x="212" y="240" width="236" height="15" rx="4" fill="#FF987D"/>
+<text x="455" y="251" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">329 ms</text>
+<text x="40" y="283" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">Crust</text>
+<rect x="212" y="272" width="70" height="15" rx="4" fill="#2E9E6B"/>
+<text x="289" y="283" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700">★ 97.4 ms</text>
 <rect x="580" y="80" width="536" height="252" rx="10" fill="#FFFFFF" stroke="#E8DDD1" stroke-width="1"/>
 <text x="596" y="106" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700">02 · First Local Page Ready</text>
 <text x="596" y="124" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">Launch to first script report · Lower is faster</text>
-<line x1="827" y1="136" x2="827" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="886" y1="136" x2="886" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="945" y1="136" x2="945" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="1004" y1="136" x2="1004" y2="309" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="827" y1="136" x2="827" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="886" y1="136" x2="886" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="945" y1="136" x2="945" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="1004" y1="136" x2="1004" y2="294" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="596" y="155" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW ON)</text>
 <rect x="768" y="144" width="117" height="15" rx="4" fill="#4285F4"/>
 <text x="892" y="155" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">398 ms</text>
-<text x="596" y="180" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW OFF)</text>
-<rect x="768" y="169" width="116" height="15" rx="4" fill="#8AB4F8"/>
-<text x="891" y="180" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">396 ms</text>
-<text x="596" y="205" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW ON)</text>
-<rect x="768" y="194" width="124" height="15" rx="4" fill="#FB542B"/>
-<text x="899" y="205" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">423 ms</text>
-<text x="596" y="230" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW OFF)</text>
-<rect x="768" y="219" width="141" height="15" rx="4" fill="#FF987D"/>
-<text x="916" y="230" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">480 ms</text>
-<text x="596" y="255" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">Crust Chromium (HW ON)</text>
-<rect x="768" y="244" width="113" height="15" rx="4" fill="#D87839"/>
-<text x="888" y="255" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700">★ 384 ms</text>
-<text x="596" y="280" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Crust Chromium (HW OFF)</text>
-<rect x="768" y="269" width="117" height="15" rx="4" fill="#EFA14A"/>
-<text x="892" y="280" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">399 ms</text>
-<text x="596" y="305" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Crust All-Rust Native</text>
-<rect x="768" y="294" width="236" height="15" rx="4" fill="#2E9E6B"/>
-<text x="1011" y="305" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">805 ms</text>
+<text x="596" y="187" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">Chrome (HW OFF)</text>
+<rect x="768" y="176" width="116" height="15" rx="4" fill="#8AB4F8"/>
+<text x="891" y="187" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700">★ 396 ms</text>
+<text x="596" y="219" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW ON)</text>
+<rect x="768" y="208" width="124" height="15" rx="4" fill="#FB542B"/>
+<text x="899" y="219" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">423 ms</text>
+<text x="596" y="251" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW OFF)</text>
+<rect x="768" y="240" width="141" height="15" rx="4" fill="#FF987D"/>
+<text x="916" y="251" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">480 ms</text>
+<text x="596" y="283" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Crust</text>
+<rect x="768" y="272" width="236" height="15" rx="4" fill="#2E9E6B"/>
+<text x="1011" y="283" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">805 ms</text>
 <rect x="24" y="348" width="1092" height="252" rx="10" fill="#FFFFFF" stroke="#E8DDD1" stroke-width="1"/>
 <text x="40" y="374" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700">03 · Heavy Multi-Asset Local Page Load</text>
 <text x="40" y="392" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11">6,000 cards + 600 &lt;img&gt; tags (24 PNGs) + 60 inline SVGs + CSS Grid · Lower is faster</text>
-<line x1="410" y1="404" x2="410" y2="577" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="608" y1="404" x2="608" y2="577" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="806" y1="404" x2="806" y2="577" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
-<line x1="1004" y1="404" x2="1004" y2="577" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="410" y1="404" x2="410" y2="562" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="608" y1="404" x2="608" y2="562" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="806" y1="404" x2="806" y2="562" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="1004" y1="404" x2="1004" y2="562" stroke="#EFE6DC" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="40" y="423" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW ON)</text>
-<rect x="212" y="412" width="531" height="15" rx="4" fill="#4285F4"/>
-<text x="750" y="423" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">680 ms</text>
-<text x="40" y="448" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW OFF)</text>
-<rect x="212" y="437" width="473" height="15" rx="4" fill="#8AB4F8"/>
-<text x="692" y="448" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">606 ms</text>
-<text x="40" y="473" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW ON)</text>
-<rect x="212" y="462" width="485" height="15" rx="4" fill="#FB542B"/>
-<text x="704" y="473" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">621 ms</text>
-<text x="40" y="498" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW OFF)</text>
-<rect x="212" y="487" width="602" height="15" rx="4" fill="#FF987D"/>
-<text x="821" y="498" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">771 ms</text>
-<text x="40" y="523" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Crust Chromium (HW ON)</text>
-<rect x="212" y="512" width="686" height="15" rx="4" fill="#D87839"/>
-<text x="905" y="523" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">879 ms</text>
-<text x="40" y="548" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Crust Chromium (HW OFF)</text>
-<rect x="212" y="537" width="792" height="15" rx="4" fill="#EFA14A"/>
-<text x="1011" y="548" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">1,015 ms</text>
-<text x="40" y="573" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">Crust All-Rust Native</text>
-<rect x="212" y="562" width="452" height="15" rx="4" fill="#2E9E6B"/>
-<text x="671" y="573" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700">★ 579 ms</text>
+<rect x="212" y="412" width="698" height="15" rx="4" fill="#4285F4"/>
+<text x="917" y="423" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">680 ms</text>
+<text x="40" y="455" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Chrome (HW OFF)</text>
+<rect x="212" y="444" width="622" height="15" rx="4" fill="#8AB4F8"/>
+<text x="841" y="455" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">606 ms</text>
+<text x="40" y="487" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW ON)</text>
+<rect x="212" y="476" width="637" height="15" rx="4" fill="#FB542B"/>
+<text x="856" y="487" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">621 ms</text>
+<text x="40" y="519" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500">Brave (HW OFF)</text>
+<rect x="212" y="508" width="792" height="15" rx="4" fill="#FF987D"/>
+<text x="1011" y="519" fill="#6E5E50" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="500">771 ms</text>
+<text x="40" y="551" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700">Crust</text>
+<rect x="212" y="540" width="595" height="15" rx="4" fill="#2E9E6B"/>
+<text x="814" y="551" fill="#231B15" font-family="Segoe UI, system-ui, sans-serif" font-size="11" font-weight="700">★ 579 ms</text>
 </svg>

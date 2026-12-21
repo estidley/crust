@@ -117,9 +117,9 @@ A **Search settings** input sits at the top of `crust://settings` and filters se
 
 ## Crust Shields (Brave-Style Ad & Tracker Blocker)
 
-Implemented in the all-Rust `native/` browser on top of the shared `crates/blocker` (`adblock-rust`) engine:
+Implemented in `native/` on top of `crates/blocker` (`adblock-rust`) engine:
 
-- **Toolbar toast icon & live badge:** Official Crust brand toast SVGs (`assets/brand/crust.svg`, `assets/brand/crust-toasted.svg`, `assets/brand/crust-burnt.svg`, plus `assets/brand/crust/*.png` in the Chromium build) placed next to the address bar with a live per-tab blocked-request badge (toggleable via click or `Alt+Shift+S`).
+- **Toolbar toast icon & live badge:** Official Crust brand toast SVGs (`assets/brand/crust.svg`, `assets/brand/crust-toasted.svg`, `assets/brand/crust-burnt.svg`) placed next to the address bar with a live per-tab blocked-request badge (toggleable via click or `Alt+Shift+S`).
 - **Shields pop-down panel:**
   - Per-site **Shields UP / DOWN** toggle (persisted in `Shields.json`, reloads page).
   - Live blocked-request count with an expandable details list (URL, resource kind, reason).
@@ -134,7 +134,6 @@ Implemented in the all-Rust `native/` browser on top of the shared `crates/block
 
 ## Follow-Up PR Roadmap
 
-- **CEF Shields Panel:** Bring the same toast toolbar icon, Shields pop-down panel, element picker, and global Shields settings to the Chromium (`crates/crust`) build.
 
 - **Pure-Rust Cast / mDNS:** Local network discovery (mDNS/DNS-SD) and media casting in Rust.
 - **Automatic Updater:** Download, verify, and swap release binaries from GitHub Releases on a regular schedule.

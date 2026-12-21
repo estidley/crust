@@ -1,11 +1,11 @@
-# Its own workspace: it shares the ad blocker with the Chromium version of
-# Crust, and nothing else, so neither can hold the other back.
+# Its own workspace, because it replaces parts of Blitz and Boa with the changed
+# copies next to it.
 [workspace]
 exclude = ["blitz", "boa"]
 
 [package]
 name = "crust-native"
-description = "Experimental Crust without Chromium: every part is Rust"
+description = "Crust, a web browser in which every part is Rust"
 version = "0.1.0"
 edition = "2024"
 publish = false

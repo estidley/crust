@@ -237,10 +237,8 @@ fn color_of(text: &str) -> Option<Color> {
             return hit;
         }
         let parsed = color::parse_color(text).ok().map(|c| {
-            let [red, green, blue, alpha] = c
-                .to_alpha_color::<color::Srgb>()
-                .to_rgba8()
-                .to_u8_array();
+            let [red, green, blue, alpha] =
+                c.to_alpha_color::<color::Srgb>().to_rgba8().to_u8_array();
             Color::from_rgba8(red, green, blue, alpha)
         });
         let mut map = cache.borrow_mut();
@@ -937,10 +935,11 @@ fn set_ink(this: &JsValue, arguments: &[JsValue], which: usize) -> JsResult<JsVa
         return NOTHING;
     }
     let ink = if let Some(text) = value.as_string() {
-        let fast = text
-            .as_str()
-            .as_latin1()
-            .and_then(|bytes| (bytes.first() == Some(&b'#')).then(|| parse_hex_color(bytes)).flatten());
+        let fast = text.as_str().as_latin1().and_then(|bytes| {
+            (bytes.first() == Some(&b'#'))
+                .then(|| parse_hex_color(bytes))
+                .flatten()
+        });
         fast.or_else(|| color_of(&text.to_std_string_lossy()))
             .map(Ink::Color)
     } else {

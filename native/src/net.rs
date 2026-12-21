@@ -624,8 +624,10 @@ impl NetProvider for Parts {
                 let cached = slot
                     .get_or_init(|| async {
                         let result = net.part(request, page.clone(), kind).await;
-                        if let Some((postman, page)) =
-                            postman.as_ref().filter(|_| kind != "font").zip(page.as_ref())
+                        if let Some((postman, page)) = postman
+                            .as_ref()
+                            .filter(|_| kind != "font")
+                            .zip(page.as_ref())
                         {
                             let msg = postman.news(&address, page, result.as_ref().ok(), true);
                             news = Some((postman.clone(), msg));

@@ -122,6 +122,3 @@ mod tests {
         );
     }
 }
-
-/// Brave Shields-style policy, persistence and per-tab block logs, shared by both versions.
-pub mod shields;

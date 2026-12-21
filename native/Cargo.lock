@@ -1361,9 +1361,6 @@ name = "crust-blocker"
 version = "0.1.0"
 dependencies = [
  "adblock",
- "serde",
- "serde_json",
- "url",
 ]
 
 [[package]]

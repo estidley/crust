@@ -1,23 +1,22 @@
-# Compare the two versions
+# Compare Crust with Chrome
 
-`compare.py` opens test pages in the Chromium version and the all-Rust version,
-one after the other, and shows where their answers differ. The numbers in
-[the design notes](../../docs/DESIGN.md#the-all-rust-version) come from these
-pages.
+`compare.py` opens test pages in Google Chrome and in Crust, one after the other,
+and shows where their answers differ. The numbers in
+[the design notes](../../docs/DESIGN.md) come from these pages.
 
-You need Python 3.12 or newer, `psutil` (`pip install psutil`), and a release
-build of each version:
+You need Python 3.12 or newer, `psutil` (`pip install psutil`), Google Chrome, and a
+release build of Crust:
 
 ```powershell
-cargo xtask bundle --release
 cd native
 cargo build --release
 cd ..
 python tools/compare/compare.py features behave
 ```
 
-Use `--only rust` or `--only chromium` to run just one, and `--rust PATH` or
-`--chromium PATH` if your builds are somewhere else.
+Use `--only rust` or `--only chrome` to run just one, and `--rust PATH` or
+`--chrome PATH` if they are somewhere else. Another browser built on Chromium
+works in Chrome's place too.
 
 | Page | What it checks |
 |---|---|
@@ -37,7 +36,7 @@ Use `--only rust` or `--only chromium` to run just one, and `--rust PATH` or
 
 ## Measure
 
-`measure.py` takes the numbers for the README and the design notes, and
+`measure.py` takes the numbers for the design notes, and
 `chart.py` draws them:
 
 ```powershell
@@ -45,14 +44,14 @@ python tools/compare/measure.py
 python tools/compare/chart.py
 ```
 
-It opens the speed page 15 times in each version, and five pages three times
+It opens the speed page 15 times in each browser, and five pages three times
 each for memory: example.com, Hacker News, the Rust book, a GitHub page, and
-`worker`. The versions take turns. A start before the first round doesn't
+`worker`. The browsers take turns. A start before the first round doesn't
 count, because the first start after a build is always slower. Every round goes
 into `docs/measurements.json`, and `chart.py` makes `assets/charts/`.
 
 The window counts as open when it is on the screen with a title. Memory is the
-private memory of all of a version's processes, three seconds after a test page
+private memory of all of a browser's processes, three seconds after a test page
 reported, or 15 seconds after a site started loading. Sites change, so their
 numbers drift over time.
 
@@ -62,15 +61,9 @@ time longer. It takes about 15 minutes.
 The pages of other people's sites, and the video clips used for testing, aren't
 included.
 
-## Compare against Chrome, Edge, and Opera
+## The heavier tests
 
-`compare_browsers.py` compares Crust against whichever of Chrome, Edge, and
-Opera are installed (or paths passed via `--chrome`, `--edge`, `--opera`),
-measuring start time, script speed, animation frame rate, private memory, and
-idle CPU:
-
-```powershell
-python tools/compare/compare_browsers.py --rounds 5 --memory-rounds 3
-```
-
-Results are written to `docs/browser_comparison.json`.
+`stress_suite.py` runs 15 heavier tests in Chrome, Brave and Crust, and
+`render_dashboard.py` draws the charts in the README from
+`docs/chrome_brave_crust_comparison.json`. Tests 11 and 12 need two 4K60 clips in
+the folder that `CRUST_BENCH_ASSETS` names.

@@ -7,7 +7,7 @@ from compare import REPO
 
 RESULTS = REPO / "docs/measurements.json"
 CHARTS = REPO / "assets/charts"
-VERSIONS = {"chromium": "Chromium version", "rust": "All-Rust version"}
+BROWSERS = {"chrome": "Google Chrome", "rust": "Crust"}
 PANELS = [
     ("Time", "milliseconds", "ms", ["Window opens", "First page is done", "Script test"]),
     (
@@ -23,14 +23,14 @@ LOOKS = {
         "text": "#1f2328",
         "quiet": "#59636e",
         "line": "#d1d9e0",
-        "chromium": "#257de0",
+        "chrome": "#257de0",
         "rust": "#c86e31",
     },
     "dark": {
         "text": "#f0f6fc",
         "quiet": "#9198a1",
         "line": "#3d444d",
-        "chromium": "#5b8fd0",
+        "chrome": "#5b8fd0",
         "rust": "#d9742b",
     },
 }
@@ -60,14 +60,14 @@ def text(x, y, words, color, size=14, extra=""):
 def draw(results, look):
     parts, y = [], 14
     x = LEFT
-    for name, label in VERSIONS.items():
+    for name, label in BROWSERS.items():
         parts.append(f'<rect x="{x}" y="{y - 10}" width="12" height="12" rx="3" fill="{look[name]}"/>')
         parts.append(text(x + 18, y, label, look["text"]))
         x += 160
     parts.append(text(WIDTH, y, "Shorter is better", look["quiet"], extra=' text-anchor="end"'))
     y += 32
     for title, kind, unit, rows in PANELS:
-        most = max(results[kind][row][name]["middle"] for row in rows for name in VERSIONS)
+        most = max(results[kind][row][name]["middle"] for row in rows for name in BROWSERS)
         parts.append(text(0, y, title, look["text"], 16, ' font-weight="600"'))
         y += 14
         top = y
@@ -75,7 +75,7 @@ def draw(results, look):
             y += 8
             middle = y + BAR + GAP / 2 + 5
             parts.append(text(LEFT - 12, middle, row, look["quiet"], extra=' text-anchor="end"'))
-            for name in VERSIONS:
+            for name in BROWSERS:
                 value = results[kind][row][name]["middle"]
                 length = value / most * LONGEST
                 parts.append(bar(LEFT, y, length, look[name]))
@@ -90,7 +90,7 @@ def draw(results, look):
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {height}" '
         f'width="{WIDTH}" height="{height}" role="img" font-family="{FONT}">\n'
-        f"<title>Both versions of Crust, measured on {results['date']}</title>\n{body}\n</svg>\n"
+        f"<title>Crust and Google Chrome, measured on {results['date']}</title>\n{body}\n</svg>\n"
     )
 
 

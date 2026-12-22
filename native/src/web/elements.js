@@ -181,12 +181,49 @@
     for (const [name, value] of Object.entries(places)) {
         for (const holder of [nodeProto, Node]) Object.defineProperty(holder, `DOCUMENT_POSITION_${name}`, { value, enumerable: true });
     }
+    // --- Fullscreen ----------------------------------------------------------
+    const full = { element: null, next: null, answers: [] };
+    /** Asks for the whole window for an element, or gives it back. */
+    const askFull = (element) => new Promise((resolve, reject) => {
+        full.next?.removeAttribute("crust-fullscreen");
+        full.next = element;
+        full.answers.push([resolve, reject]);
+        element?.setAttribute("crust-fullscreen", "");
+        tell("fullscreen", { on: element !== null });
+    });
+    const changeFull = async (on, refused) => {
+        const [next, old, answers] = [full.next, full.element, full.answers];
+        full.next = null;
+        full.answers = [];
+        next?.removeAttribute("crust-fullscreen");
+        if (refused) {
+            for (const [, reject] of answers) reject(new TypeError("Permissions check failed"));
+            (next ?? document).dispatchEvent(new Event("fullscreenerror", { bubbles: true, composed: true }));
+            return;
+        }
+        full.element = on ? next : null;
+        const about = full.element ?? old;
+        // Pages expect to have their new size already. If they had it before, nothing comes.
+        await new Promise((resolve) => {
+            globalThis.addEventListener("resize", resolve, { once: true });
+            setTimeout(resolve, 300);
+        });
+        if (about) (about.isConnected ? about : document).dispatchEvent(new Event("fullscreenchange", { bubbles: true, composed: true }));
+        for (const [resolve] of answers) resolve();
+    };
+
     extend(documentProto, {
         getElementsByTagNameNS(_, name) { return this.getElementsByTagName(name); },
         createAttribute(name) { return { nodeType: 2, name: String(name).toLowerCase(), value: "" }; },
-        get fullscreenEnabled() { return false; },
-        get fullscreenElement() { return null; },
-        exitFullscreen() { return Promise.reject(new TypeError("Nothing is in fullscreen")); },
+        get fullscreenEnabled() { return web; },
+        get fullscreenElement() { return full.element?.isConnected ? full.element : null; },
+        get webkitFullscreenElement() { return this.fullscreenElement; },
+        get webkitIsFullScreen() { return this.fullscreenElement !== null; },
+        exitFullscreen() {
+            if (!this.fullscreenElement) return Promise.reject(new TypeError("Document not active"));
+            return askFull(null);
+        },
+        webkitExitFullscreen() { this.exitFullscreen().catch(() => {}); },
         get pictureInPictureEnabled() { return false; },
         get pictureInPictureElement() { return null; },
         get pointerLockElement() { return null; },
@@ -251,7 +288,11 @@
         getElementsByTagNameNS(_, name) { return this.getElementsByTagName(name); },
         get prefix() { return null; },
         scrollIntoViewIfNeeded() { this.scrollIntoView(); },
-        requestFullscreen() { return Promise.reject(new TypeError("Crust can't show pages in fullscreen yet")); },
+        requestFullscreen() {
+            if (!web || !this.isConnected) return Promise.reject(new TypeError("Fullscreen request denied"));
+            return askFull(this);
+        },
+        webkitRequestFullscreen() { this.requestFullscreen().catch(() => {}); },
         get isContentEditable() { return Boolean(this.closest("[contenteditable]")) && this.closest("[contenteditable]").contentEditable !== "false"; },
         checkVisibility() { return this.isConnected && this.getClientRects().length > 0; },
         setPointerCapture() {},

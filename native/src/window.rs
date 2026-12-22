@@ -108,6 +108,9 @@ const ARROW_DOWN: &str = concat!(
     "</svg>"
 );
 
+/// How long it says how to leave fullscreen.
+const NOTE: Duration = Duration::from_secs(4);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popout {
     None,
@@ -203,6 +206,9 @@ pub fn Window() -> Element {
     let mut modal = use_signal(|| Modal::None);
     let mut maximized = use_signal(|| false);
     let mut fullscreen = use_signal(|| false);
+    // The tab whose page has the whole window, and whether it says how to leave.
+    let mut full_page = use_signal(|| None::<u64>);
+    let mut note = use_signal(|| false);
     let mut zoom = use_signal({
         let z = store.settings().appearance.default_zoom;
         move || {
@@ -595,18 +601,36 @@ pub fn Window() -> Element {
         modal.set(Modal::None);
     });
 
-    let toggle_fullscreen = {
+    let set_fullscreen = {
         let frame = Arc::clone(&frame);
-        use_callback(move |()| {
-            let next = !*fullscreen.peek();
-            fullscreen.set(next);
-            frame.set_fullscreen(if next {
-                Some(Fullscreen::Borderless(None))
-            } else {
-                None
-            });
+        use_callback(move |(next, page): (bool, Option<u64>)| {
+            // The page that had the window until now has to know.
+            if let Some(old) = full_page.replace(page.filter(|_| next))
+                && page != Some(old)
+            {
+                let tabs = tabs.peek();
+                let tab = tabs.iter().find(|tab| tab.id == old);
+                if let Some(remote) = tab.and_then(|tab| tab.remote.as_ref()) {
+                    remote.leave_fullscreen();
+                }
+            }
+            if fullscreen.replace(next) != next {
+                frame.set_fullscreen(next.then_some(Fullscreen::Borderless(None)));
+            }
+            popout.set(Popout::None);
+            note.set(next);
+            if next {
+                spawn(async move {
+                    tokio::time::sleep(NOTE).await;
+                    note.set(false);
+                });
+            }
         })
     };
+    let toggle_fullscreen = use_callback(move |()| {
+        let next = !*fullscreen.peek();
+        set_fullscreen((next, None));
+    });
 
     let frame_zoom = Arc::clone(&frame);
     let adjust_zoom = use_callback(move |delta: i16| {
@@ -806,6 +830,11 @@ pub fn Window() -> Element {
                             picker_hover.set(None);
                             picker_confirm.set(Some((host, selector, label)));
                         }
+                        Order::Fullscreen(on) => {
+                            if id == *active.peek() {
+                                set_fullscreen((on, Some(id)));
+                            }
+                        }
                         Order::Found { now, all } => {
                             if id == *active.peek() {
                                 found.set((now, all));
@@ -964,6 +993,9 @@ pub fn Window() -> Element {
                             popout.set(Popout::None);
                             modal.set(Modal::None);
                             stop_finding(());
+                            if full_page.peek().is_some() {
+                                set_fullscreen((false, None));
+                            }
                             picker_esc.stop();
                             picker_mode.set(false);
                             picker_hover.set(None);
@@ -1092,9 +1124,15 @@ pub fn Window() -> Element {
         title { "{win_title}" }
         style { "{theme_css}
     {STYLE}" }
+        if note() {
+            div { class: "note",
+                if full_page().is_some() { "Press Esc to leave fullscreen" } else { "Press F11 to leave fullscreen" }
+            }
+        }
 
         // Tab strip (horizontal tabs when vertical_tabs is off; window title/controls always here)
-        div { class: "strip", onpointerdown: move |_| press_strip(()),
+        // Like in Chrome, the page has all of the screen in fullscreen.
+        div { class: "strip", class: if fullscreen() { "gone" }, onpointerdown: move |_| press_strip(()),
             Tool {
                 icon: icon!("tab-list"),
                 class: "opener tab-search-btn",
@@ -1163,7 +1201,7 @@ pub fn Window() -> Element {
         }
 
         // Toolbar: nav + home + address bar + Shields toast + pinned extensions + Extensions + Profile + 3-dot menu
-        div { class: "toolbar",
+        div { class: "toolbar", class: if fullscreen() { "gone" },
             Tool { icon: icon!("back"), off: !can_go_back, onpress: move |()| step(-1) }
             Tool { icon: icon!("forward"), off: !can_go_forward, onpress: move |()| step(1) }
             if now.loading {
@@ -1345,7 +1383,7 @@ pub fn Window() -> Element {
 
         // Bookmarks bar
         if cur_settings.appearance.show_bookmarks_bar {
-            div { class: "favbar",
+            div { class: "favbar", class: if fullscreen() { "gone" },
                 if bookmarks.is_empty() {
                     span { class: "hint", "For quick access, place your bookmarks here on the bookmarks bar." }
                 }

@@ -54,6 +54,7 @@ enum ToPage {
     Edit(Edit),
     /// Find words, and go on by some places.
     Find(String, isize),
+    LeaveFullscreen,
 }
 
 /// What the window's menus can do with a text on a page.
@@ -73,6 +74,11 @@ pub struct Remote {
 }
 
 impl Remote {
+    pub fn leave_fullscreen(&self) {
+        let _ = self.line.send(ToPage::LeaveFullscreen);
+        self.shared.wake();
+    }
+
     pub fn find(&self, words: String, step: isize) {
         let _ = self.line.send(ToPage::Find(words, step));
         self.shared.wake();
@@ -378,6 +384,8 @@ struct Runner {
     shared: Arc<Shared>,
     waker: Waker,
     view: Viewport,
+    /// The page has another size, and its scripts don't know yet.
+    resized: bool,
     shown: bool,
     /// When it was hidden, as long as its last picture is still there.
     hidden_since: Option<Instant>,
@@ -466,8 +474,14 @@ impl Runner {
                 }
                 *lock(&self.shared.view) = Some(view.clone());
                 self.page.zoom = view.zoom;
+                self.resized |=
+                    self.view.window_size != view.window_size || self.view.scale() != view.scale();
                 self.view = view;
                 self.page.attached();
+                self.shared.dirty.store(true, Ordering::SeqCst);
+            }
+            ToPage::LeaveFullscreen => {
+                self.page.leave_fullscreen();
                 self.shared.dirty.store(true, Ordering::SeqCst);
             }
             ToPage::Find(words, step) => {
@@ -527,6 +541,9 @@ impl Runner {
             return false;
         }
         self.shared.dirty.store(false, Ordering::SeqCst);
+        if std::mem::take(&mut self.resized) {
+            self.page.resized();
+        }
         self.resolved = Instant::now();
         let now = self.page.now();
         self.page.resolve_and_settle(now, Some(&self.waker));
@@ -668,6 +685,7 @@ fn live(
             shared: Arc::clone(&shared),
             waker,
             view,
+            resized: false,
             shown: true,
             hidden_since: None,
             started: Instant::now(),

@@ -402,6 +402,8 @@ pub struct BaseDocument {
     pub right_click: Option<(NodeId, f32, f32)>,
     /// Files that links asked to save, with the names the links gave them.
     pub wanted_files: Vec<(url::Url, String)>,
+    /// The element that has the whole window.
+    pub fullscreen: Option<NodeId>,
     /// What "find on page" shows.
     pub found: crate::find::Found,
 
@@ -687,6 +689,7 @@ impl BaseDocument {
             text_selection: TextSelection::default(),
             right_click: None,
             wanted_files: Vec::new(),
+            fullscreen: None,
             found: Default::default(),
             scratch: DocumentScratch::default(),
         };
@@ -3566,6 +3569,34 @@ impl BaseDocument {
     }
 
     /// Check if there is an active (non-empty) text selection
+    /// Gives the whole window to the element with this attribute, and takes the attribute away.
+    /// Without an attribute, no element has the window any more.
+    pub fn set_fullscreen(&mut self, mark: Option<&str>) {
+        let is_marked = |node: &Node| {
+            let element = node.element_data();
+            let mut names = element.into_iter().flat_map(|element| element.attrs().iter());
+            mark.is_some_and(|mark| names.any(|attr| &*attr.name.local == mark))
+        };
+        let next = self.nodes.iter().find(|(_, node)| is_marked(node));
+        let next = next.map(|(id, _)| id);
+        if let Some(old) = std::mem::replace(&mut self.fullscreen, next)
+            && self.nodes.contains_key(old)
+        {
+            self.change_fullscreen(old, false);
+        }
+        if let Some(next) = next {
+            self.change_fullscreen(next, true);
+        }
+    }
+
+    fn change_fullscreen(&mut self, node_id: NodeId, on: bool) {
+        self.snapshot_node_and(node_id, ElementState::FULLSCREEN, |node| {
+            node.element_state_mut().set(ElementState::FULLSCREEN, on);
+            // The window gets another size at the same time, which forgets what changed.
+            node.set_restyle_hint(RestyleHint::restyle_subtree());
+        });
+    }
+
     pub fn has_text_selection(&self) -> bool {
         self.text_selection.is_active()
     }

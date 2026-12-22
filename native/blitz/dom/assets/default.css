@@ -908,6 +908,27 @@ area {
     display: none ! important;
 }
 
+/* There is no top layer, so this comes as close as it gets. */
+:not(:root):fullscreen {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 2147483647 !important;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    transform: none !important;
+    object-fit: contain;
+}
+
+video:fullscreen {
+    background: black;
+}
+
 iframe:fullscreen {
     /* iframes in full-screen mode don't show a border. */
     border: none !important;

@@ -6,6 +6,8 @@
 - The address bar offers bookmarks and pages you know while you type. What you type stays on your
   computer until you press Enter.
 - "Save page as" works, with Ctrl+S too.
+- Pages and videos can go fullscreen, and F11 hides the bars like Chrome does. Esc leaves.
+- Pages hear when the window gets another size.
 
 ## v0.1.3
 

@@ -215,7 +215,7 @@ Done when: a week of normal browsing never needs another browser, video aside.
 - [x] Find on the page, with a count and marks (Claude, `native/blitz/dom/src/find.rs`).
 - [ ] Writing in rich text fields (`contenteditable`), and selections that scripts can
       read and change (`Selection`, `Range`). Mail, chat and document sites need them.
-- [ ] Fullscreen for pages. The window itself can do it already.
+- [x] Fullscreen for pages and videos (Claude, `set_fullscreen` in `native/src/window.rs`).
 - [x] Zoom without loading the page again (Claude).
 - [ ] Remember the zoom for each site.
 - [ ] A cache on disk for pages, scripts and pictures.

@@ -34,6 +34,8 @@ pub enum Wish {
     },
     /// Save a file that the page made.
     Keep { name: String, url: Url },
+    /// Give an element the whole window, or give it back.
+    Fullscreen { on: bool },
     /// Go back or forward.
     Step { by: isize },
     /// The page shows something else now, without loading.

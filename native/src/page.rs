@@ -116,6 +116,8 @@ pub enum Order {
     RefreshChrome,
     /// Somebody clicked with the right button.
     Menu(Box<Menu>),
+    /// The page wants the whole window, or gives it back.
+    Fullscreen(bool),
     /// How many places have the words that somebody looks for, and which of them they see now.
     Found {
         now: usize,
@@ -583,6 +585,9 @@ fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
 }
 
 /// A page with its scripts, and Crust listening to what they do.
+/// How long after a click pages may do what people have to want.
+const WANTED: Duration = Duration::from_secs(5);
+
 pub struct Page {
     script: ScriptDocument,
     /// How much larger the page is shown than the window around it.
@@ -623,6 +628,13 @@ impl Page {
         }
     }
 
+    /// The page has another size now.
+    pub fn resized(&mut self) {
+        let token = json_for_js(&Value::String(self.deliver_token.clone()));
+        self.script
+            .eval(&format!("__crust_deliver({token},{{resized:true}})"));
+    }
+
     /// Pages hear whether anybody can see them, and don't draw while nobody can.
     pub fn set_shown(&mut self, shown: bool) {
         self.script.set_hidden(!shown);
@@ -647,6 +659,33 @@ impl Page {
         let title = title.map(|node| node.text_content());
         let words = title.unwrap_or_default();
         words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Only right after a click or a key, so that pages can't take the window on their own.
+    fn set_fullscreen(&mut self, on: bool) {
+        let is_wanted = self.clicked.is_some_and(|at| at.elapsed() < WANTED);
+        if on && !is_wanted {
+            return self.tell_fullscreen(false, true);
+        }
+        let mark = on.then_some("crust-fullscreen");
+        self.script.inner_mut().set_fullscreen(mark);
+        self.send(Order::Fullscreen(on));
+        self.tell_fullscreen(on, false);
+    }
+
+    /// Somebody left fullscreen without asking the page.
+    pub fn leave_fullscreen(&mut self) {
+        if self.script.inner().fullscreen.is_some() {
+            self.script.inner_mut().set_fullscreen(None);
+            self.tell_fullscreen(false, false);
+        }
+    }
+
+    fn tell_fullscreen(&mut self, on: bool, refused: bool) {
+        let token = json_for_js(&Value::String(self.deliver_token.clone()));
+        let what = json!({ "full": on, "refused": refused });
+        self.script
+            .eval(&format!("__crust_deliver({token},{what})"));
     }
 
     pub fn find(&mut self, words: &str, step: isize) {
@@ -776,6 +815,7 @@ impl Page {
                 self.net.save_file(url, self.url.clone(), Some(name), false);
                 return;
             }
+            Wish::Fullscreen { on } => return self.set_fullscreen(on),
             Wish::Step { by } => Order::Step(by),
             Wish::Moved { url, push } => {
                 // Otherwise a page could pass for another site.

@@ -17,6 +17,7 @@ use crate::qr;
 use crate::settings::{self, SearchSettings, StartupMode, Store};
 use crate::shelf::{Entry, Shelves};
 use crate::shields::{self, AdBlockLevel, CookieBlockLevel, Shields};
+use crate::suggest::{self, Hint, Kind};
 use crate::{First, Incognito};
 use blitz_dom::FontContext;
 use blitz_traits::navigation::NavigationTarget;
@@ -192,6 +193,9 @@ pub fn Window() -> Element {
     let mut active = use_signal(|| 0_u64);
     let mut closed = use_signal(Vec::<Url>::new);
     let mut typed = use_signal(|| None::<String>);
+    // What the address bar offers for that, and which of it somebody chose with the arrow keys.
+    let mut hints = use_signal(Vec::<Hint>::new);
+    let mut hinted = use_signal(|| 0_usize);
     // Whether the address field got the focus just now, so that a click selects all of it.
     let mut fresh = use_signal(|| false);
     let mut bar = use_signal(|| None::<NodeHandle>);
@@ -521,7 +525,11 @@ pub fn Window() -> Element {
     let submit = {
         let store = Arc::clone(&store);
         use_callback(move |()| {
-            if let Some(text) = typed.take().filter(|text| !text.trim().is_empty()) {
+            let hint = hints.take().into_iter().nth(*hinted.peek());
+            if let Some(hint) = hint.filter(|_| *hinted.peek() > 0) {
+                typed.set(None);
+                go((active(), Request::get(hint.url), None));
+            } else if let Some(text) = typed.take().filter(|text| !text.trim().is_empty()) {
                 let search = store.settings().search;
                 go((
                     active(),
@@ -633,6 +641,19 @@ pub fn Window() -> Element {
         popout.set(Popout::None);
         toast.set(Some(format!("Crust can't {what} yet.")));
     });
+
+    let save_page = {
+        let net = Arc::clone(&net);
+        use_callback(move |()| {
+            let tabs = tabs.peek();
+            let tab = tabs.iter().find(|tab| tab.id == *active.peek());
+            let url = tab.map(|tab| tab.url().clone());
+            if let Some(url) = url.filter(|url| matches!(url.scheme(), "http" | "https")) {
+                net.save_file(url.clone(), url, None, true);
+                popout.set(Popout::Downloads);
+            }
+        })
+    };
 
     let toggle_bookmarks_bar = {
         let store = Arc::clone(&store);
@@ -918,7 +939,7 @@ pub fn Window() -> Element {
                         (true, false, true, KeyCode::KeyG) | (false, false, true, KeyCode::F3) => {
                             find(-1)
                         }
-                        (true, false, false, KeyCode::KeyS) => not_yet("save pages"),
+                        (true, false, false, KeyCode::KeyS) => save_page(()),
                         (true, false, true, KeyCode::KeyA) => modal.set(Modal::TabSearch),
                         (false, true, true, KeyCode::KeyR) => not_yet("show pages in reading mode"),
                         (false, true, true, KeyCode::KeyS) => toggle_popout(Popout::Shields),
@@ -983,6 +1004,7 @@ pub fn Window() -> Element {
     };
 
     rev();
+    let (hint_shelves, hint_store) = (Arc::clone(&shelves), Arc::clone(&store));
     let (frame_menu, shell_menu, net_menu) =
         (Arc::clone(&frame), Arc::clone(&shell), Arc::clone(&net));
     let downloads = net.downloads.all();
@@ -1191,10 +1213,14 @@ pub fn Window() -> Element {
                     },
                     onblur: move |_| {
                         typed.set(None);
+                        hints.set(Vec::new());
                         fresh.set(false);
                     },
                     oninput: move |event| {
-                        typed.set(Some(event.value()));
+                        let text = event.value();
+                        hints.set(suggest::hints(&text, &hint_shelves, &hint_store.settings().search));
+                        hinted.set(0);
+                        typed.set(Some(text));
                         fresh.set(false);
                     },
                     onkeydown: move |event| match event.key() {
@@ -1202,11 +1228,56 @@ pub fn Window() -> Element {
                             event.prevent_default();
                             submit(());
                         }
-                        Key::Named(NamedKey::Escape) => typed.set(None),
+                        Key::Named(NamedKey::Escape) => {
+                            typed.set(None);
+                            hints.set(Vec::new());
+                        }
+                        Key::Named(key @ (NamedKey::ArrowDown | NamedKey::ArrowUp)) => {
+                            let count = hints.peek().len();
+                            if count > 0 {
+                                event.prevent_default();
+                                let by = if key == NamedKey::ArrowDown { 1 } else { count - 1 };
+                                let next = (*hinted.peek() + by) % count;
+                                hinted.set(next);
+                            }
+                        }
                         _ => {}
                     },
                 }
                 Tool { icon: icon!("bookmark"), class: star_class, onpress: star }
+                if !hints().is_empty() {
+                    div { class: "hints",
+                        for (at, hint) in hints().into_iter().enumerate() {
+                            div {
+                                class: if at == hinted() { "hint-row now" } else { "hint-row" },
+                                // The field loses the focus before a click is complete.
+                                onpointerdown: move |event| {
+                                    event.stop_propagation();
+                                    event.prevent_default();
+                                    if event.trigger_button() == Some(MouseButton::Primary) {
+                                        hinted.set(at.max(1));
+                                        if at == 0 {
+                                            hints.set(Vec::new());
+                                        }
+                                        submit(());
+                                    }
+                                },
+                                span {
+                                    class: "menu-ic",
+                                    dangerous_inner_html: match hint.kind {
+                                        Kind::Search => icon!("search"),
+                                        Kind::Page => icon!("history"),
+                                        Kind::Bookmark => icon!("bookmark"),
+                                    },
+                                }
+                                span { class: "hint-text", "{hint.text}" }
+                                if !hint.note.is_empty() {
+                                    span { class: "hint-note", "{hint.note}" }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             // Crust Shields (official brand toast icon) with live blocked-count badge
             div {
@@ -2055,14 +2126,21 @@ pub fn Window() -> Element {
                 }
                 div { class: "line" }
                 div { class: "item off", "Print…" span { "Not yet" } }
-                div { class: "item off",
-                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("search") } "Find and edit" }
-                    span { "Not yet" }
+                div {
+                    class: "item",
+                    onclick: move |_| {
+                        popout.set(Popout::None);
+                        start_finding(());
+                    },
+                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("search") } "Find…" }
+                    span { "Ctrl+F" }
                 }
                 div { class: "subhead", "Cast, save, and share" }
-                div { class: "item off",
+                div {
+                    class: "item",
+                    onclick: move |_| save_page(()),
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("downloads") } "Save page as…" }
-                    span { "Not yet" }
+                    span { "Ctrl+S" }
                 }
                 div { class: "item", onclick: move |_| copy_link(()),
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("share") } "Copy link" }

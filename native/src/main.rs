@@ -25,6 +25,7 @@ mod settings;
 mod shelf;
 mod shields;
 mod storage;
+mod suggest;
 mod tools;
 mod wasm;
 mod window;

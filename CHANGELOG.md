@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Ctrl+F finds words on a page, counts them and marks them.
+- The address bar offers bookmarks and pages you know while you type. What you type stays on your
+  computer until you press Enter.
+- "Save page as" works, with Ctrl+S too.
 
 ## v0.1.3
 

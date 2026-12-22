@@ -181,6 +181,21 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     font: 14px "Segoe UI", sans-serif;
 }
 .address .hint { position: absolute; left: 38px; top: 7px; color: var(--muted); font-size: 14px; pointer-events: none; }
+.hints {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 38px;
+    z-index: 7;
+    padding: 6px 0;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+}
+.hint-row { display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 14px; font-size: 13px; white-space: nowrap; }
+.hint-row:hover, .hint-row.now { background: var(--border); }
+.hint-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.hint-note { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
 .address .tool { flex: 0 0 26px; width: 26px; height: 26px; }
 
 /* Bookmarks bar. The sizes are those of Chrome, and window.rs counts on them. */

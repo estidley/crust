@@ -35,7 +35,12 @@ impl Identifier {
     /// [spec]: https://tc39.es/ecma262/#sec-names-and-keywords
     pub(super) fn is_identifier_start(ch: u32) -> bool {
         const ID_START: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<IdStart>();
-        matches!(ch, 0x0024 /* $ */ | 0x005F /* _ */) || ID_START.contains32(ch)
+        if let Ok(ch) = u8::try_from(ch)
+            && ch.is_ascii()
+        {
+            return ch.is_ascii_alphabetic() || matches!(ch, b'$' | b'_');
+        }
+        ID_START.contains32(ch)
     }
 
     /// Checks if a character is `IdentifierPart` as per ECMAScript standards.
@@ -47,10 +52,12 @@ impl Identifier {
     fn is_identifier_part(ch: u32) -> bool {
         const ID_CONTINUE: CodePointSetDataBorrowed<'static> =
             CodePointSetData::new::<IdContinue>();
-        matches!(
-            ch,
-            0x0024 /* $ */ | 0x005F /* _ */ | 0x200C /* <ZWNJ> */ | 0x200D /* <ZWJ> */
-        ) || ID_CONTINUE.contains32(ch)
+        if let Ok(ch) = u8::try_from(ch)
+            && ch.is_ascii()
+        {
+            return ch.is_ascii_alphanumeric() || matches!(ch, b'$' | b'_');
+        }
+        matches!(ch, 0x200C /* <ZWNJ> */ | 0x200D /* <ZWJ> */) || ID_CONTINUE.contains32(ch)
     }
 }
 
@@ -67,18 +74,22 @@ impl<R> Tokenizer<R> for Identifier {
         let (identifier_name, contains_escaped_chars) =
             Self::take_identifier_name(cursor, start_pos, self.init)?;
 
-        let token_kind = match identifier_name.parse() {
-            Ok(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
-            Err(_) if identifier_name == "true" => {
+        // Most names can't be a keyword, which is quick to see.
+        let is_word = (2..=10).contains(&identifier_name.len())
+            && identifier_name.bytes().all(|byte| byte.is_ascii_lowercase());
+        let keyword = is_word.then(|| identifier_name.parse().ok()).flatten();
+        let token_kind = match keyword {
+            Some(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
+            None if identifier_name == "true" => {
                 TokenKind::BooleanLiteral((true, ContainsEscapeSequence(contains_escaped_chars)))
             }
-            Err(_) if identifier_name == "false" => {
+            None if identifier_name == "false" => {
                 TokenKind::BooleanLiteral((false, ContainsEscapeSequence(contains_escaped_chars)))
             }
-            Err(_) if identifier_name == "null" => {
+            None if identifier_name == "null" => {
                 TokenKind::NullLiteral(ContainsEscapeSequence(contains_escaped_chars))
             }
-            Err(_) => TokenKind::IdentifierName((
+            None => TokenKind::IdentifierName((
                 interner.get_or_intern(identifier_name.as_str()),
                 ContainsEscapeSequence(contains_escaped_chars),
             )),
@@ -116,7 +127,9 @@ impl Identifier {
             }
         } else {
             // The caller guarantees that `init` is a valid identifier start
-            String::from(init)
+            let mut name = String::with_capacity(24);
+            name.push(init);
+            name
         };
 
         loop {

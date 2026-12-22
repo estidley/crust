@@ -28,6 +28,7 @@ pub struct ClassDeclaration {
     pub(crate) super_ref: Option<Expression>,
     pub(crate) constructor: Option<FunctionExpression>,
     pub(crate) elements: Box<[ClassElement]>,
+    text: LinearSpanIgnoreEq,
 
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Scope,
@@ -48,8 +49,23 @@ impl ClassDeclaration {
             super_ref,
             constructor,
             elements,
+            text: LinearSpan::new(LinearPosition::default(), LinearPosition::default()).into(),
             name_scope: Scope::default(),
         }
+    }
+
+    /// Sets where the text of the class is in its script.
+    #[must_use]
+    pub fn with_text(mut self, text: LinearSpan) -> Self {
+        self.text = text.into();
+        self
+    }
+
+    /// Returns where the text of the class is in its script.
+    #[inline]
+    #[must_use]
+    pub fn text(&self) -> Option<LinearSpan> {
+        (!self.text.0.is_empty()).then_some(self.text.0)
     }
 
     /// Returns the name of the class declaration.
@@ -176,6 +192,7 @@ pub struct ClassExpression {
     pub(crate) elements: Box<[ClassElement]>,
 
     span: Span,
+    text: LinearSpanIgnoreEq,
 
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Option<Scope>,
@@ -204,8 +221,23 @@ impl ClassExpression {
             constructor,
             elements,
             span,
+            text: LinearSpan::new(LinearPosition::default(), LinearPosition::default()).into(),
             name_scope,
         }
+    }
+
+    /// Sets where the text of the class is in its script.
+    #[must_use]
+    pub fn with_text(mut self, text: LinearSpan) -> Self {
+        self.text = text.into();
+        self
+    }
+
+    /// Returns where the text of the class is in its script.
+    #[inline]
+    #[must_use]
+    pub fn text(&self) -> Option<LinearSpan> {
+        (!self.text.0.is_empty()).then_some(self.text.0)
     }
 
     /// Returns the name of the class expression.

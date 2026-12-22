@@ -47,7 +47,7 @@
     // The engine has none of these, but pages ask whether things are one, and add to them.
     makeInterface("CDATASection", Object.create(kinds["#text"]));
     makeInterface("ProcessingInstruction", Object.create(characterProto));
-    for (const name of ["DocumentType", "Attr", "DOMTokenList"]) if (missing(name)) makeInterface(name, {});
+    for (const name of ["DocumentType", "Attr"]) if (missing(name)) makeInterface(name, {});
     extend(characterProto, {
         get length() { return this.data.length; },
         substringData(from, count) { return this.data.slice(from, from + count); },
@@ -280,6 +280,22 @@
             if (/<base\b/i.test(html)) hasBaseElement = true;
             if (/\son[a-z]+\s*=/i.test(html)) wire(this);
             if (/<select/i.test(html)) showChosen(this);
+        },
+    });
+
+    // The engine only knows the `content` of templates, and doesn't let anything else have one.
+    const stencil = Object.getOwnPropertyDescriptor(elementProto, "content");
+    Object.defineProperty(elementProto, "content", { ...stencil,
+        get() {
+            if (this.localName === "meta") return this.getAttribute("content") ?? "";
+            if (this.localName !== "template") return undefined;
+            const content = stencil.get.call(this);
+            if (content) inert.add(content);
+            return content;
+        },
+        set(value) {
+            if (this.localName === "meta") this.setAttribute("content", value);
+            else if (this.localName !== "template") Object.defineProperty(this, "content", { value, writable: true, configurable: true, enumerable: true });
         },
     });
 
@@ -666,7 +682,6 @@
             return { root, nextNode: () => walker.nextNode(), previousNode: () => walker.previousNode(), detach() {} };
         },
         createRange: () => new Range(),
-        importNode: (node, deep) => node.cloneNode(deep),
         adoptNode(node) { node.remove?.(); return node; },
         getElementsByName: (name) => [...document.querySelectorAll(`[name="${CSS.escape(String(name))}"]`)],
     });

@@ -162,7 +162,7 @@
         run(parts ? () => {
             const { message, filename, lineno, colno, error } = event;
             if (handler.call(target, message, filename, lineno, colno, error) === true) event.preventDefault();
-        } : handler, target, event);
+        } : () => { if (handler.call(target, event) === false) event.preventDefault(); }, target, event);
     };
     const dispatch = (target, event) => {
         const own = state.get(event);
@@ -191,8 +191,8 @@
         add(target, type, callback, options) {
             const entry = remember(target, type, callback, options);
             if (!entry) return;
-            // The engine only takes functions, and the window ignores `once`.
-            if (typeof callback !== "function" || (entry.once && target === globalThis)) {
+            // The engine only takes functions, and the list above has to know who left.
+            if (typeof callback !== "function" || entry.once) {
                 entry.native = function (event) {
                     if (entry.once) target.removeEventListener(type, callback, options);
                     if (typeof callback === "function") callback.call(target, event);

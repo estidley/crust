@@ -561,6 +561,7 @@ dependencies = [
  "futures-concurrency",
  "futures-lite",
  "hashbrown 0.17.2",
+ "iana-time-zone",
  "icu_calendar",
  "icu_casemap",
  "icu_collator",
@@ -1365,7 +1366,7 @@ dependencies = [
 
 [[package]]
 name = "crust-native"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "addr",
  "anyrender",
@@ -1373,6 +1374,7 @@ dependencies = [
  "base64 0.22.1",
  "blitz-dom",
  "blitz-html",
+ "blitz-paint",
  "blitz-shell",
  "blitz-traits",
  "blitz-vibey-script",
@@ -2880,6 +2882,30 @@ dependencies = [
  "tokio",
  "tower-service",
  "tracing",
+]
+
+[[package]]
+name = "iana-time-zone"
+version = "0.1.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
+dependencies = [
+ "android_system_properties",
+ "core-foundation-sys",
+ "iana-time-zone-haiku",
+ "js-sys",
+ "log",
+ "wasm-bindgen",
+ "windows-core",
+]
+
+[[package]]
+name = "iana-time-zone-haiku"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -5907,8 +5933,6 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53d148f24fdaab91dc43a46c92c0f7e5723ed36d5a6b1f3c7bda93203420a574"
 dependencies = [
  "serde",
  "slotmap",

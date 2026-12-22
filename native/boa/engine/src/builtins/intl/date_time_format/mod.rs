@@ -29,7 +29,7 @@ use crate::{
     error::JsNativeError,
     js_error, js_string,
     object::{
-        FunctionObjectBuilder, JsFunction, JsObject, ObjectInitializer,
+        FunctionObjectBuilder, JsFunction, JsObject, ObjectInitializer, builtins::JsArray,
         internal_methods::get_prototype_from_constructor,
     },
     property::{Attribute, PropertyDescriptor},
@@ -37,7 +37,7 @@ use crate::{
     string::StaticJsStrings,
 };
 
-use boa_gc::{Finalize, Trace};
+use boa_gc::{Finalize, Trace, custom_trace};
 use icu_calendar::{Iso, preferences::CalendarAlgorithm};
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences,
@@ -46,7 +46,7 @@ use icu_datetime::{
         enums::CompositeFieldSet,
     },
     input::{Date, DateTime, Time, TimeZone, UtcOffset},
-    options::{Length, TimePrecision},
+    options::{Alignment, Length, TimePrecision, YearStyle},
     preferences::HourCycle as IcuHourCycle,
 };
 use icu_decimal::preferences::NumberingSystem;
@@ -57,6 +57,7 @@ use icu_time::{
     zone::{IanaParser, models::Base},
 };
 use timezone_provider::provider::TimeZoneId;
+use writeable::{Part, PartsWrite, Writeable};
 
 mod options;
 
@@ -79,8 +80,7 @@ impl FormatTimeZone {
 }
 
 /// JavaScript `Intl.DateTimeFormat` object.
-#[derive(Debug, Clone, Trace, Finalize, JsData)]
-#[boa_gc(unsafe_empty_trace)] // Safety: No traceable types
+#[derive(Debug, Clone, Finalize, JsData)]
 #[allow(dead_code)]
 pub(crate) struct DateTimeFormat {
     locale: Locale,
@@ -93,8 +93,24 @@ pub(crate) struct DateTimeFormat {
     time_zone: FormatTimeZone,
     fieldset: CompositeFieldSet,
     formatter: DateTimeFormatter<CompositeFieldSet>,
+    /// The options for the parts of a date that were asked for, or that it gets anyway.
+    fields: Vec<(&'static str, &'static str)>,
+    /// Whether days and months start with a zero, where the language's own way isn't kept.
+    has_zeros: Option<bool>,
     bound_format: Option<JsFunction>,
     resolved_options: Option<JsObject>,
+}
+
+// SAFETY: the two script objects are the only ones that the collector has to know about.
+unsafe impl Trace for DateTimeFormat {
+    custom_trace!(this, mark, {
+        if let Some(format) = &this.bound_format {
+            mark(format);
+        }
+        if let Some(options) = &this.resolved_options {
+            mark(options);
+        }
+    });
 }
 
 impl Service for DateTimeFormat {
@@ -122,6 +138,7 @@ impl IntrinsicObject for DateTimeFormat {
                 None,
                 Attribute::CONFIGURABLE,
             )
+            .method(Self::format_to_parts, js_string!("formatToParts"), 1)
             .method(Self::resolved_options, js_string!("resolvedOptions"), 0)
             .property(
                 JsSymbol::to_string_tag(),
@@ -245,6 +262,28 @@ impl BuiltInConstructor for DateTimeFormat {
 }
 
 impl DateTimeFormat {
+    /// [`Intl.DateTimeFormat.prototype.formatToParts ( date )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-Intl.DateTimeFormat.prototype.formatToParts
+    fn format_to_parts(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let dtf = unwrap_date_time_format(this, context)?;
+        let date = args.get_or_undefined(0);
+        let date = if date.is_undefined() {
+            context.clock().system_time_millis() as f64
+        } else {
+            date.to_number(context)?
+        };
+        let parts = date_parts(dtf.borrow().data(), date, context)?;
+        let mut list = Vec::with_capacity(parts.len());
+        for part in parts {
+            let mut object = ObjectInitializer::new(context);
+            object.property(js_string!("type"), js_string!(part.kind), Attribute::all());
+            object.property(js_string!("value"), js_string!(part.text), Attribute::all());
+            list.push(object.build().into());
+        }
+        Ok(JsArray::from_iter(list, context).into())
+    }
+
     fn get_format(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Let dtf be the this value.
         // 2. If the implementation supports the normative optional constructor mode of 4.3 Note 1, then
@@ -410,6 +449,12 @@ impl DateTimeFormat {
                 //h11/h12 -> true, h23/h24 -> false , because its h12 conversion time
                 let hour12 = matches!(hc, IcuHourCycle::H11 | IcuHourCycle::H12);
                 options.property(js_string!("hour12"), hour12, Attribute::all());
+            }
+
+            if dtf.date_style.is_none() && dtf.time_style.is_none() {
+                for (name, value) in &dtf.fields {
+                    options.property(js_string!(*name), js_string!(*value), Attribute::all());
+                }
             }
 
             // Per Table 15, fractionalSecondDigits is only reported when neither
@@ -612,7 +657,10 @@ pub(crate) fn create_date_time_format(
             })
             .transpose()
             .map_err(|_icu4x_error| js_error!(RangeError: "unknown hour cycle"))?
-            .flatten();
+            .flatten()
+            .or(hour_12.map(|is_12| {
+                if is_12 { IcuHourCycle::Clock12 } else { IcuHourCycle::Clock24 }
+            }));
 
     let mut intl_options = IntlOptions {
         matcher,
@@ -647,21 +695,6 @@ pub(crate) fn create_date_time_format(
         .ok();
     }
 
-    if intl_options.preferences.hour_cycle.is_none() {
-        intl_options.preferences.hour_cycle = IcuHourCycle::try_from(
-            &Value::try_from_str("h12").expect("'h12' is a valid BCP 47 value"),
-        )
-        .ok();
-    }
-    // 5. Set options to optionsResolution.[[Options]].
-    // 6. Let r be optionsResolution.[[ResolvedLocale]].
-    // 7. Set (deferred) dateTimeFormat.[[Locale]] to r.[[Locale]].
-    // 8. Let (deferred) resolvedCalendar be r.[[ca]].
-    // 9. Set (deferred) dateTimeFormat.[[Calendar]] to resolvedCalendar.
-    // 10. Set (deferred) dateTimeFormat.[[NumberingSystem]] to r.[[nu]].
-    // 11. Let (deferred) resolvedLocaleData be r.[[LocaleData]].
-
-    // TODO: Handle hour12 and hc
     // 12. If hour12 is true, then
     // a. Let hc be resolvedLocaleData.[[hourCycle12]].
     // 13. Else if hour12 is false, then
@@ -676,9 +709,7 @@ pub(crate) fn create_date_time_format(
 
     // 16. If timeZone is undefined, then
     let time_zone = if time_zone.is_undefined() {
-        // TODO (nekevss): Resolve system time zone
-        // a. Set timeZone to SystemTimeZoneIdentifier().
-        JsString::from("Etc/UTC")
+        JsString::from(system_time_zone())
     // 17. Else,
     } else {
         // a. Set timeZone to ? ToString(timeZone).
@@ -816,24 +847,38 @@ pub(crate) fn create_date_time_format(
     // 33. If bestFormat has a field [[hour]], then
     // a. Set dateTimeFormat.[[HourCycle]] to hc.
     // 34. Return dateTimeFormat.
+    let mut formatter_preferences = DateTimeFormatterPreferences::from(resolved_locale.clone());
+    if preferences.hour_cycle.is_some() {
+        formatter_preferences.hour_cycle = preferences.hour_cycle;
+    }
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))?;
+
+    let has_zeros = format_options
+        .has_plain_numbers()
+        .then(|| starts_numbers_with_zero(&resolved_locale))
+        .flatten();
+    let hour_cycle = hour_cycle_of(&formatter, preferences.hour_cycle);
 
     Ok(DateTimeFormat {
         locale: resolved_locale,
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
         numbering_system: intl_options.preferences.numbering_system,
-        hour_cycle: intl_options.preferences.hour_cycle,
+        hour_cycle: hour_cycle.filter(|_| {
+            time_style.is_some() || (date_style.is_none() && format_options.has_hour())
+        }),
         date_style,
         time_style,
         fractional_second_digits: format_options.fractional_second_digits(),
         time_zone,
         fieldset,
         formatter,
+        fields: format_options.fields(),
+        has_zeros,
         bound_format: None,
         resolved_options: None,
     })
@@ -863,6 +908,124 @@ pub(crate) fn format_timestamp_with_dtf(
     timestamp: f64,
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    let parts = date_parts(dtf, timestamp, context)?;
+    let text: String = parts.into_iter().map(|part| part.text).collect();
+    Ok(js_string!(text).into())
+}
+
+/// A piece of a written date, and what it says.
+struct DatePart {
+    kind: &'static str,
+    text: String,
+}
+
+/// Collects the parts of a date while it is written.
+#[derive(Default)]
+struct DateParts {
+    parts: Vec<DatePart>,
+    /// The kind of the part that is being written.
+    kind: Option<&'static str>,
+}
+
+impl std::fmt::Write for DateParts {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let kind = self.kind.unwrap_or("literal");
+        // Pages expect an ordinary space here, so all browsers write one.
+        let text = text.replace(['\u{202f}', '\u{2009}'], " ");
+        match self.parts.last_mut() {
+            Some(last) if last.kind == kind => last.text.push_str(&text),
+            _ if text.is_empty() => {}
+            _ => self.parts.push(DatePart { kind, text }),
+        }
+        Ok(())
+    }
+}
+
+impl PartsWrite for DateParts {
+    type SubPartsWrite = Self;
+
+    fn with_part(
+        &mut self,
+        part: Part,
+        mut write: impl FnMut(&mut Self) -> std::fmt::Result,
+    ) -> std::fmt::Result {
+        if part.category != "datetime" {
+            return write(self);
+        }
+        let outer = self.kind.replace(part.value);
+        let result = write(self);
+        self.kind = outer;
+        result
+    }
+}
+
+/// Writes a date and keeps its parts apart.
+fn write_parts(formatter: &DateTimeFormatter<CompositeFieldSet>, date: &LocalDate) -> Vec<DatePart> {
+    let mut parts = DateParts::default();
+    // Writing to memory doesn't fail.
+    let _ = formatter.format(date).write_to_parts(&mut parts);
+    let mut parts = parts.parts;
+    // The digits after a second are a part of their own.
+    if let Some(at) = parts.iter().position(|part| part.kind == "second")
+        && let Some(sign) = parts[at].text.find(|c: char| !c.is_numeric())
+    {
+        let rest = parts[at].text.split_off(sign);
+        let digits = rest.find(char::is_numeric).unwrap_or(rest.len());
+        let (sign, digits) = rest.split_at(digits);
+        let new = [("literal", sign), ("fractionalSecond", digits)];
+        let new = new.map(|(kind, text)| DatePart { kind, text: text.to_owned() });
+        parts.splice(at + 1..at + 1, new);
+    }
+    parts
+}
+
+type LocalDate = ZonedDateTime<Iso, TimeZoneInfo<icu_time::zone::models::AtTime>>;
+
+/// Finds out whether a formatter counts hours to 12 or to 24.
+fn hour_cycle_of(
+    formatter: &DateTimeFormatter<CompositeFieldSet>,
+    wanted: Option<IcuHourCycle>,
+) -> Option<IcuHourCycle> {
+    if let Some(wanted @ (IcuHourCycle::H11 | IcuHourCycle::H12 | IcuHourCycle::H23)) = wanted {
+        return Some(wanted);
+    }
+    let date = Date::try_new_iso(2000, 1, 1).ok()?;
+    let time = Time::try_new(15, 0, 0, 0).ok()?;
+    let zone = TimeZone::UNKNOWN.without_offset().at_date_time(DateTime { date, time });
+    let parts = write_parts(formatter, &ZonedDateTime { date, time, zone });
+    let has_half_days = parts.iter().any(|part| part.kind == "dayPeriod");
+    Some(if has_half_days { IcuHourCycle::H12 } else { IcuHourCycle::H23 })
+}
+
+/// Whether a language writes the 2nd of March with zeros when a page asks for plain numbers.
+/// `None` means that ICU already does it like other browsers.
+fn starts_numbers_with_zero(locale: &Locale) -> Option<bool> {
+    let region = locale.id.region.as_ref().map(|region| region.as_str());
+    match (locale.id.language.as_str(), region) {
+        ("de" | "es" | "nl" | "pl" | "ja" | "ko" | "zh" | "cs" | "sk" | "da" | "fi" | "nb" | "no"
+        | "nn" | "hr" | "sl" | "el" | "th", _) => Some(false),
+        ("tr", _) | ("en", Some("CA")) => Some(true),
+        _ => None,
+    }
+}
+
+/// The name of the computer's time zone.
+fn system_time_zone() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(feature = "system-time-zone")]
+        if let Ok(name) = iana_time_zone::get_timezone() {
+            return name;
+        }
+        "UTC".to_owned()
+    })
+}
+
+fn date_parts(
+    dtf: &DateTimeFormat,
+    timestamp: f64,
+    context: &mut Context,
+) -> JsResult<Vec<DatePart>> {
     // PartitionDateTimePattern ( dtf, x ) step 1:
     // 1. Let x be TimeClip(x).
     let x = time_clip(timestamp);
@@ -910,8 +1073,19 @@ pub(crate) fn format_timestamp_with_dtf(
         time: dt.time,
         zone: tz_info_at_time,
     };
-    let result = dtf.formatter.format(&zdt).to_string();
-    Ok(JsString::from(result).into())
+    let mut parts = write_parts(&dtf.formatter, &zdt);
+    if let Some(has_zeros) = dtf.has_zeros {
+        for part in &mut parts {
+            if matches!(part.kind, "day" | "month") {
+                if !has_zeros && part.text.len() == 2 && part.text.starts_with('0') {
+                    part.text.remove(0);
+                } else if has_zeros && part.text.len() == 1 {
+                    part.text.insert(0, '0');
+                }
+            }
+        }
+    }
+    Ok(parts)
 }
 
 fn date_time_style_format(
@@ -951,6 +1125,13 @@ fn best_fit_date_time_format(format_options: &FormatOptions) -> JsResult<Composi
     builder.date_fields = format_options.to_date_fields();
     builder.time_precision = format_options.to_time_fields();
     builder.zone_style = format_options.to_zone_style();
+    // These two only fit with some fields, and the builder refuses what isn't used.
+    if format_options.has_full_year() {
+        builder.year_style = Some(YearStyle::Full);
+    }
+    if format_options.has_two_digits() {
+        builder.alignment = Some(Alignment::Column);
+    }
     builder
         .build_composite()
         .map_err(|e| JsNativeError::range().with_message(e.to_string()).into())

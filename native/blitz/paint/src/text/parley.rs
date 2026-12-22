@@ -12,7 +12,7 @@ use crate::text_decorations::{
     ResolvedTextShadow, WinAscentCache, draw_line_text_shadows, flush_line_decorations,
     resolve_decoration_entry,
 };
-use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
+use crate::FONT_EMBOLDEN_ENABLED;
 
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
@@ -396,6 +396,7 @@ pub(crate) fn draw_text_selection(
     transform: Affine,
     selection_start: usize,
     selection_end: usize,
+    highlight: Color,
 ) {
     let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
@@ -406,7 +407,7 @@ pub(crate) fn draw_text_selection(
         scene.fill(
             Fill::NonZero,
             transform,
-            SELECTION_COLOR,
+            highlight,
             None,
             &rect,
             AntiAliasing::Enabled,

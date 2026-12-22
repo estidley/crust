@@ -132,16 +132,26 @@ impl AnimationDriver {
     /// Run after the style traversal: collect the events for the animations and
     /// transitions which the traversal canceled or created (those created with no delay
     /// start in this same frame), drop the sets which are done with, and return the
-    /// frame's events in the order they are to be dispatched in.
-    pub(super) fn finish(self, document: &BaseDocument) -> Vec<DomEvent> {
+    /// frame's events in the order they are to be dispatched in. The second list has the elements
+    /// that still have the look of an animation that is gone: Stylo styles an element before it
+    /// finds out that one of its animations is canceled.
+    pub(super) fn finish(self, document: &BaseDocument) -> (Vec<DomEvent>, Vec<NodeId>) {
         let Self {
             now,
             timestamp,
             mut events,
             animation_counts,
         } = self;
+        let mut stale = Vec::new();
         let mut sets = document.animations.sets.write();
         for (key, set) in sets.iter_mut() {
+            if set
+                .animations
+                .iter()
+                .any(|animation| animation.state == AnimationState::Canceled)
+            {
+                stale.push(NodeId::from_u64(key.node.id() as u64));
+            }
             let mut set_events = SetEvents::new(key, timestamp, &mut events);
             let old_animation_count = animation_counts.get(key).copied().unwrap_or(0);
 
@@ -244,7 +254,7 @@ impl AnimationDriver {
             });
         }
 
-        events
+        (events, stale)
     }
 }
 

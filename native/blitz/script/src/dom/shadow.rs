@@ -20,6 +20,9 @@ pub(crate) fn register(context: &mut Context) {
         ("assign", 2, assign),
         ("changes", 0, changes),
         ("define", 1, define),
+        ("components", 2, components),
+        ("watch", 1, watch),
+        ("watched", 1, watched),
         ("sheet", 1, sheet),
         ("adopt", 2, adopt),
         ("origin", 1, origin),
@@ -161,6 +164,63 @@ fn define(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
         );
     }
     Ok(JsValue::undefined())
+}
+
+/// The custom elements at and below a node, shadow trees included, in the order of the page.
+/// With a name, only those that are called so.
+fn components(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let start = node_arg(args, 0)?;
+    let name = args.get(1).and_then(JsValue::as_string);
+    let name = name.map(|name| name.to_std_string_escaped());
+    let ctx = dom_ctx(context)?;
+    let mut found = Vec::new();
+    {
+        let doc = ctx.doc.borrow();
+        let mut next = vec![start];
+        while let Some(node_id) = next.pop() {
+            let Some(node) = doc.get_node(node_id) else {
+                continue;
+            };
+            let is_wanted = |own: &str| match &name {
+                Some(name) => own == name,
+                None => own.contains('-'),
+            };
+            if node.element_data().is_some_and(|el| is_wanted(&el.name.local)) {
+                found.push(node_id);
+            }
+            next.extend(node.dom_children().iter().rev());
+            next.extend(node.shadow_root());
+        }
+    }
+    wrap_all(found, context)
+}
+
+/// An observer wants to hear about changes at or below this node.
+fn watch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let node_id = node_arg(args, 0)?;
+    let ctx = dom_ctx(context)?;
+    if let Some(node) = ctx.doc.borrow_mut().get_node_mut(node_id) {
+        node.flags.insert(NodeFlags::IS_WATCHED);
+    }
+    Ok(JsValue::undefined())
+}
+
+/// The nodes at and above this one that observers were given.
+fn watched(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let node_id = node_arg(args, 0)?;
+    let ctx = dom_ctx(context)?;
+    let mut found = Vec::new();
+    {
+        let doc = ctx.doc.borrow();
+        let mut next = Some(node_id);
+        while let Some(node) = next.and_then(|node_id| doc.get_node(node_id)) {
+            if node.flags.contains(NodeFlags::IS_WATCHED) {
+                found.push(node.id);
+            }
+            next = node.dom_parent();
+        }
+    }
+    wrap_all(found, context)
 }
 
 fn sheet(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

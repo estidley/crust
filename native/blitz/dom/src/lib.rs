@@ -56,6 +56,7 @@ mod query_selector;
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)
 mod resolved_style;
+mod script_animation;
 /// Scrolling of nodes and the viewport, and scroll animations.
 mod scrolling;
 mod selection;
@@ -69,6 +70,7 @@ pub mod text;
 pub mod traversal;
 /// Versioned storage for the nodes of the DOM tree.
 mod tree;
+mod visibility;
 
 mod url;
 
@@ -108,6 +110,7 @@ pub use parley::FontContext;
 pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};
 pub use stylo::UserAgentStylesheet;
 pub use tree::NodeTree;
+pub use visibility::{Margin, Sighting};
 
 /// Convert a Blitz [`NodeId`] into a [`taffy::NodeId`] (which wraps a `u64`).
 #[inline]

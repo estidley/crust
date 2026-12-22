@@ -27,6 +27,8 @@ works in Chrome's place too.
 | `canvas` | Canvas drawing, down to the pixel |
 | `webgl` | WebGL 1 and 2: shapes, textures, framebuffers, errors and wrong calls |
 | `idb` | IndexedDB |
+| `formats` | How numbers, money, units and dates are written |
+| `surface` | Every name that scripts can find. It lists what Crust lacks |
 | `wasm` | WebAssembly |
 | `worker` | Workers |
 | `crypto` | Web Crypto (`crypto.subtle`): SHA, HMAC, AES-GCM, HKDF, PBKDF2, ECDSA, Ed25519, ECDH |

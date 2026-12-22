@@ -3,6 +3,7 @@
 
 mod feed;
 mod screen;
+mod source;
 
 use crate::bridge::Postman;
 use crate::canvas::sheet::{Picture, Pixels};
@@ -20,6 +21,7 @@ use boa_gc::{Finalize, Trace};
 use feed::{Feed, Reel};
 use screen::Screen;
 use serde_json::json;
+use source::{Desk, Slot};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,7 +40,8 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation as mf;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, IStream,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    IStream,
 };
 use windows_core::{BSTR, HSTRING, Interface, Result, implement};
 
@@ -130,8 +133,12 @@ pub async fn load(net: Arc<Net>, page: Url, room: u64, player: u64, address: Url
 
 /// One player. It can be used from any thread.
 pub struct Player {
+    number: u64,
     engine: mf::IMFMediaEngineEx,
     pub shared: Arc<Shared>,
+    postman: Postman,
+    /// Where it finds its next source, if a page makes that itself.
+    slot: Slot,
 }
 
 // SAFETY: Microsoft documents the media engine as free-threaded.
@@ -167,6 +174,8 @@ pub struct State {
     shown: Option<(u32, u32)>,
     /// Scripts want frames as they are, not as they're shown.
     whole: bool,
+    /// The page hands it over in pieces.
+    in_pieces: bool,
     pub frame: Option<Arc<Pixels>>,
     pub poster: Option<Arc<Pixels>>,
 }
@@ -239,9 +248,10 @@ impl Player {
             dropped: AtomicU64::new(0),
             shell,
         });
+        let slot = Slot::default();
         let ear = Ear {
             id,
-            postman,
+            postman: postman.clone(),
             shared: Arc::clone(&shared),
         };
         let ear: mf::IMFMediaEngineNotify = ear.into();
@@ -249,9 +259,11 @@ impl Player {
         let engine = unsafe {
             let maker = maker()?;
             let mut wishes = None;
-            mf::MFCreateAttributes(&raw mut wishes, 3)?;
+            mf::MFCreateAttributes(&raw mut wishes, 4)?;
             let wishes = wishes.ok_or_else(windows_core::Error::empty)?;
             wishes.SetUnknown(&mf::MF_MEDIA_ENGINE_CALLBACK, &ear)?;
+            let desk: mf::IMFMediaEngineExtension = Desk(Arc::clone(&slot)).into();
+            wishes.SetUnknown(&mf::MF_MEDIA_ENGINE_EXTENSION, &desk)?;
             let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
             wishes.SetUINT32(&mf::MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
             if let (false, Some(painter)) = (sound_only, PAINTER.as_ref()) {
@@ -271,7 +283,13 @@ impl Player {
         let thread = thread::Builder::new().name("crust-media".to_owned());
         let thread = thread.spawn(move || projector.run());
         thread.map_err(|_| windows_core::Error::empty())?;
-        Ok(Self { engine, shared })
+        Ok(Self {
+            number: id,
+            engine,
+            shared,
+            postman,
+            slot,
+        })
     }
 
     /// Ends it for good.
@@ -334,6 +352,25 @@ fn size_of(engine: &mf::IMFMediaEngineEx) -> Option<(u32, u32)> {
     (got.is_ok() && width > 0 && height > 0).then_some((width, height))
 }
 
+/// Windows' parts for media need COM on each thread that makes one.
+pub struct Com(bool);
+
+impl Com {
+    pub fn enter() -> Self {
+        // SAFETY: undone on the same thread, when this is dropped.
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: it worked in `enter`.
+            unsafe { CoUninitialize() }
+        }
+    }
+}
+
 /// Starts the part of Windows that plays things, and returns what makes players.
 fn maker() -> Result<mf::IMFMediaEngineClassFactory> {
     static STARTED: LazyLock<Result<()>> = LazyLock::new(|| {
@@ -342,7 +379,7 @@ fn maker() -> Result<mf::IMFMediaEngineClassFactory> {
     });
     STARTED.clone()?;
     let kind = &mf::CLSID_MFMediaEngineClassFactory;
-    // SAFETY: the window's thread has COM.
+    // SAFETY: the page's thread has COM.
     unsafe { CoCreateInstance(kind, None, CLSCTX_INPROC_SERVER) }
 }
 
@@ -627,6 +664,10 @@ fn player(arguments: &[JsValue]) -> JsResult<Arc<Player>> {
     Ok(Arc::clone(&handle.0))
 }
 
+fn number(arguments: &[JsValue], at: usize) -> u64 {
+    arguments.get_or_undefined(at).as_number().unwrap_or(0.0) as u64
+}
+
 fn word(arguments: &[JsValue], at: usize, context: &mut Context) -> JsResult<String> {
     let text = arguments.get_or_undefined(at).to_string(context)?;
     Ok(text.to_std_string_lossy())
@@ -634,8 +675,7 @@ fn word(arguments: &[JsValue], at: usize, context: &mut Context) -> JsResult<Str
 
 /// make(page, number, only sound, element): a player, or null if Windows has none.
 fn make(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let number = |at| arguments.get_or_undefined(at).as_number().unwrap_or(0.0) as u64;
-    let (page, id) = (number(0), number(1));
+    let (page, id) = (number(arguments, 0), number(arguments, 1));
     let sound_only = arguments.get_or_undefined(2).to_boolean();
     let document = document_of(context).ok_or_else(|| wrong("No document"))?;
     let mut document = document.borrow_mut();
@@ -735,6 +775,7 @@ fn act(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
                 let mut state = player.shared.lock();
                 state.address = address;
                 state.frame = None;
+                state.in_pieces = false;
                 Ok(())
             }
             _ => Ok(()),
@@ -852,7 +893,7 @@ fn frame(_: &JsValue, arguments: &[JsValue], _: &mut Context) -> JsResult<JsValu
     let pixels = state.frame.clone();
     let asked = arguments.get_or_undefined(1).to_boolean();
     let feed = state.now.as_ref();
-    let clean = feed.is_some_and(|feed| feed.own || feed.open && asked);
+    let clean = state.in_pieces || feed.is_some_and(|feed| feed.own || feed.open && asked);
     Ok(shown(
         pixels.map(|pixels| Rc::new(Picture { pixels, clean })),
     ))
@@ -861,7 +902,7 @@ fn frame(_: &JsValue, arguments: &[JsValue], _: &mut Context) -> JsResult<JsValu
 /// Adds the functions for `web/media.js` to an object.
 pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
     let media = JsObject::with_null_proto();
-    let all: [(&str, Work); 9] = [
+    let all: [(&str, Work); 13] = [
         ("make", make),
         ("get", get),
         ("set", set),
@@ -871,6 +912,10 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
         ("measure", measure),
         ("poster", poster),
         ("frame", frame),
+        ("takes", source::takes),
+        ("source", source::source),
+        ("direct", source::direct),
+        ("fill", source::fill),
     ];
     for (name, work) in all {
         let function = function(name, 0, work, context);

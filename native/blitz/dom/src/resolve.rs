@@ -94,6 +94,8 @@ impl BaseDocument {
             self.settle();
             return;
         }
+        let before = self.nodes.changes();
+        let changed = self.settled.is_none_or(|(changes, _)| changes != before);
         self.undisplayed_styles.get_mut().clear();
 
         self.resolve_scroll_animation();
@@ -106,6 +108,8 @@ impl BaseDocument {
 
         let root_node_id = self.root_element().id;
         debug_timer!(timer, feature = "log-phase-times");
+
+        self.update_placeholders();
 
         // Apply any device changes (viewport resize, zoom, color-scheme, etc)
         // accumulated since the last resolve as a single device rebuild.
@@ -183,6 +187,12 @@ impl BaseDocument {
             self.settled = None;
         } else {
             self.settle();
+        }
+        if self.layout_is_observed
+            && (changed || self.is_animating())
+            && let Some(listener) = &self.layout_listener
+        {
+            listener();
         }
 
         timer.print_times(&format!("Resolve({}): ", self.id()));

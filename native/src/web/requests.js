@@ -47,7 +47,7 @@
     };
     URL.revokeObjectURL = (address) => { blobs.delete(address); };
     const dataUrl = (blob) => `data:${blob.type || "application/octet-stream"};base64,${btoa(contents.get(blob))}`;
-    const blobContent = (address) => (blobs.has(address) ? dataUrl(blobs.get(address)) : address);
+    const blobContent = (address) => (blobs.get(address) instanceof Blob ? dataUrl(blobs.get(address)) : address);
     add("FileReader", class FileReader extends EventTarget {
         readyState = 0;
         result = null;

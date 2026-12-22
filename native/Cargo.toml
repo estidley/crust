@@ -1,18 +1,19 @@
 # Its own workspace, because it replaces parts of Blitz and Boa with the changed
 # copies next to it.
 [workspace]
-exclude = ["blitz", "boa"]
+exclude = ["blitz", "boa", "taffy"]
 
 [package]
 name = "crust-native"
 description = "Crust, a web browser in which every part is Rust"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 publish = false
 
 [dependencies]
 blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false, features = ["floats", "parallel-construct", "scrollbars", "svg", "system-fonts", "text-transform-icu", "woff"] }
 blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
+blitz-paint = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
 blitz-shell = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
 blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
 blitz-vibey-script = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false }
@@ -21,7 +22,7 @@ addr = "0.15"
 anyrender = "0.16"
 anyrender_vello = "0.17"
 base64 = "0.22"
-boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled"] }
+boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled", "system-time-zone"] }
 boa_gc = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
 bytes = "1"
 color = "0.3"
@@ -69,7 +70,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_OpenGL",
+    "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -92,6 +95,8 @@ blitz-vibey-script = { path = "blitz/script" }
 
 # What draws the window, with only the shaders that Crust uses.
 [patch.crates-io]
+# How boxes are laid out, with room for items that hide what overflows.
+taffy = { path = "taffy" }
 anyrender_vello = { path = "vello-window" }
 
 [profile.release]

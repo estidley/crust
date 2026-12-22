@@ -8,7 +8,6 @@ use crate::{
     Context, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue, Module,
     builtins::promise::{PromiseCapability, ResolvingFunctions},
     environments::EnvironmentStack,
-    error::RuntimeLimitError,
     object::JsFunction,
     realm::Realm,
     script::Script,
@@ -663,10 +662,12 @@ impl Vm {
 
         // Go to handler location.
         frame.pc = u32::from(catch_address);
+        frame.environments.truncate(environment_sp as usize);
 
-        self.frame_mut()
-            .environments
-            .truncate(environment_sp as usize);
+        // What was pushed for calls that never happened isn't needed anymore. A handler inside of
+        // an expression always throws again, so nothing below it is missed either.
+        let registers_end = frame.rp as usize + frame.code_block.register_count as usize;
+        self.stack.stack.truncate(registers_end);
 
         true
     }
@@ -938,6 +939,8 @@ impl Context {
             }
 
             if exit_early {
+                let frame = self.vm.frames.last().expect("frame must exist");
+                self.vm.stack.truncate_to_frame(frame);
                 return ControlFlow::Break(CompletionRecord::Throw(
                     self.vm
                         .pending_exception
@@ -1024,6 +1027,14 @@ impl Context {
 
     /// Checks if we haven't exceeded the defined runtime limits.
     pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
+        // Scripts can catch this in every browser, and some count on it.
+        #[cold]
+        fn too_deep() -> JsError {
+            JsNativeError::range()
+                .with_message("Maximum call stack size exceeded")
+                .into()
+        }
+
         // Must throw if the number of recursive calls exceeds the defined limit.
         //
         // `host_call_depth` accounts for nested host calls that re-enter the VM by invoking
@@ -1031,11 +1042,14 @@ impl Context {
         // Subtract 1 to exclude the dummy frame at index 0.
         let recursion_depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
         if self.vm.runtime_limits.recursion_limit() <= recursion_depth {
-            return Err(RuntimeLimitError::Recursion.into());
+            return Err(too_deep());
+        }
+        if self.vm.runtime_limits.is_thread_stack_full() {
+            return Err(too_deep());
         }
         // Must throw if the stack size exceeds the defined maximum length.
         if self.vm.runtime_limits.stack_size_limit() <= self.vm.stack.stack.len() {
-            return Err(RuntimeLimitError::StackSize.into());
+            return Err(too_deep());
         }
 
         Ok(())

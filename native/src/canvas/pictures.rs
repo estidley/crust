@@ -3,7 +3,8 @@
 use super::sheet::{Picture, Pixels};
 use blitz_dom::BaseDocument;
 use blitz_dom::node::ImageData;
-use image::{ImageReader, Limits};
+use image::imageops::{self, FilterType};
+use image::{ImageReader, Limits, RgbaImage};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::rc::Rc;
@@ -102,17 +103,7 @@ pub fn decode(file: &[u8]) -> Option<Pixmap> {
         .with_guessed_format()
         .ok()?;
     if reader.format().is_none() {
-        // A drawing can name other pictures. Without this, they could come from the user's disk.
-        let image_href = usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _, _| None),
-            ..usvg::ImageHrefResolver::default()
-        };
-        let sources = usvg::Resolvers {
-            image_href,
-            ..usvg::Resolvers::default()
-        };
-        let tree = usvg::Tree::from_data(file, &usvg::Options::default(), &sources);
-        return render(&tree.ok()?);
+        return render(&drawing(file)?);
     }
     let mut limits = Limits::default();
     limits.max_alloc = Some(MOST_BYTES);
@@ -120,6 +111,47 @@ pub fn decode(file: &[u8]) -> Option<Pixmap> {
     let picture = reader.decode().ok()?.into_rgba8();
     let (width, height) = picture.dimensions();
     premultiplied(picture.as_raw(), width, height)
+}
+
+/// Reads a picture that is made of shapes.
+fn drawing(file: &[u8]) -> Option<usvg::Tree> {
+    // A drawing can name other pictures. Without this, they could come from the user's disk.
+    let image_href = usvg::ImageHrefResolver {
+        resolve_string: Box::new(|_, _, _| None),
+        ..usvg::ImageHrefResolver::default()
+    };
+    let sources = usvg::Resolvers {
+        image_href,
+        ..usvg::Resolvers::default()
+    };
+    usvg::Tree::from_data(file, &usvg::Options::default(), &sources).ok()
+}
+
+/// Reads a picture file as an icon of at most `side` by `side` pixels.
+pub fn decode_icon(file: &[u8], side: u32) -> Option<Pixmap> {
+    let fit = |width: f32, height: f32| {
+        let scale = side as f32 / width.max(height);
+        let pixels = |length: f32| (length * scale).round().max(1.0) as u32;
+        Some((scale, IntSize::from_wh(pixels(width), pixels(height))?))
+    };
+    if image::guess_format(file).is_err() {
+        // Drawn at this size it stays sharp, and it can't ask for a huge amount of memory.
+        let tree = drawing(file)?;
+        let (scale, size) = fit(tree.size().width(), tree.size().height())?;
+        let mut pixels = Pixmap::new(size.width(), size.height())?;
+        let transform = Transform::from_scale(scale, scale);
+        resvg::render(&tree, transform, &mut pixels.as_mut());
+        return Some(pixels);
+    }
+    let pixels = decode(file)?;
+    let (width, height) = (pixels.width(), pixels.height());
+    if width.max(height) <= side {
+        return Some(pixels);
+    }
+    let (_, size) = fit(width as f32, height as f32)?;
+    let large = RgbaImage::from_raw(width, height, pixels.take())?;
+    let small = imageops::resize(&large, size.width(), size.height(), FilterType::Triangle);
+    Pixmap::from_vec(small.into_raw(), size)
 }
 
 /// The size of a drawing when nothing else says how large it should be.

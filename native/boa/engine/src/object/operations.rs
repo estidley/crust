@@ -437,6 +437,7 @@ impl JsObject {
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
         //                  that throws on call.
 
+        let height = context.vm.stack.stack.len();
         context.vm.stack.push(this.clone()); // this
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
@@ -444,7 +445,11 @@ impl JsObject {
 
         // 3. Return ? F.[[Call]](V, argumentsList).
         let frame_index = context.vm.frames.len();
-        if self.__call__(argument_count).resolve(context)? {
+        let is_done = self.__call__(argument_count).resolve(context);
+        if is_done.is_err() {
+            context.vm.stack.stack.truncate(height);
+        }
+        if is_done? {
             return Ok(context.vm.stack.pop());
         }
 
@@ -486,6 +491,7 @@ impl JsObject {
         // 1. If newTarget is not present, set newTarget to F.
         let new_target = new_target.unwrap_or(self);
 
+        let height = context.vm.stack.stack.len();
         context.vm.stack.push(JsValue::undefined());
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
@@ -496,7 +502,11 @@ impl JsObject {
         // 3. Return ? F.[[Construct]](argumentsList, newTarget).
         let frame_index = context.vm.frames.len();
 
-        if self.__construct__(argument_count).resolve(context)? {
+        let is_done = self.__construct__(argument_count).resolve(context);
+        if is_done.is_err() {
+            context.vm.stack.stack.truncate(height);
+        }
+        if is_done? {
             let result = context.vm.stack.pop();
             return Ok(result
                 .as_object()
@@ -1284,9 +1294,17 @@ impl JsObject {
 
         // 3. Let fields be the value of constructor.[[Fields]].
         // 4. For each element fieldRecord of fields, do
-        for field_record in constructor_function.get_fields() {
-            // a. Perform ? DefineField(O, fieldRecord).
-            self.define_field(field_record, context)?;
+        // The class can't stay borrowed: what a field starts with may change the class itself.
+        drop(constructor_function);
+        for index in 0.. {
+            let field_record = constructor
+                .downcast_ref::<OrdinaryFunction>()
+                .and_then(|function| function.get_fields().get(index).cloned());
+            let Some(field_record) = field_record else {
+                break;
+            };
+            // a. Perform ? DefineField(O, fieldRecord).
+            self.define_field(&field_record, context)?;
         }
 
         // 5. Return unused.

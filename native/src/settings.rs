@@ -631,7 +631,78 @@ pub struct PasswordEntry {
     pub id: String,
     pub site: String,
     pub username: String,
+    #[serde(with = "sealed")]
     pub password: String,
+}
+
+/// Keeps a text in `settings.json` so that only this Windows account can read it.
+mod sealed {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize as _, Deserializer, Serializer, ser::Error as _};
+
+    const MARK: &str = "dpapi:";
+
+    fn parts(text: &str) -> Option<Vec<u8>> {
+        STANDARD.decode(text.strip_prefix(MARK)?).ok()
+    }
+
+    pub fn serialize<S: Serializer>(text: &str, to: S) -> Result<S::Ok, S::Error> {
+        // What this account couldn't open stays as it was, for the one that can.
+        if parts(text).is_some() {
+            return to.serialize_str(text);
+        }
+        let sealed = turn(text.as_bytes(), true)
+            .ok_or_else(|| S::Error::custom("Windows couldn't encrypt a password"))?;
+        to.serialize_str(&format!("{MARK}{}", STANDARD.encode(sealed)))
+    }
+
+    /// Reads texts from before they were encrypted, too.
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+        let text = String::deserialize(from)?;
+        let open = parts(&text).and_then(|sealed| turn(&sealed, false));
+        Ok(open
+            .and_then(|open| String::from_utf8(open).ok())
+            .unwrap_or(text))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn turn(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+        };
+
+        let quiet = CRYPTPROTECT_UI_FORBIDDEN;
+        let from = CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(data.len()).ok()?,
+            pbData: data.as_ptr().cast_mut(),
+        };
+        let mut to = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: null_mut(),
+        };
+        // SAFETY: Windows only reads `from`, and `to` is its own memory of the
+        // length it says, which is copied before it is given back.
+        unsafe {
+            let worked = if seal {
+                CryptProtectData(&from, null(), null(), null(), null(), quiet, &mut to)
+            } else {
+                CryptUnprotectData(&from, null_mut(), null(), null(), null(), quiet, &mut to)
+            };
+            if worked == 0 {
+                return None;
+            }
+            let turned = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
+            LocalFree(to.pbData.cast());
+            Some(turned)
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn turn(_: &[u8], _: bool) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -771,7 +842,7 @@ impl Store {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-        Self {
+        let store = Self {
             folder,
             state: Mutex::new(State {
                 settings,
@@ -779,7 +850,13 @@ impl Store {
                 release: ReleaseStatus::Unchecked,
                 notice: None,
             }),
+        };
+        // Older versions kept passwords as plain text. Writing them encrypts them.
+        let settings = store.settings();
+        if !settings.passwords.is_empty() {
+            store.save_settings(&settings);
         }
+        store
     }
 
     pub fn settings(&self) -> Settings {
@@ -881,8 +958,15 @@ impl Store {
         let dir = PathBuf::from(&settings.downloads.location);
         fs::create_dir_all(&dir).map_err(|e| format!("Could not access folder: {e}"))?;
         let path = dir.join("crust-passwords.json");
+        let passwords = settings.passwords.iter().map(|entry| {
+            serde_json::json!({
+                "site": entry.site,
+                "username": entry.username,
+                "password": entry.password,
+            })
+        });
         let payload = serde_json::json!({
-            "passwords": settings.passwords,
+            "passwords": passwords.collect::<Vec<_>>(),
             "autofill": settings.autofill,
         });
         let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
@@ -1239,6 +1323,22 @@ mod tests {
         let json_path = store.export_passwords_json().unwrap();
         let json = fs::read_to_string(json_path).unwrap();
         assert!(json.contains("\"username\": \"alice\""));
+        assert!(json.contains("\"password\": \"secret,1\""));
+
+        // The settings themselves never hold it as it is, and open again.
+        let file = dir.join("settings.json");
+        let kept = fs::read_to_string(&file).unwrap();
+        assert!(kept.contains("dpapi:") && !kept.contains("secret,1"));
+        let again = Store::open(Some(&dir)).settings().passwords;
+        assert_eq!(again[0].password, "secret,1");
+
+        // Plain ones from older versions are encrypted when Crust starts.
+        let from = kept.find("dpapi:").unwrap();
+        let to = from + kept[from..].find('"').unwrap();
+        fs::write(&file, format!("{}old one{}", &kept[..from], &kept[to..])).unwrap();
+        let old = Store::open(Some(&dir)).settings().passwords;
+        assert_eq!(old[0].password, "old one");
+        assert!(!fs::read_to_string(&file).unwrap().contains("old one"));
 
         let _ = fs::remove_dir_all(&dir);
     }

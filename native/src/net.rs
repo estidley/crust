@@ -21,7 +21,10 @@ use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Crust/0.1";
+/// Sites that don't know a browser send it a version for old ones, which is bigger and slower.
+/// Like most browsers, Crust therefore also names one that sites know.
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Crust/0.1";
 const PER_SITE: usize = 8;
 /// Scripts stop the window while they wait, so they can't wait long.
 const SCRIPT_WAIT: Duration = Duration::from_secs(10);
@@ -598,7 +601,7 @@ impl Parts {
 impl NetProvider for Parts {
     fn fetch(&self, doc_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
         let (net, page) = (Arc::clone(&self.net), self.page.clone());
-        let postman = self.postman.clone();
+        let (postman, caller) = (self.postman.clone(), self.postman.clone());
         let cache = Arc::clone(&self.cache);
         self.net.runtime.spawn(async move {
             let signal = request.signal.take();
@@ -650,7 +653,10 @@ impl NetProvider for Parts {
                         Err(error) => handler.error(address.clone(), error.clone()),
                     }
                 }
-                net.waker.wake(doc_id);
+                match &caller {
+                    Some(page) => page.wake(),
+                    None => net.waker.wake(doc_id),
+                }
                 if first && let Some((postman, msg)) = news {
                     postman.say(msg);
                 }
@@ -671,7 +677,10 @@ impl NetProvider for Parts {
                     Err(error) => handler.error(address.clone(), error.to_string()),
                 }
             }
-            net.waker.wake(doc_id);
+            match &caller {
+                Some(page) => page.wake(),
+                None => net.waker.wake(doc_id),
+            }
             // Scripts hear about it last, so that they find it on the page.
             if let Some((postman, news)) = news {
                 postman.say(news);

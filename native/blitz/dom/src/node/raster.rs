@@ -4,21 +4,22 @@
 use blitz_traits::net::Bytes;
 use linebender_resource_handle::Blob;
 use std::{
+    cell::{Cell, RefCell},
     io::Cursor,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
 /// How long pixels are kept after the picture was last painted, so that scrolling back is fast.
 const KEPT: Duration = Duration::from_secs(2);
 
-/// The number of times anything was painted.
-static FRAME: AtomicU64 = AtomicU64::new(0);
-/// The pictures that have pixels at the moment.
-static DECODED: Mutex<Vec<Weak<Mutex<Pixels>>>> = Mutex::new(Vec::new());
+// Each thread paints its own documents.
+thread_local! {
+    /// The number of times anything was painted.
+    static FRAME: Cell<u64> = const { Cell::new(0) };
+    /// The pictures that have pixels at the moment.
+    static DECODED: RefCell<Vec<Weak<Mutex<Pixels>>>> = const { RefCell::new(Vec::new()) };
+}
 
 #[derive(Debug)]
 enum Pixels {
@@ -66,7 +67,7 @@ impl RasterImageData {
 
     /// The pixels in RGBA8 format, or nothing if the file is damaged.
     pub fn pixels(&self) -> Option<Blob<u8>> {
-        let now = FRAME.load(Ordering::Relaxed);
+        let now = FRAME.get();
         let mut pixels = lock(&self.pixels);
         if let Pixels::Waiting = *pixels {
             *pixels = match self.decode() {
@@ -77,7 +78,7 @@ impl RasterImageData {
                 },
                 None => Pixels::Broken,
             };
-            lock(&DECODED).push(Arc::downgrade(&self.pixels));
+            DECODED.with_borrow_mut(|all| all.push(Arc::downgrade(&self.pixels)));
         }
         match &mut *pixels {
             Pixels::Ready {
@@ -105,14 +106,14 @@ impl RasterImageData {
 
 /// Says that a frame was painted.
 pub fn frame_painted() {
-    FRAME.fetch_add(1, Ordering::Relaxed);
+    FRAME.set(FRAME.get() + 1);
     forget_unused_pixels();
 }
 
 /// Frees the pixels of pictures that haven't been on the screen for a while.
 pub fn forget_unused_pixels() {
-    let current = FRAME.load(Ordering::Relaxed);
-    let decoded = std::mem::take(&mut *lock(&DECODED));
+    let current = FRAME.get();
+    let decoded = DECODED.take();
     let mut kept: Vec<_> = decoded
         .into_iter()
         .filter(|picture| {
@@ -133,7 +134,7 @@ pub fn forget_unused_pixels() {
             keep
         })
         .collect();
-    lock(&DECODED).append(&mut kept);
+    DECODED.with_borrow_mut(|all| all.append(&mut kept));
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

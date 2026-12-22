@@ -68,6 +68,9 @@ pub struct ElementData {
     /// The element's parsed style attribute (used by stylo)
     pub style_attribute: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
 
+    /// The declarations of the animations that scripts started on the element
+    pub(crate) script_animation: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
+
     /// The declaration blocks of the element's presentational hints, built from its
     /// attributes when style matching first asks for them. Cleared when an attribute changes.
     pub(crate) presentational_hints: OnceLock<PresentationalHints>,
@@ -322,6 +325,7 @@ impl Clone for ElementData {
             attrs: self.attrs.clone(),
             is_focussable: self.is_focussable,
             style_attribute: self.style_attribute.clone(),
+            script_animation: None,
             special_data: self.special_data.clone(),
             background_images: self.background_images.clone(),
             mask_images: self.mask_images.clone(),
@@ -438,6 +442,7 @@ impl ElementData {
             attrs: Attributes::new(attrs),
             is_focussable: false,
             style_attribute: Default::default(),
+            script_animation: None,
             presentational_hints: OnceLock::new(),
             inline_layout_data: None,
             list_item_data: None,
@@ -475,6 +480,16 @@ impl ElementData {
             && data.has_attr(local_name!("checked"))
         {
             data.element_state.insert(ElementState::CHECKED);
+        }
+
+        let is_empty_field = matches!(&*data.name.local, "input" | "textarea")
+            && data.attr(local_name!("value")).is_none_or(str::is_empty);
+        if is_empty_field
+            && data
+                .attr(local_name!("placeholder"))
+                .is_some_and(|text| !text.is_empty())
+        {
+            data.element_state.insert(ElementState::PLACEHOLDER_SHOWN);
         }
 
         // The element state needs to be modified if the element can be disabled.

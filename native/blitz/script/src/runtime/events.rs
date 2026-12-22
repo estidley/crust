@@ -7,8 +7,9 @@ use boa_engine::{Context, JsError, JsResult, JsString, JsValue, js_string};
 
 use super::ScriptRuntime;
 use crate::dom::event::{EventRef, create_event, create_event_for_dom_event};
+use crate::dom::node::listener_options;
 use crate::dom::{dom_ctx, js_str, node_wrapper};
-use crate::state::{DomCtx, Listener};
+use crate::state::{DomCtx, Listener, ListenerMap};
 
 /// Report an unhandled JavaScript error: record it in the runtime state for the
 /// embedder to collect via
@@ -193,53 +194,70 @@ impl ScriptRuntime {
                 | "scroll"
                 | "scrollend"
         );
-        let has_shadows = ctx.doc.borrow().has_shadow_roots();
-        let (path, stays_inside) = if has_shadows {
-            ctx.doc.borrow().event_path(chain, composed)
-        } else {
-            (Vec::new(), false)
+        // Everything from the target to the document, each with the target as seen from there.
+        // Events that don't bubble also pass all of it on their way in.
+        let (path, reaches_window) = {
+            let doc = ctx.doc.borrow();
+            let root = doc.root_node().id;
+            let chain = doc.node_chain(chain[0]);
+            let (mut path, stays_inside) = if doc.has_shadow_roots() {
+                doc.event_path(&chain, composed)
+            } else {
+                let aim = chain[0];
+                (chain.into_iter().map(|id| (id, aim)).collect(), false)
+            };
+            let last = path[path.len() - 1].0;
+            let connected = last == root
+                || (!stays_inside && doc.get_node(last).is_some_and(|n| n.parent == Some(root)));
+            if connected && last != root {
+                path.push((root, path[path.len() - 1].1));
+            }
+            (path, connected && name != "load")
         };
-        let chain: Vec<NodeId> = match has_shadows {
-            true => path.iter().map(|(node_id, _)| *node_id).collect(),
-            false => chain.to_vec(),
-        };
-        let chain = chain.as_slice();
 
-        // Fast path: bail if no listener of this type could possibly be registered
-        let may_have_listeners = {
+        // Fast path: nobody listens, so there is no need for an event
+        let window = context.global_object();
+        let someone_listens = {
             let state = ctx.state.borrow();
-            let registry_hit = chain.iter().any(|node_id| {
-                state
-                    .node_listeners
-                    .get(node_id)
-                    .and_then(|map| map.get(name))
+            let registered = |map: Option<&ListenerMap>| {
+                map.and_then(|map| map.get(name))
                     .is_some_and(|listeners| !listeners.is_empty())
-            }) || state
-                .window_listeners
-                .get(name)
-                .is_some_and(|listeners| !listeners.is_empty());
-            // `on<event>` handlers can only exist on nodes that script has touched
-            // (i.e. nodes with a cached wrapper)
-            let wrapper_hit = chain
-                .iter()
-                .any(|node_id| state.node_wrappers.contains_key(node_id));
-            registry_hit || wrapper_hit
+            };
+            (reaches_window && registered(Some(&state.window_listeners)))
+                || path
+                    .iter()
+                    .any(|(node_id, _)| registered(state.node_listeners.get(node_id)))
         };
-        if !may_have_listeners {
-            return false;
+        if !someone_listens {
+            // `on<event>` handlers can only exist on nodes that scripts have touched
+            let mut touched: Vec<JsObject> = {
+                let state = ctx.state.borrow();
+                path.iter()
+                    .filter(|(node_id, aim)| bubbles || node_id == aim)
+                    .filter_map(|(node_id, _)| state.node_wrappers.get(node_id).cloned())
+                    .collect()
+            };
+            if reaches_window && bubbles {
+                touched.push(window.clone());
+            }
+            if !touched
+                .iter()
+                .any(|object| own_handler(object, &on_name, context).is_some())
+            {
+                return false;
+            }
         }
 
-        let target: JsValue = node_wrapper(&ctx, chain[0], context).into();
+        let target: JsValue = node_wrapper(&ctx, path[0].0, context).into();
         let event_obj = make_event(&ctx, &target, context);
         crate::dom::define_value(&event_obj, "composed", composed.into(), context);
         if let Some(event) = event_obj.downcast_ref::<EventRef>() {
-            event.origin.set(chain.first().copied());
+            event.origin.set(Some(path[0].0));
         }
 
         // `window.event`: the event being dispatched is readable from the global
         // object for the duration of the dispatch, for listeners written against
         // the old IE-style API (`window.event.keyCode`) rather than the argument.
-        let window = context.global_object();
         let previous_event = window
             .get(JsString::from("event"), context)
             .unwrap_or(JsValue::undefined());
@@ -251,62 +269,92 @@ impl ScriptRuntime {
                 .unwrap_or(false)
         };
 
+        // Inwards for the listeners that asked for it, then outwards for the others.
+        // `None` is the window.
+        let places = path.len() + usize::from(reaches_window);
+        let inwards = (0..places).rev().map(|index| (index, true));
+        let outwards = (0..places).map(|index| (index, false));
         let mut any_called = false;
-
-        'chain: for (index, &node_id) in chain.iter().enumerate() {
-            // Events that don't bubble still reach the hosts of the trees they are from.
-            let is_target = path
-                .get(index)
-                .map_or(index == 0, |(_, aim)| *aim == node_id);
-            if !bubbles && !is_target {
+        let mut aimed_at = Some(path[0].0);
+        for (index, capture) in inwards.chain(outwards) {
+            let place = path.get(index).copied();
+            let is_target = place.is_some_and(|(node_id, aim)| node_id == aim);
+            if !capture && !bubbles && !is_target {
                 continue;
             }
-            if let Some((_, aim)) = path.get(index) {
-                let aim: JsValue = node_wrapper(&ctx, *aim, context).into();
+            let place_id = place.map(|(node_id, _)| node_id);
+            let listeners: Vec<Listener> = listeners_at(&ctx, place_id, name, |listeners| {
+                let wanted = |listener: &&Listener| listener.capture == capture;
+                listeners.iter().filter(wanted).cloned().collect()
+            });
+            let object = match place_id {
+                Some(node_id) => ctx.state.borrow().node_wrappers.get(&node_id).cloned(),
+                None => Some(window.clone()),
+            };
+            let handler = (!capture)
+                .then(|| own_handler(object.as_ref()?, &on_name, context))
+                .flatten();
+            if listeners.is_empty() && handler.is_none() {
+                continue;
+            }
+
+            let current: JsValue = match place_id {
+                Some(node_id) => node_wrapper(&ctx, node_id, context).into(),
+                None => window.clone().into(),
+            };
+            let aim = place.map_or(path[path.len() - 1].1, |(_, aim)| aim);
+            if aimed_at != Some(aim) {
+                aimed_at = Some(aim);
+                let aim: JsValue = node_wrapper(&ctx, aim, context).into();
                 crate::dom::define_value(&event_obj, "target", aim, context);
             }
-            // Gather listeners for this node: `addEventListener` listeners plus
-            // an `on<event>` property handler (if any)
-            let mut callbacks: Vec<JsObject> = Vec::new();
-            {
-                let mut state = ctx.state.borrow_mut();
-                if let Some(listeners) = state
-                    .node_listeners
-                    .get_mut(&node_id)
-                    .and_then(|map| map.get_mut(name))
-                {
-                    callbacks.extend(listeners.iter().map(|l| l.callback.clone()));
-                    // `once` listeners are removed at dispatch time
-                    listeners.retain(|l| !l.once);
-                }
-            }
-            let wrapper = ctx.state.borrow().node_wrappers.get(&node_id).cloned();
-            if let Some(wrapper) = wrapper {
-                if let Ok(handler) = wrapper.get(on_name.clone(), context) {
-                    if let Some(handler) = handler.as_object() {
-                        if handler.is_callable() {
-                            callbacks.push(handler);
-                        }
+            let phase = match (is_target, capture) {
+                (true, _) => 2,
+                (false, true) => 1,
+                (false, false) => 3,
+            };
+            crate::dom::define_value(&event_obj, "currentTarget", current.clone(), context);
+            crate::dom::define_value(&event_obj, "eventPhase", phase.into(), context);
+
+            for listener in &listeners {
+                // An earlier listener may have taken this one away.
+                let still_there = listeners_at(&ctx, place_id, name, |listeners| {
+                    let found = listeners.iter().position(|other| {
+                        other.capture == capture
+                            && JsObject::equals(&other.callback, &listener.callback)
+                    });
+                    if let Some(found) = found.filter(|_| listener.once) {
+                        listeners.remove(found);
                     }
+                    found.is_some()
+                });
+                if !still_there {
+                    continue;
                 }
-            }
-
-            if callbacks.is_empty() {
-                continue;
-            }
-
-            let current_target: JsValue = node_wrapper(&ctx, node_id, context).into();
-            crate::dom::define_value(&event_obj, "currentTarget", current_target.clone(), context);
-
-            for callback in callbacks {
                 any_called = true;
-                if let Err(error) =
-                    callback.call(&current_target, &[event_obj.clone().into()], context)
-                {
+                let event = [event_obj.clone().into()];
+                if let Err(error) = listener.callback.call(&current, &event, context) {
                     report_js_error(&ctx, context, "event listener", &error);
                 }
                 if event_ref(&event_obj, &|event| event.stopped_immediate.get()) {
-                    break 'chain;
+                    break;
+                }
+            }
+            if let Some(handler) = handler
+                && !event_ref(&event_obj, &|event| event.stopped_immediate.get())
+            {
+                any_called = true;
+                match handler.call(&current, &[event_obj.clone().into()], context) {
+                    // `return false` is how these handlers stop what would happen next.
+                    Ok(answer) if answer.as_boolean() == Some(false) => {
+                        let _ = event_obj
+                            .get(js_string!("preventDefault"), context)
+                            .ok()
+                            .and_then(|stop| stop.as_object())
+                            .map(|stop| stop.call(&event_obj.clone().into(), &[], context));
+                    }
+                    Ok(_) => {}
+                    Err(error) => report_js_error(&ctx, context, "event listener", &error),
                 }
             }
 
@@ -315,45 +363,9 @@ impl ScriptRuntime {
             }
         }
 
-        let restore_event = |context: &mut Context| {
-            let window = context.global_object();
-            crate::dom::define_value(&window, "event", previous_event.clone(), context);
-        };
-
-        // Window-level listeners
-        if bubbles && !stays_inside && !event_ref(&event_obj, &|event| event.stopped.get()) {
-            let listeners: Vec<Listener> = {
-                let mut state = ctx.state.borrow_mut();
-                match state.window_listeners.get_mut(name) {
-                    Some(listeners) => {
-                        let cloned = listeners.clone();
-                        listeners.retain(|l| !l.once);
-                        cloned
-                    }
-                    None => Vec::new(),
-                }
-            };
-            if !listeners.is_empty() {
-                let global: JsValue = context.global_object().into();
-                crate::dom::define_value(&event_obj, "currentTarget", global.clone(), context);
-                for listener in listeners {
-                    any_called = true;
-                    if let Err(error) =
-                        listener
-                            .callback
-                            .call(&global, &[event_obj.clone().into()], context)
-                    {
-                        report_js_error(&ctx, context, "event listener", &error);
-                    }
-                    if event_ref(&event_obj, &|event| event.stopped_immediate.get()) {
-                        break;
-                    }
-                }
-            }
-        }
-
         crate::dom::define_value(&event_obj, "currentTarget", JsValue::null(), context);
-        restore_event(context);
+        crate::dom::define_value(&event_obj, "eventPhase", 0.into(), context);
+        crate::dom::define_value(&window, "event", previous_event, context);
 
         // Feed `preventDefault` / `stopPropagation` back into Blitz
         if event_ref(&event_obj, &|event| event.prevented.get()) {
@@ -439,6 +451,29 @@ impl ScriptRuntime {
     }
 }
 
+/// The `on<event>` handler of a node or the window.
+fn own_handler(object: &JsObject, on_name: &JsString, context: &mut Context) -> Option<JsObject> {
+    let handler = object.get(on_name.clone(), context).ok()?.as_object()?;
+    handler.is_callable().then_some(handler)
+}
+
+/// Works on the list of listeners of a node, or of the window for `None`.
+fn listeners_at<T: Default>(
+    ctx: &DomCtx,
+    node_id: Option<NodeId>,
+    name: &str,
+    work: impl FnOnce(&mut Vec<Listener>) -> T,
+) -> T {
+    let mut state = ctx.state.borrow_mut();
+    let map = match node_id {
+        Some(node_id) => state.node_listeners.get_mut(&node_id),
+        None => Some(&mut state.window_listeners),
+    };
+    map.and_then(|map| map.get_mut(name))
+        .map(work)
+        .unwrap_or_default()
+}
+
 pub(super) fn window_add_event_listener(
     _: &JsValue,
     args: &[JsValue],
@@ -455,16 +490,18 @@ pub(super) fn window_add_event_listener(
         return Ok(JsValue::undefined());
     };
 
+    let (capture, once) = listener_options(args.get(2), context)?;
+
     let mut state = ctx.state.borrow_mut();
     let listeners = state.window_listeners.entry(event_type).or_default();
     if !listeners
         .iter()
-        .any(|l| JsObject::equals(&l.callback, &callback))
+        .any(|l| JsObject::equals(&l.callback, &callback) && l.capture == capture)
     {
         listeners.push(Listener {
             callback,
-            capture: false,
-            once: false,
+            capture,
+            once,
         });
     }
     Ok(JsValue::undefined())
@@ -481,10 +518,11 @@ pub(super) fn window_remove_event_listener(
     let Some(callback) = args.get(1).and_then(|value| value.as_object()) else {
         return Ok(JsValue::undefined());
     };
+    let (capture, _) = listener_options(args.get(2), context)?;
 
     let mut state = ctx.state.borrow_mut();
     if let Some(listeners) = state.window_listeners.get_mut(&event_type) {
-        listeners.retain(|l| !JsObject::equals(&l.callback, &callback));
+        listeners.retain(|l| !(JsObject::equals(&l.callback, &callback) && l.capture == capture));
     }
     Ok(JsValue::undefined())
 }

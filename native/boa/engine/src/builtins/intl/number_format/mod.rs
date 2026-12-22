@@ -41,6 +41,7 @@ use crate::{
 use crate::{js_error, value::JsVariant};
 
 mod options;
+mod units;
 pub(crate) use options::*;
 
 #[cfg(test)]
@@ -134,24 +135,30 @@ unsafe impl Trace for NumberFormat {
 }
 
 impl NumberFormat {
-    /// [`FormatNumeric ( numberFormat, x )`][full] and [`FormatNumericToParts ( numberFormat, x )`][parts].
-    ///
-    /// The returned struct implements `Writable`, allowing to either write the number as a full
-    /// string or by parts.
+    /// [`FormatNumeric ( numberFormat, x )`][full].
     ///
     /// [full]: https://tc39.es/ecma402/#sec-formatnumber
-    /// [parts]: https://tc39.es/ecma402/#sec-formatnumbertoparts
-    pub(crate) fn format<'l>(
-        &'l self,
-        value: &'l mut Decimal,
-    ) -> FormattedNumber<'l, impl Writeable> {
-        // TODO: Missing support from ICU4X for Percent/Currency/Unit formatting.
+    pub(crate) fn format(&self, value: &mut Decimal) -> String {
         // TODO: Missing support from ICU4X for Scientific/Engineering notation.
 
+        let is_percent = matches!(self.unit_options, UnitFormatOptions::Percent);
+        if is_percent {
+            value.multiply_pow10(2);
+        }
         self.digit_options.format_fixed_decimal(value);
         value.apply_sign_display(self.sign_display);
 
-        self.formatter.format(value)
+        let number = self.formatter.format(value).write_to_string().into_owned();
+        match &self.unit_options {
+            UnitFormatOptions::Decimal => number,
+            UnitFormatOptions::Percent => units::percent(&self.locale, &number),
+            UnitFormatOptions::Currency { currency, display, sign } => {
+                units::money(&self.locale, &number, currency.as_str(), *display, *sign)
+            }
+            UnitFormatOptions::Unit { unit, display } => {
+                units::measure(&number, &unit.to_js_string().to_std_string_escaped(), *display)
+            }
+        }
     }
 }
 
@@ -354,33 +361,26 @@ impl NumberFormat {
 
         // 15. Let style be numberFormat.[[Style]].
         // 16. If style is "currency", then
-        let (min_fractional, max_fractional) = if unit_options.style() == Style::Currency {
-            // TODO: Missing support from ICU4X
+        // 18. Let notation be ? GetOption(options, "notation", string, « "standard", "scientific", "engineering", "compact" », "standard").
+        // 19. Set numberFormat.[[Notation]] to notation.
+        let notation = get_option(&options, js_string!("notation"), context)?.unwrap_or_default();
+
+        let (min_fractional, max_fractional) = match &unit_options {
             // a. Let currency be numberFormat.[[Currency]].
             // b. Let cDigits be CurrencyDigits(currency).
             // c. Let mnfdDefault be cDigits.
             // d. Let mxfdDefault be cDigits.
-            return Err(JsNativeError::typ().with_message("unimplemented").into());
-        } else {
+            UnitFormatOptions::Currency { currency, .. } if matches!(notation, NotationKind::Standard) => {
+                let digits = units::currency_digits(currency.as_str());
+                (digits, digits)
+            }
             // 17. Else,
-            (
-                // a. Let mnfdDefault be 0.
-                0,
-                // b. If style is "percent", then
-                if unit_options.style() == Style::Percent {
-                    // i. Let mxfdDefault be 0.
-                    0
-                } else {
-                    // c. Else,
-                    //    i. Let mxfdDefault be 3.
-                    3
-                },
-            )
+            //    a. Let mnfdDefault be 0.
+            //    b. If style is "percent", then let mxfdDefault be 0.
+            UnitFormatOptions::Percent | UnitFormatOptions::Currency { .. } => (0, 0),
+            //    c. Else, let mxfdDefault be 3.
+            _ => (0, 3),
         };
-
-        // 18. Let notation be ? GetOption(options, "notation", string, « "standard", "scientific", "engineering", "compact" », "standard").
-        // 19. Set numberFormat.[[Notation]] to notation.
-        let notation = get_option(&options, js_string!("notation"), context)?.unwrap_or_default();
 
         // 20. Perform ? SetNumberFormatDigitOptions(numberFormat, options, mnfdDefault, mxfdDefault, notation).
         let digit_options = DigitFormatOptions::from_options(
@@ -615,11 +615,18 @@ impl NumberFormat {
                         // 3. If value is not provided, let value be undefined.
                         let value = args.get_or_undefined(0);
 
+                        let value = value.to_primitive(context, PreferredType::Number)?;
+                        if !value.is_bigint()
+                            && let Some(text) = without_digits(value.to_number(context)?)
+                        {
+                            return Ok(text.into());
+                        }
+
                         // 4. Let x be ? ToIntlMathematicalValue(value).
-                        let mut x = to_intl_mathematical_value(value, context)?;
+                        let mut x = to_intl_mathematical_value(&value, context)?;
 
                         // 5. Return FormatNumeric(nf, x).
-                        Ok(js_string!(nf.borrow().data().format(&mut x).write_to_string()).into())
+                        Ok(js_string!(nf.borrow().data().format(&mut x)).into())
                     },
                     nf_clone,
                 ),
@@ -870,6 +877,17 @@ fn unwrap_number_format(nf: &JsValue, context: &mut Context) -> JsResult<JsObjec
     Err(JsNativeError::typ()
         .with_message("object was not an `Intl.NumberFormat` object")
         .into())
+}
+
+/// What stands for a number that has no digits. `Decimal` doesn't know those.
+pub(crate) fn without_digits(x: f64) -> Option<JsString> {
+    if x.is_nan() {
+        Some(js_string!("NaN"))
+    } else if x.is_infinite() {
+        Some(if x > 0.0 { js_string!("∞") } else { js_string!("-∞") })
+    } else {
+        None
+    }
 }
 
 /// Abstract operation [`ToIntlMathematicalValue ( value )`][spec].

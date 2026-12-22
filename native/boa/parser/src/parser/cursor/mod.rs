@@ -37,6 +37,9 @@ pub(super) struct Cursor<R> {
 
     /// Tracks the number of tagged templates that are currently being parsed.
     tagged_templates_count: u32,
+
+    /// Where the last `{ name = value }` was, which is only right in patterns.
+    last_cover: Option<LinearPosition>,
 }
 
 impl<R> Cursor<R>
@@ -51,7 +54,28 @@ where
             json_parse: false,
             identifier: 0,
             tagged_templates_count: 0,
+            last_cover: None,
         }
+    }
+
+    /// Whether there was a `super` after a place. If not, nothing after it has to be searched for one.
+    pub(super) fn had_super_since(&self, start: LinearPosition) -> bool {
+        self.buffered_lexer.had_super_since(start)
+    }
+
+    /// Whether there were private names so far.
+    pub(super) const fn had_private_names(&self) -> bool {
+        self.buffered_lexer.had_private_names()
+    }
+
+    /// Remembers that there is a `{ name = value }` here.
+    pub(super) fn set_cover(&mut self) {
+        self.last_cover = Some(self.linear_pos());
+    }
+
+    /// Whether there was a `{ name = value }` after a place.
+    pub(super) fn had_cover_since(&self, start: LinearPosition) -> bool {
+        self.last_cover.is_some_and(|last| last >= start)
     }
 
     /// Sets the goal symbol of the cursor to `Module`.

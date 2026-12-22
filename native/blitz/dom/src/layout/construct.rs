@@ -5,10 +5,14 @@ use stylo_taffy::CopyStyleGetters;
 
 use markup5ever::{QualName, local_name, ns};
 use parley::StyleProperty;
+use parley_web::TextEditor;
 use style::{
+    color::AbsoluteColor,
     computed_values::position::T as PositionProperty,
     data::ElementData as StyloElementData,
+    selector_parser::PseudoElement,
     shared_lock::StylesheetGuards,
+    stylist::RuleInclusion,
     values::{
         computed::{Content, ContentItem, Display, Float},
         specified::box_::{DisplayInside, DisplayOutside},
@@ -23,7 +27,7 @@ use crate::{
     layout::damage::{
         CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, sort_layout_children_by_order,
     },
-    node::{NodeFlags, NodeKind, SpecialElementData, TextInputData, TextLayout},
+    node::{NodeFlags, NodeKind, Placeholder, SpecialElementData, TextBrush, TextInputData, TextLayout},
     qual_name,
     text::parley::stylo_to_parley,
     traversal::iter_children_and_pseudos,
@@ -925,6 +929,8 @@ fn create_text_editor(
         .map(|s| stylo_to_parley::base_direction(s.clone_direction(), s.clone_unicode_bidi()))
         .unwrap_or(parley::BaseDirection::Auto);
 
+    let placeholder = placeholder_of(doc, input_element_id, is_multiline);
+    let node = &mut doc.nodes[input_element_id];
     let initial_text = if is_multiline {
         node.text_content()
     } else {
@@ -954,6 +960,81 @@ fn create_text_editor(
     text_input_data.set_wrap_width(None);
     let editor = &mut text_input_data.editor;
 
+    dress(editor, parley_style);
+    editor.set_alignment(alignment);
+    editor.set_base_direction(base_direction);
+
+    // This runs again when the `type` attribute changes, which is what masks or reveals the value.
+    editor
+        .driver(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx)
+        .set_masked(is_password);
+
+    text_input_data.placeholder = placeholder.map(|(text, style, color)| {
+        let mut editor = TextEditor::new(16.0);
+        editor.set_text(&text);
+        editor.set_scale(doc.viewport.scale());
+        dress(&mut editor, style);
+        editor.set_alignment(alignment);
+        editor.set_base_direction(base_direction);
+        Box::new(Placeholder {
+            text,
+            editor,
+            color,
+        })
+    });
+
+    // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
+    // layout knows its width.
+    if !is_multiline {
+        text_input_data.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+    }
+    if !doc.text_fields.contains(&input_element_id) {
+        doc.text_fields.push(input_element_id);
+    }
+}
+
+/// The text that a field shows while it is empty, with the style of its `::placeholder`.
+fn placeholder_of(
+    doc: &BaseDocument,
+    node_id: NodeId,
+    is_multiline: bool,
+) -> Option<(
+    String,
+    parley::TextStyle<'static, 'static, TextBrush>,
+    AbsoluteColor,
+)> {
+    let node = &doc.nodes[node_id];
+    let text = placeholder_text(node, is_multiline)?;
+    let own_style = node.primary_styles()?.clone();
+    let read_guard = doc.guard.read();
+    let style = doc.stylist.lazily_compute_pseudo_element_style::<BlitzNode>(
+        &StylesheetGuards::same(&read_guard),
+        BlitzNode(node),
+        &PseudoElement::Placeholder,
+        RuleInclusion::All,
+        &own_style,
+        false,
+        None,
+    )?;
+    let mut color = style.clone_color();
+    color.alpha *= style.clone_opacity();
+    Some((text, stylo_to_parley::style(node_id, &style), color))
+}
+
+pub(crate) fn placeholder_text(node: &Node, is_multiline: bool) -> Option<String> {
+    let text = node.attr(local_name!("placeholder"))?;
+    let text = if is_multiline {
+        text.replace("\r\n", "\n")
+    } else {
+        text.replace(['\r', '\n'], "")
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn dress(
+    editor: &mut TextEditor<TextBrush>,
+    parley_style: parley::TextStyle<'static, 'static, TextBrush>,
+) {
     let styles = editor.edit_styles();
     styles.retain(|_| false);
     styles.insert(StyleProperty::FontFamily(parley_style.font_family));
@@ -973,19 +1054,6 @@ fn create_text_editor(
         parley_style.white_space_collapse,
     ));
     styles.insert(StyleProperty::Brush(parley_style.brush));
-    editor.set_alignment(alignment);
-    editor.set_base_direction(base_direction);
-
-    // This runs again when the `type` attribute changes, which is what masks or reveals the value.
-    editor
-        .driver(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx)
-        .set_masked(is_password);
-
-    // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
-    // layout knows its width.
-    if !is_multiline {
-        editor.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
-    }
 }
 
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {

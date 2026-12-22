@@ -258,7 +258,10 @@
         },
     });
     define(nodeProto, {
-        cloneNode(deep = false) { return cloneWithShadows(this, deep); },
+        cloneNode(deep = false) {
+            const copy = cloneWithShadows(this, deep);
+            return definitions.size && !inert.has(rootOf(this)) ? wake(copy, deep) : copy;
+        },
         get assignedSlot() { return shadowRoots.size ? slotOf(this) : null; },
         getRootNode(options) {
             let root = rootOf(this);
@@ -266,16 +269,9 @@
             return root;
         },
     });
-    const rawImportNode = documentProto.importNode;
-    if (rawImportNode) {
-        define(documentProto, {
-            importNode(node, deep = false) {
-                const copy = rawImportNode.call(this, node, Boolean(deep));
-                if (deep) cloneShadowInto(node, copy);
-                return copy;
-            },
-        });
-    }
+    define(documentProto, {
+        importNode(node, deep = false) { return wake(cloneWithShadows(node, deep), deep); },
+    });
 
     // --- Style sheets that scripts make --------------------------------------
     // Each belongs to a <style> element that is in no document.

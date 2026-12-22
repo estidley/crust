@@ -113,7 +113,12 @@ class Handler(SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_POST(self):
-        self.echo_request()
+        if self.path == "/report":
+            # Too long for an address.
+            self.server.report(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            self.reply(b"ok")
+        else:
+            self.echo_request()
 
     do_PUT = do_DELETE = do_POST
 
@@ -294,6 +299,9 @@ def show(page, results):
     if len(results) < 2 or page == "speed":
         return
     ours, theirs = (results[name]["report"] for name in ("rust", "chrome"))
+    if page == "surface":
+        show_missing(ours, theirs)
+        return
     checks = list({**theirs, **ours})
     different = [check for check in checks if ours.get(check) != theirs.get(check)]
     print(f"  {len(checks) - len(different)} of {len(checks)} answers are the same")
@@ -301,6 +309,17 @@ def show(page, results):
         print(f"  {check}")
         print(f"    rust    {json.dumps(ours.get(check))[:300]}")
         print(f"    chrome  {json.dumps(theirs.get(check))[:300]}")
+
+
+def show_missing(ours, theirs):
+    """Lists the members that Chrome's objects have and Crust's don't."""
+    lacks = {thing: sorted(set(names) - set(ours.get(thing, []))) for thing, names in theirs.items()}
+    known = sum(map(len, theirs.values()))
+    missing = sum(map(len, lacks.values()))
+    print(f"  {known - missing} of {known} names are there ({(known - missing) / known:.1%})")
+    for thing, names in lacks.items():
+        if names:
+            print(f"  {thing}: {'all of ' if thing not in ours else ''}{' '.join(names)}")
 
 
 def main():

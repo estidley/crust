@@ -18,7 +18,9 @@ use windows_sys::Win32::Graphics::OpenGL::{
     wglGetCurrentContext, wglGetProcAddress, wglMakeCurrent,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WS_POPUP,
+};
 use windows_sys::w;
 
 type CreateContext = unsafe extern "system" fn(HDC, HGLRC, *const i32) -> HGLRC;
@@ -39,6 +41,17 @@ pub struct Wishes {
     pub stencil: bool,
     pub smooth: bool,
     pub premultiplied: bool,
+}
+
+/// Windows expects each thread that has a window to look at the messages for it.
+pub fn empty_queue() {
+    // SAFETY: a plain loop over this thread's own messages.
+    unsafe {
+        let mut message = std::mem::zeroed::<MSG>();
+        while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            DispatchMessageW(&message);
+        }
+    }
 }
 
 /// A window that nobody sees. OpenGL needs one to draw with.

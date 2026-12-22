@@ -1,0 +1,51 @@
+<!doctype html><html><head><title>Everything a script can reach</title><style>p { color: red }</style></head>
+<body><p id=p class="a b" data-x=1>text</p><pre id=o>scripts did not run</pre><script>
+// For every kind of object: the names of all its members, own and inherited.
+const names = (thing) => {
+    const all = new Set();
+    for (let at = Object(thing); at && at !== Object.prototype && at !== Function.prototype; at = Object.getPrototypeOf(at)) {
+        for (const name of Reflect.ownKeys(at)) all.add(typeof name === "symbol" ? `[${name.description}]` : name);
+    }
+    for (const name of ["constructor", "length", "name", "arguments", "caller", "prototype"]) if (typeof thing === "function") all.delete(name);
+    return [...all].filter((name) => !/^\d+$/.test(name)).sort();
+};
+const report = {};
+const look = (label, make) => { try { const thing = make(); report[label] = thing == null ? [] : names(thing); } catch (error) { report[label] = []; } };
+const globals = Object.getOwnPropertyNames(window).filter((name) => !/^(\d+|names|report|look|globals|p)$/.test(name));
+look("window", () => window);
+for (const name of globals) {
+    let value;
+    try { value = window[name]; } catch { continue; }
+    if (typeof value !== "function" || !/^[A-Z]/.test(name)) continue;
+    look(name + " (static)", () => value);
+    look(name, () => value.prototype);
+}
+for (const name of ["navigator", "location", "history", "screen", "performance", "crypto", "localStorage", "indexedDB", "caches", "visualViewport", "customElements", "CSS", "console", "speechSynthesis", "trustedTypes", "scheduler", "navigation", "Intl", "Math", "JSON", "Reflect", "Atomics"]) look(name, () => window[name]);
+for (const name of Object.getOwnPropertyNames(Intl)) if (typeof Intl[name] === "function") {
+    look(`Intl.${name} (static)`, () => Intl[name]);
+    look(`Intl.${name}`, () => Intl[name].prototype);
+}
+look("document", () => document);
+for (const tag of ["a", "area", "audio", "base", "blockquote", "body", "br", "button", "canvas", "col", "data", "datalist", "details", "dialog", "div", "embed", "fieldset", "form", "h1", "head", "hr", "html", "iframe", "img", "input", "label", "legend", "li", "link", "map", "meta", "meter", "object", "ol", "optgroup", "option", "output", "p", "picture", "pre", "progress", "q", "script", "select", "slot", "source", "span", "style", "table", "tbody", "td", "template", "textarea", "th", "time", "title", "tr", "track", "ul", "video", "x-y"]) look(`<${tag}>`, () => document.createElement(tag));
+for (const tag of ["svg", "path", "circle", "g", "text", "use"]) look(`<svg:${tag}>`, () => document.createElementNS("http://www.w3.org/2000/svg", tag));
+const p = document.getElementById("p");
+const things = {
+    classList: () => p.classList, style: () => p.style, "computed style": () => getComputedStyle(p), dataset: () => p.dataset, attributes: () => p.attributes,
+    attribute: () => p.attributes[0], children: () => document.body.children, childNodes: () => p.childNodes, "query result": () => document.querySelectorAll("p"),
+    text: () => p.firstChild, comment: () => document.createComment(""), fragment: () => document.createDocumentFragment(), "shadow root": () => document.createElement("div").attachShadow({ mode: "open" }),
+    range: () => document.createRange(), selection: () => getSelection(), rect: () => p.getBoundingClientRect(), rects: () => p.getClientRects(),
+    "style sheet": () => document.styleSheets[0], rules: () => document.styleSheets[0].cssRules, rule: () => document.styleSheets[0].cssRules[0],
+    "media query": () => matchMedia("(min-width: 1px)"), "tree walker": () => document.createTreeWalker(document), "node iterator": () => document.createNodeIterator(document),
+    implementation: () => document.implementation, fonts: () => document.fonts, "form elements": () => document.createElement("form").elements, options: () => document.createElement("select").options,
+    files: () => { const input = document.createElement("input"); input.type = "file"; return input.files; }, validity: () => document.createElement("input").validity,
+    headers: () => new Headers(), request: () => new Request("/"), response: () => new Response(""), "abort signal": () => new AbortController().signal, url: () => new URL("http://a/"),
+    "url params": () => new URLSearchParams(""), "form data": () => new FormData(), blob: () => new Blob([]), "xml request": () => new XMLHttpRequest(), "message channel": () => new MessageChannel(),
+    "canvas 2d": () => document.createElement("canvas").getContext("2d"), webgl: () => document.createElement("canvas").getContext("webgl"), webgl2: () => document.createElement("canvas").getContext("webgl2"),
+    "click event": () => new MouseEvent("click"), "key event": () => new KeyboardEvent("keydown"), "pointer event": () => new PointerEvent("pointerdown"), "wheel event": () => new WheelEvent("wheel"),
+    "input event": () => new InputEvent("input"), "custom event": () => new CustomEvent("x"), animation: () => p.animate([], 1), "time ranges": () => document.createElement("video").buffered,
+    observer: () => new MutationObserver(() => {}), "text track list": () => document.createElement("video").textTracks,
+};
+for (const [label, make] of Object.entries(things)) look(label, make);
+document.getElementById("o").textContent = Object.values(report).flat().length + " names";
+fetch("/report", { method: "POST", body: JSON.stringify(report) });
+</script></body></html>

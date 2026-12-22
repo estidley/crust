@@ -11,6 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 const MB_OK: u32 = 0x0000_0000;
@@ -65,7 +66,17 @@ unsafe extern "system" {
     fn SetFocus(hwnd: Hwnd) -> Hwnd;
     fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
     fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
-    fn GetActiveWindow() -> Hwnd;
+}
+
+/// Crust's window. Pages ask from other threads, where Windows doesn't know it.
+static OWNER: AtomicIsize = AtomicIsize::new(0);
+
+pub fn set_owner(window: isize) {
+    OWNER.store(window, Ordering::Relaxed);
+}
+
+fn owner() -> Hwnd {
+    OWNER.load(Ordering::Relaxed) as Hwnd
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -105,7 +116,7 @@ pub fn show_alert(origin: &str, message: &str) {
     let body = wide(message);
     unsafe {
         MessageBoxW(
-            GetActiveWindow(),
+            owner(),
             body.as_ptr(),
             caption.as_ptr(),
             MB_OK | MB_ICONINFORMATION | MB_TASKMODAL,
@@ -122,7 +133,7 @@ pub fn show_confirm(origin: &str, message: &str) -> bool {
     let body = wide(message);
     let rc = unsafe {
         MessageBoxW(
-            GetActiveWindow(),
+            owner(),
             body.as_ptr(),
             caption.as_ptr(),
             MB_OKCANCEL | MB_ICONQUESTION | MB_TASKMODAL,
@@ -157,7 +168,7 @@ pub fn show_prompt(origin: &str, message: &str, default: &str) -> Option<String>
         DialogBoxIndirectParamW(
             ptr::null_mut(),
             template.as_ptr(),
-            GetActiveWindow(),
+            owner(),
             prompt_proc,
             (&mut state as *mut PromptState) as isize,
         )
@@ -193,7 +204,7 @@ pub fn request_permission(origin: &str, permission: &str) -> &'static str {
         let body = wide(&format!("Allow {origin} to use your {permission}?"));
         let rc = unsafe {
             MessageBoxW(
-                GetActiveWindow(),
+                owner(),
                 body.as_ptr(),
                 caption.as_ptr(),
                 MB_YESNO | MB_ICONQUESTION | MB_TASKMODAL,

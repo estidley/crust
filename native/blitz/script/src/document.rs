@@ -315,6 +315,12 @@ impl ScriptDocument {
         self.runtime.next_timer_deadline()
     }
 
+    /// Whether nobody can see the document. Then there are no frames, and timers take longer.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.runtime.set_hidden(hidden);
+        self.arm_timer_thread();
+    }
+
     /// When the document next needs a frame (a [`poll`](Document::poll) and a style
     /// resolve) for something other than a timer, if it does: now if it has queued events
     /// to dispatch, and a frame interval from now if it is animating.

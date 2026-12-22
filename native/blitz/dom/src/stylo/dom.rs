@@ -324,7 +324,9 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Lang(_) => false,
             NonTSPseudoClass::CustomState(_) => false,
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
-            NonTSPseudoClass::PlaceholderShown => false,
+            NonTSPseudoClass::PlaceholderShown => self
+                .element_state()
+                .contains(ElementState::PLACEHOLDER_SHOWN),
             NonTSPseudoClass::ReadWrite => false,
             NonTSPseudoClass::ReadOnly => false,
             NonTSPseudoClass::MozTableBorderNonzero => false,
@@ -501,6 +503,16 @@ impl<'a> TElement for BlitzNode<'a> {
             .style_attribute
             .as_ref()
             .map(|f| f.borrow_arc())
+    }
+
+    /// The animations that scripts started. This level is made for other animations that don't
+    /// come from style sheets, but it's the right place: after the page's styles, and before
+    /// what the animations themselves do.
+    fn smil_override(&self) -> Option<ArcBorrow<'_, Locked<PropertyDeclarationBlock>>> {
+        self.element_data()?
+            .script_animation
+            .as_ref()
+            .map(|block| block.borrow_arc())
     }
 
     fn state(&self) -> ElementState {

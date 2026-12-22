@@ -3,6 +3,7 @@
 use crate::bridge::{Mail, Mailbox, Wish};
 use crate::internal;
 use crate::net::{Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web, same_site};
+use crate::pane::PageShell;
 use crate::settings::Store;
 use crate::shelf::Shelves;
 use crate::shields;
@@ -14,13 +15,14 @@ use blitz_html::HtmlProvider;
 use blitz_traits::events::{UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider, NavigationTarget};
 use blitz_traits::net::{Body, Method, Request, Url};
-use blitz_traits::shell::{ClipboardError, ShellProvider, Viewport};
+use blitz_traits::shell::{ShellProvider, Viewport};
+use blitz_traits::time::Timestamp;
 use blitz_vibey_script::ScriptDocument;
 use dioxus_native::SubDocumentAttr;
-use dioxus_native::winit::cursor::CursorIcon;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::task::Context;
@@ -42,7 +44,11 @@ const WEB: &str = concat!(
     include_str!("web/worker.js"),
     include_str!("web/lazy_apis.js"),
     include_str!("web/media.js"),
+    include_str!("web/source.js"),
     include_str!("web/kinds.js"),
+    include_str!("web/formats.js"),
+    include_str!("web/animate.js"),
+    include_str!("web/more.js"),
     "})();",
 );
 
@@ -58,11 +64,13 @@ const WORKER_WEB: &str = concat!(
     include_str!("web/lazy_apis.js"),
     "})();",
 );
-/// Pages run in Crust's own window, so a script that never ends has to be cut off.
+/// A script that never ends has to be cut off, so that its page can be used again.
 const MOST_LOOPS: u64 = 50_000_000;
 /// How deeply calls can nest, about the same as in Chrome. All of them together need
 /// up to 21 MB of the stack, which `build.rs` and `worker.rs` make big enough.
 const MOST_CALLS: usize = 10_000;
+/// What has to be left of the stack for a call: layout and other work that it asks for.
+const SPARE_STACK: usize = 8 << 20;
 /// How many values those calls can keep on the script engine's own stack.
 const MOST_VALUES: usize = 1 << 20;
 /// What one site may save, in bytes.
@@ -130,6 +138,11 @@ impl Picker {
         map.entry(tab).or_default().push(selector);
     }
 
+    pub fn has_hides(&self, tab: u64) -> bool {
+        let map = self.pending_hide.lock().expect("no panics while held");
+        map.contains_key(&tab)
+    }
+
     pub fn take_hides(&self, tab: u64) -> Vec<String> {
         let mut map = self.pending_hide.lock().expect("no panics while held");
         map.remove(&tab).unwrap_or_default()
@@ -141,6 +154,7 @@ impl Picker {
 pub struct Orders(pub UnboundedSender<(u64, Order)>);
 
 /// What a page needs from the window around it.
+#[derive(Clone)]
 pub struct Surroundings {
     pub net: Arc<Net>,
     pub shelves: Arc<Shelves>,
@@ -152,51 +166,6 @@ pub struct Surroundings {
     pub orders: Orders,
     pub tab: u64,
     pub turn: u64,
-}
-
-/// What a page may do with the window: everything but running it.
-struct PageShell {
-    window: Arc<dyn ShellProvider>,
-    /// The round in which it last asked for a new picture.
-    asked: AtomicU64,
-}
-
-/// Counts how often the window has looked at what it was asked for.
-static ROUND: AtomicU64 = AtomicU64::new(1);
-
-/// Lets pages ask for a new picture again.
-pub fn new_round() {
-    ROUND.fetch_add(1, Ordering::SeqCst);
-}
-
-impl ShellProvider for PageShell {
-    fn request_redraw(&self) {
-        // Scripts change pages thousands of times in a row. The first time is enough.
-        let round = ROUND.load(Ordering::SeqCst);
-        if self.asked.swap(round, Ordering::SeqCst) != round {
-            self.window.request_redraw();
-        }
-    }
-
-    fn set_cursor(&self, icon: Option<CursorIcon>) {
-        self.window.set_cursor(icon);
-    }
-
-    fn set_ime_enabled(&self, is_enabled: bool) {
-        self.window.set_ime_enabled(is_enabled);
-    }
-
-    fn set_ime_cursor_area(&self, x: f32, y: f32, width: f32, height: f32) {
-        self.window.set_ime_cursor_area(x, y, width, height);
-    }
-
-    fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
-        self.window.request_clipboard_text()
-    }
-
-    fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-        self.window.set_clipboard_text(text)
-    }
 }
 
 /// Follows links. It knows its own page, so a page can't pass for another one.
@@ -230,7 +199,46 @@ pub struct Loaded {
     pub worked: bool,
 }
 
-pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> Loaded {
+/// What the window has to know about a new page.
+pub struct Facts {
+    pub title: String,
+    pub icon: Option<Url>,
+    pub url: Url,
+    pub worked: bool,
+}
+
+/// How a page comes about.
+pub enum Start {
+    Visit(Box<Request>, Option<Url>),
+    /// The page at this address made Crust panic. This only says so.
+    Crashed(Url),
+}
+
+impl Start {
+    pub const fn url(&self) -> &Url {
+        match self {
+            Self::Visit(request, _) => &request.url,
+            Self::Crashed(url) => url,
+        }
+    }
+}
+
+/// Makes a page. It can't leave the thread it's made on.
+pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> (Page, Facts) {
+    let (request, from) = match start {
+        Start::Visit(request, from) => (*request, from),
+        Start::Crashed(url) => {
+            let text = message(
+                "This page crashed",
+                "Something on it was too much for Crust. Reload the page to try again.",
+            );
+            let (orders, tab, turn) = (around.orders.clone(), around.tab, around.turn);
+            let (page, facts) = build(url, &text, false, around, shell).await;
+            let title = facts.title.clone();
+            let _ = orders.0.send((tab, Order::Rename { turn, title }));
+            return (page, facts);
+        }
+    };
     let asked = request.url.clone();
     if asked.scheme() == "crust" {
         // Defense-in-depth: never let an external web/file origin navigate to internal `crust:` pages.
@@ -240,6 +248,7 @@ pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> 
                 &message("Blocked", "Web pages cannot open internal Crust pages."),
                 false,
                 around,
+                shell,
             )
             .await;
         }
@@ -258,21 +267,35 @@ pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> 
             .canonical_url
             .and_then(|u| Url::parse(&u).ok())
             .unwrap_or(asked);
-        return build(target_url, &reply.html, true, around).await;
+        return build(target_url, &reply.html, true, around, shell).await;
     }
     match around.net.visit(request, from).await {
-        Ok(reply) => build(reply.url.clone(), &as_html(&reply), true, around).await,
-        Err(error) => build(asked.clone(), &problem(&asked, &error), false, around).await,
+        Ok(reply) => build(reply.url.clone(), &as_html(&reply), true, around, shell).await,
+        Err(error) => {
+            build(
+                asked.clone(),
+                &problem(&asked, &error),
+                false,
+                around,
+                shell,
+            )
+            .await
+        }
     }
 }
 
-async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Loaded {
+async fn build(
+    url: Url,
+    html: &str,
+    worked: bool,
+    around: Surroundings,
+    shell: Arc<PageShell>,
+) -> (Page, Facts) {
     let Surroundings {
         net,
         picker,
         fonts,
         view,
-        shell,
         orders,
         tab,
         turn,
@@ -289,10 +312,6 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         Some(url.clone()),
         Some(mailbox.postman.clone()),
     );
-    let shell: Arc<dyn ShellProvider> = Arc::new(PageShell {
-        window: shell,
-        asked: AtomicU64::new(0),
-    });
     static PAGE_CSS: LazyLock<UserAgentStylesheet> =
         LazyLock::new(|| UserAgentStylesheet::parse(include_str!("web/page.css")));
     let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet(), PAGE_CSS.clone()];
@@ -305,7 +324,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         base_url: Some(url.to_string()),
         net_provider: Some(Arc::new(parts)),
         navigation_provider: Some(Arc::new(links)),
-        shell_provider: Some(Arc::clone(&shell)),
+        shell_provider: Some(shell),
         html_parser_provider: Some(Arc::new(HtmlProvider)),
         font_ctx: Some(fonts),
         ua_stylesheets,
@@ -380,13 +399,21 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         "deliverToken": &deliver_token,
     });
     prepare(&mut script, &about, MOST_LOOPS);
+    let layout_changed = Rc::new(Cell::new(false));
+    script.inner_mut().layout_listener = Some(Box::new({
+        let (layout_changed, postman) = (Rc::clone(&layout_changed), mailbox.postman.clone());
+        move || {
+            if !layout_changed.replace(true) {
+                postman.wake();
+            }
+        }
+    }));
     if !block_scripts {
         script.execute_scripts();
     }
 
     let mut page = Page {
         script,
-        shell,
         net,
         picker,
         highlighted: None,
@@ -394,9 +421,11 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
         url: url.clone(),
         mailbox,
         deliver_token,
+        layout_changed,
         clicked: None,
         title: String::new(),
         orders,
+        held: Some(Vec::new()),
         tab,
         turn,
     };
@@ -404,7 +433,7 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
     page.grant_wishes();
     page.report_errors();
     let icon = page.inner().favicon_url();
-    Loaded {
+    let facts = Facts {
         title: page.title.clone(),
         // Some pages have an empty icon, so that browsers don't ask for one.
         icon: icon
@@ -412,8 +441,8 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
             .filter(|icon| icon.scheme() != "data" || !icon.path().ends_with(',')),
         url,
         worked,
-        document: SubDocumentAttr::new(page),
-    }
+    };
+    (page, facts)
 }
 
 /// Generates an unpredictable per-context 128-bit secret authenticating
@@ -439,6 +468,16 @@ pub fn json_for_js(value: &Value) -> String {
 }
 
 /// Adds what the script engine lacks. `about` tells `web/` where it runs.
+/// The lowest address on this thread's stack at which a script may still call something.
+fn lowest_call() -> usize {
+    let (mut low, mut high) = (0, 0);
+    // SAFETY: both are places for one address.
+    unsafe {
+        windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high);
+    }
+    low + SPARE_STACK.min((high - low) / 4)
+}
+
 pub fn prepare(script: &mut ScriptDocument, about: &Value, most_loops: u64) {
     prepare_with(script, about, most_loops, WEB);
 }
@@ -453,6 +492,7 @@ fn prepare_with(script: &mut ScriptDocument, about: &Value, most_loops: u64, shi
     limits.set_loop_iteration_limit(most_loops);
     limits.set_recursion_limit(MOST_CALLS);
     limits.set_stack_size_limit(MOST_VALUES);
+    limits.set_lowest_stack_address(lowest_call());
     let about_js = json_for_js(about);
     script.eval(&format!(
         "globalThis.__crust = {{ ...{about_js}, agent: '{USER_AGENT}' }};\
@@ -502,9 +542,8 @@ fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
 }
 
 /// A page with its scripts, and Crust listening to what they do.
-struct Page {
+pub struct Page {
     script: ScriptDocument,
-    shell: Arc<dyn ShellProvider>,
     net: Arc<Net>,
     picker: Arc<Picker>,
     highlighted: Option<NodeId>,
@@ -512,15 +551,47 @@ struct Page {
     url: Url,
     mailbox: Mailbox,
     deliver_token: String,
+    /// Whether scripts that observe sizes and positions have to look again.
+    layout_changed: Rc<Cell<bool>>,
     /// When someone last clicked or typed in the page.
     clicked: Option<Instant>,
     title: String,
     orders: Orders,
+    /// Orders from before the page was in its tab.
+    held: Option<Vec<Order>>,
     tab: u64,
     turn: u64,
 }
 
 impl Page {
+    /// The time on the page's own clock.
+    pub fn now(&self) -> Timestamp {
+        self.script.clock_now()
+    }
+
+    /// The page is in its tab now, so its orders make sense to the window.
+    pub fn attached(&mut self) {
+        for order in self.held.take().into_iter().flatten() {
+            self.send(order);
+        }
+    }
+
+    /// Pages hear whether anybody can see them, and don't draw while nobody can.
+    pub fn set_shown(&mut self, shown: bool) {
+        self.script.set_hidden(!shown);
+        let token = json_for_js(&Value::String(self.deliver_token.clone()));
+        self.script
+            .eval(&format!("__crust_deliver({token},{{shown:{shown}}})"));
+    }
+
+    fn send(&mut self, order: Order) {
+        match &mut self.held {
+            Some(held) => held.push(order),
+            // This only fails while Crust is closing.
+            None => drop(self.orders.0.send((self.tab, order))),
+        }
+    }
+
     fn current_title(&self) -> String {
         let document = self.inner();
         // Drawings have titles too, so any title won't do.
@@ -595,8 +666,7 @@ impl Page {
             }
             _ => return,
         };
-        // This only fails while Crust is closing.
-        let _ = self.orders.0.send((self.tab, order));
+        self.send(order);
     }
 
     /// Script errors are normal on the web. They are shown only when asked for.
@@ -609,12 +679,18 @@ impl Page {
         }
     }
 
-    /// What puts the page in its tab gives it the window's own shell, which knows no rounds.
-    fn keep_shell(&mut self) {
-        let mut document = self.script.inner_mut();
-        if !Arc::ptr_eq(&document.shell_provider, &self.shell) {
-            document.set_shell_provider(Arc::clone(&self.shell));
+    /// Has scripts compare the sizes and positions they observe. Says whether they changed
+    /// anything.
+    fn report_layout(&mut self) -> bool {
+        // It's set again if what scripts do now moves something.
+        if !self.layout_changed.take() {
+            return false;
         }
+        let before = self.script.inner().changes();
+        let token = json_for_js(&Value::String(self.deliver_token.clone()));
+        self.script
+            .eval(&format!("__crust_deliver({token},{{layout:true}})"));
+        self.script.inner().changes() != before
     }
 
     fn after_scripts(&mut self) {
@@ -624,10 +700,7 @@ impl Page {
         if title != self.title {
             self.title.clone_from(&title);
             let turn = self.turn;
-            let _ = self
-                .orders
-                .0
-                .send((self.tab, Order::Rename { turn, title }));
+            self.send(Order::Rename { turn, title });
         }
     }
 }
@@ -666,10 +739,7 @@ impl Document for Page {
                             self.highlighted = Some(node_id);
                             let (selector, label) =
                                 selector_and_label(&self.script.inner(), node_id);
-                            let _ = self
-                                .orders
-                                .0
-                                .send((self.tab, Order::PickerHover { selector, label }));
+                            self.send(Order::PickerHover { selector, label });
                         }
                     }
                     return;
@@ -692,14 +762,11 @@ impl Document for Page {
                         && let Some(host) = shields::host_key(&self.url)
                     {
                         let (selector, label) = selector_and_label(&self.script.inner(), node_id);
-                        let _ = self.orders.0.send((
-                            self.tab,
-                            Order::PickerPicked {
-                                host,
-                                selector,
-                                label,
-                            },
-                        ));
+                        self.send(Order::PickerPicked {
+                            host,
+                            selector,
+                            label,
+                        });
                     }
                     return;
                 }
@@ -744,9 +811,9 @@ impl Document for Page {
                 .add_user_agent_stylesheet(UserAgentStylesheet::parse(&css));
             changed = true;
         }
-        self.keep_shell();
         blitz_dom::node::forget_unused_pixels();
         let ran = deliver(&mut self.mailbox, &mut self.script, &self.deliver_token)
+            | self.report_layout()
             | self.script.poll(context);
         if ran {
             self.after_scripts();
@@ -947,6 +1014,15 @@ mod tests {
             script.eval("const f = () => f(); f();");
             let errors = script.take_js_errors();
             assert_eq!(errors.len(), 1, "{errors:?}");
+            // It's an error like any other, so pages can go on after it.
+            script.eval("try { f(); } catch (error) { throw error instanceof RangeError ? error.message : 'no'; }");
+            let errors = script.take_js_errors();
+            assert!(
+                errors[0]
+                    .to_string()
+                    .contains("Maximum call stack size exceeded"),
+                "{errors:?}"
+            );
         };
         let thread = std::thread::Builder::new().stack_size(256 << 20);
         thread.spawn(work).unwrap().join().unwrap();
@@ -974,9 +1050,508 @@ mod tests {
             "document.createDocumentFragment() instanceof DocumentFragment",
             "document.body.hasAttributes() === false",
             "(document.body.id = 'b', document.body.attributes.getNamedItem('id').value) === 'b'",
+            "Object.prototype.toString.call(document.createRange()) === '[object Range]'",
+            "Object.prototype.toString.call([]) + navigator === '[object Array][object Navigator]'",
+            "'onerror' in document.body && 'onbeforeunload' in window && !('onbeforeunload' in document)",
+            "(document.body.ariaLabel = 'x', document.body.getAttribute('aria-label')) === 'x' && document.body.ariaBusy === null",
         ] {
             let answer = answer(code);
             assert!(answer.contains("true"), "{code}: {answer}");
+        }
+    }
+
+    /// A page of 800 by 600 that has been laid out, and then ran `code`.
+    fn page_with(markup: &str, code: &str) -> ScriptDocument {
+        static TOOLS: std::sync::Once = std::sync::Once::new();
+        TOOLS.call_once(crate::tools::give_to_pages);
+        let light = blitz_traits::shell::ColorScheme::Light;
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, light)),
+            ..DocumentConfig::default()
+        };
+        let mut script = ScriptDocument::from_markup(markup, config);
+        let about = json!({ "saved": {}, "web": true, "deliverToken": "x" });
+        prepare(&mut script, &about, MOST_LOOPS);
+        script.eval(code);
+        script.inner_mut().resolve_at_frame_time();
+        script
+    }
+
+    fn asked(script: &mut ScriptDocument, code: &str) -> String {
+        script.take_js_errors();
+        script.eval(&format!("throw String({code})"));
+        let said = script.take_js_errors().remove(0).to_string();
+        said.lines().next().unwrap_or_default().to_owned()
+    }
+
+    fn click(script: &mut ScriptDocument, x: f32, y: f32) {
+        use blitz_traits::events::{BlitzPointerEvent, BlitzPointerId, PointerCoords};
+        let pointer = BlitzPointerEvent {
+            id: BlitzPointerId::MOUSE,
+            is_primary: true,
+            coords: PointerCoords {
+                page_x: x,
+                page_y: y,
+                screen_x: x,
+                screen_y: y,
+                client_x: x,
+                client_y: y,
+            },
+            mods: Default::default(),
+            button: Default::default(),
+            buttons: Default::default(),
+            details: Default::default(),
+            element: Default::default(),
+            active_pointers: Default::default(),
+        };
+        for data in [
+            UiEventData::PointerMove(pointer.clone()),
+            UiEventData::PointerDown(pointer.clone()),
+            UiEventData::PointerUp(pointer),
+        ] {
+            script.handle_ui_event(UiEvent::new(data, Default::default()));
+        }
+        script.inner_mut().resolve_at_frame_time();
+    }
+
+    #[test]
+    fn calls_that_never_end_do_no_harm() {
+        let work = || {
+            let mut script = page_with("<body>", "");
+            // Many times more than what fits on the stack, if anything stayed behind.
+            script.eval("
+                const wide = () => { throw 1 };
+                const long = Array(1000).fill(1);
+                for (let i = 0; i < 3000; i++) {
+                    try { [1].map(() => wide(...long)) } catch {}
+                    try { new Promise(...long) } catch {}
+                }
+                var said = [];
+                document.addEventListener('again', () => document.dispatchEvent(new Event('again')));
+                for (let i = 0; i < 3; i++) document.dispatchEvent(new Event('again'));
+                const loop = () => loop();
+                for (let i = 0; i < 3; i++) try { loop() } catch (error) { said.push(error.name) }");
+            asked(&mut script, "said")
+        };
+        let thread = std::thread::Builder::new().stack_size(64 << 20);
+        let said = thread.spawn(work).unwrap().join().unwrap();
+        assert!(said.contains("RangeError,RangeError,RangeError"), "{said}");
+    }
+
+    #[test]
+    fn clicks_go_in_and_then_out() {
+        let markup = "<body style='margin:0'>
+            <button id='b' style='display:block;width:200px;height:200px'>b</button>
+            <a id='l' style='display:block;height:100px' href='#gone' onclick='return false'>l</a>";
+        let code = "
+            var log = [];
+            const [b, body] = [document.getElementById('b'), document.body];
+            const note = (name, on, capture) => on.addEventListener('click', (event) =>
+                log.push(name + (capture ? '>' : '<') + event.eventPhase), capture);
+            for (const capture of [false, true]) {
+                for (const [name, on] of Object.entries({ w: window, d: document, p: body, b })) note(name, on, capture);
+            }
+            document.onclick = () => log.push('on');
+            const once = () => log.push('once');
+            const again = () => b.addEventListener('click', once, { once: true });
+            again();
+            document.addEventListener('focus', (event) => log.push('focus ' + event.target.id), true);";
+        let mut script = page_with(markup, code);
+        let mut clicked = |y, before: &str| {
+            script.eval(before);
+            click(&mut script, 50.0, y);
+            asked(&mut script, "log.splice(0).join(' ') + location.hash + '.'")
+        };
+        let said = clicked(50.0, "");
+        assert!(
+            said.contains("focus b w>1 d>1 p>1 b>2 b<2 once p<3 d<3 on w<3."),
+            "{said}"
+        );
+        let said = clicked(50.0, "");
+        assert!(
+            said.contains("w>1 d>1 p>1 b>2 b<2 p<3 d<3 on w<3."),
+            "{said}"
+        );
+        let said = clicked(50.0, "again()");
+        assert!(said.contains("b<2 once p<3"), "{said}");
+        let said = clicked(250.0, "");
+        assert!(said.contains("d<3 on w<3."), "{said}");
+    }
+
+    #[test]
+    fn empty_fields_say_so() {
+        let markup = "<style>i { display: none } input:placeholder-shown + i { display: block }
+            ::placeholder { color: #00f }</style><input id='f' placeholder='Search'><i id='i'>empty</i>";
+        let mut script = page_with(
+            markup,
+            "var [f, i] = [document.getElementById('f'), document.getElementById('i')];",
+        );
+        let mut shown = |code: &str| {
+            script.eval(code);
+            script.inner_mut().resolve_at_frame_time();
+            let said = asked(&mut script, "getComputedStyle(i).display");
+            let doc = script.inner();
+            let id = doc.query_selector("input").unwrap().unwrap();
+            let field = doc.get_node(id).unwrap().element_data().unwrap();
+            let field = field.text_input_data().unwrap();
+            (
+                said,
+                field.shown_placeholder().map(|it| it.color.components.2),
+            )
+        };
+        let (said, blue) = shown("");
+        assert!(
+            said.contains("block") && blue == Some(1.0),
+            "{said} {blue:?}"
+        );
+        let (said, blue) = shown("f.value = 'x'");
+        assert!(said.contains("none") && blue.is_none(), "{said}");
+        let (said, blue) = shown("f.value = ''");
+        assert!(said.contains("block") && blue.is_some(), "{said}");
+        let (said, blue) = shown("f.placeholder = ''");
+        assert!(said.contains("none") && blue.is_none(), "{said}");
+    }
+
+    #[test]
+    fn hidden_pages_know_it() {
+        let code = "document.said = []; document.addEventListener('visibilitychange', () => \
+                    document.said.push(document.visibilityState, document.hidden))";
+        let mut script = page_with("", code);
+        for shown in [false, true] {
+            script.eval(&format!("__crust_deliver('x', {{ shown: {shown} }})"));
+        }
+        let said = asked(&mut script, "document.said.join()");
+        assert!(said.contains("hidden,true,visible,false"), "{said}");
+    }
+
+    #[test]
+    fn hidden_pages_have_no_frames_and_slow_timers() {
+        let code = "document.ran = []; const ran = (what) => () => document.ran.push(what); \
+                    requestAnimationFrame(ran('frame')); setTimeout(ran('soon')); \
+                    setTimeout(ran('later'), 5)";
+        let mut script = page_with("", code);
+        let mut wait = |script: &mut ScriptDocument| {
+            std::thread::sleep(Duration::from_millis(40));
+            script.poll(None);
+            asked(script, "document.ran.join() + '.'")
+        };
+        script.set_hidden(true);
+        let ran = wait(&mut script);
+        assert!(ran.contains("\"soon,later."), "{ran}");
+        script.eval("setTimeout(ran('second'), 5)");
+        let ran = wait(&mut script);
+        assert!(ran.contains("\"soon,later."), "{ran}");
+        script.set_hidden(false);
+        let ran = wait(&mut script);
+        assert!(ran.contains("\"soon,later,frame,second."), "{ran}");
+    }
+
+    #[test]
+    fn timers_can_cancel_others_that_are_due() {
+        let code = "document.ran = 0; let other; setTimeout(() => clearTimeout(other), 1); \
+                    other = setTimeout(() => document.ran++, 2)";
+        let mut script = page_with("", code);
+        std::thread::sleep(Duration::from_millis(10));
+        script.poll(None);
+        let ran = asked(&mut script, "document.ran");
+        assert!(ran.contains("\"0\""), "{ran}");
+    }
+
+    #[test]
+    fn scripts_can_animate() {
+        let code = "
+            var box = document.getElementById('box'), said = [];
+            var look = () => getComputedStyle(box).opacity;
+            var fade = box.animate([{ opacity: 0 }, { opacity: 1, transform: 'none' }], { duration: 1000, fill: 'both' });
+            fade.onfinish = (event) => said.push('done at ' + event.currentTime);
+            fade.finished.then((same) => said.push(same === fade));
+            fade.pause();
+            fade.currentTime = 250;
+            said.push(fade.playState, box.getAnimations().length, fade.effect.getKeyframes().map((frame) => frame.computedOffset).join());
+            said.push(look());
+            fade.finish();
+            said.push(look(), fade.playState);
+            fade.cancel();
+            said.push(look(), fade.playState, box.getAnimations().length, box.getAttribute('style'));
+            var three = box.animate({ opacity: [0, 0.5, 1] }, { duration: 100, easing: 'ease-in' });
+            three.pause();
+            three.currentTime = 50;
+            said.push(Number(look()).toFixed(2));
+            var past = box.animate({ opacity: [0, 1] }, 0);
+            said.push(past.playState, box.animate({ opacity: 0 }, 1000).playState);";
+        let said = asked(
+            &mut page_with("<p id='box' style='opacity: 0.5'>x</p>", code),
+            "said.join('|')",
+        );
+        assert!(
+            said.contains(
+                "paused|1|0,1|0.25|1|finished|0.5|idle|0|opacity: 0.5|0.32|finished|running"
+            ),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn operators_group_as_the_language_says() {
+        let code = "
+            var said = [], wrong = (text) => { try { new Function(text); return 'fine'; } catch (error) { return error.name; } };
+            said.push(1 + 2 * 3 - 4 / 2 % 3, 2 ** 3 ** 2, 1 | 6 & 3 ^ 5, 1 + 1 << 2 > 7 == true, 10 - 4 - 3, 8 / 4 / 2);
+            said.push('a' in { a: 1 } === true, [] instanceof Array !== false, 1 < 2 < 3, -2 + -(3), typeof 1 + 2);
+            class Box { #a = 1; static has(it) { return #a in it && #a in it == true; } }
+            said.push(Box.has(new Box()), Box.has({}));
+            for (var a = 1 + 1, b = ('x' in {}) ? 1 : 2; a < 3; a++) said.push(a, b);
+            for (var name in { one: 1 } ) said.push(name);
+            var { p = 1 } = {}, q; ({ q = 2 } = {}); var r = ({ s = 3 }) => s;
+            said.push(p, q, r({}), ((a, b = 4) => a + b)(1), /a/g.test('a') / 1);
+            said.push(wrong('({ a = 1 })'), wrong('function f() { return () => ({ a = 1 }); }'), wrong('function f() { super.x; }'), wrong('() => super()'));
+            said.push(wrong('({ m() { super(); } })'), wrong('({ m() { super.x; } })'), wrong('class A { m() { this.#no; } }'), wrong('class A { #a; m() { return () => this.#a; } }'));
+            said.push(wrong('a: a: 1'), wrong('break x'), wrong('a ?? b || c'), wrong('for (var x = 1 in {} ;;);'), wrong('nullx = truex = falsey = \\u0061b'));";
+        let said = asked(&mut page_with("<p>x</p>", code), "said.join('|')");
+        let right = "5|512|7|true|3|1|true|true|true|-5|number2|true|false|2|2|one|1|2|3|5|1\
+            |SyntaxError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|fine|SyntaxError|fine\
+            |SyntaxError|SyntaxError|SyntaxError|SyntaxError|fine";
+        assert!(said.contains(right), "{said}");
+    }
+
+    #[test]
+    fn new_objects_can_change_their_class() {
+        let code = "var Counted = class { static #made = 0; #number = Counted.#made++; get number() { return this.#number; } };";
+        let said = asked(
+            &mut page_with("<body>", code),
+            "[new Counted, new Counted].map((it) => it.number).join()",
+        );
+        assert!(said.contains("0,1"), "{said}");
+    }
+
+    #[test]
+    fn formatted_text_can_be_taken_apart() {
+        let parts =
+            "const say = (parts) => parts.map((part) => `${part.type}=${part.value}`).join('|');";
+        for (code, expected) in [
+            (
+                "new Intl.NumberFormat('en').formatToParts(-12345.6)",
+                "minusSign=-|integer=12|group=,|integer=345|decimal=.|fraction=6",
+            ),
+            (
+                "new Intl.NumberFormat('de').formatToParts(1234567.5)",
+                "integer=1|group=.|integer=234|group=.|integer=567|decimal=,|fraction=5",
+            ),
+            (
+                "new Intl.NumberFormat('en', { style: 'percent' }).formatToParts(0.5)",
+                "integer=50|percentSign=%",
+            ),
+            (
+                "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).formatToParts(new Date(Date.UTC(2026, 11, 2, 15, 4)))",
+                "month=Dec|literal= |day=2|literal=, |year=2026|literal=, |hour=3|literal=:|minute=04",
+            ),
+            (
+                "new Intl.RelativeTimeFormat('en').formatToParts(-3, 'days')",
+                "integer=3|literal= days ago",
+            ),
+            (
+                "new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).formatToParts(1, 'day')",
+                "literal=tomorrow",
+            ),
+        ] {
+            let said = asked(&mut page_with("<body>", parts), &format!("say({code})"));
+            assert!(said.contains(expected), "{code}: {said}");
+        }
+    }
+
+    #[test]
+    fn observers_hear_what_moved_and_from_where() {
+        let markup = "<div id='a'><b id='x'></b><i id='y'></i></div><div id='c'>text</div>";
+        let code = "
+            var log = [];
+            const [a, x, y, c] = ['a', 'x', 'y', 'c'].map((id) => document.getElementById(id));
+            const name = (node) => node ? node.id || node.nodeName : '-';
+            const write = (who) => (records) => { for (const r of records) log.push(who + (r.type === 'childList'
+                ? ` ${name(r.target)} +${r.addedNodes.map(name)} -${r.removedNodes.map(name)} ${name(r.previousSibling)}|${name(r.nextSibling)}`
+                : ` ${name(r.target)} ${r.type} ${r.attributeName} ${r.oldValue}`)); };
+            new MutationObserver(write('all')).observe(document, { subtree: true, childList: true, attributeFilter: ['title'] });
+            new MutationObserver(write('a')).observe(a, { childList: true });
+            new MutationObserver(write('c')).observe(c, { subtree: true, attributeOldValue: true, characterDataOldValue: true });
+            const gone = new MutationObserver(write('gone'));
+            gone.observe(a, { childList: true });
+            gone.disconnect();
+            c.insertBefore(y, c.firstChild);
+            const parts = document.createDocumentFragment();
+            parts.append(document.createElement('u'), document.createElement('s'));
+            a.appendChild(parts);
+            y.setAttribute('title', '1');
+            y.setAttribute('title', '2');
+            c.lastChild.data = 'new';
+            x.replaceWith('word');
+            c.innerHTML = '<em></em>';
+            a.remove();
+            for (const wrong of [() => new MutationObserver(), () => gone.observe(a, {}), () => gone.observe({}, { childList: true })]) {
+                try { wrong(); log.push('no error'); } catch (error) { log.push(error.name); }
+            }";
+        let log = asked(&mut page_with(markup, code), "log.join('; ')");
+        for expected in [
+            "TypeError; TypeError; TypeError; all a + -y x|-; all c +y - -|#text; all a +U,S - x|-; \
+             all y attributes title null; all y attributes title null; all a +#text -x -|U; \
+             all c +EM -y,#text -|-; all BODY + -a -|c; ",
+            "a a + -y x|-; a a +U,S - x|-; a a +#text -x -|U; ",
+            "c y attributes title null; c y attributes title 1; c #text characterData null text",
+        ] {
+            assert!(log.contains(expected), "{log}");
+        }
+        assert!(!log.contains("gone"), "{log}");
+    }
+
+    #[test]
+    fn components_start_as_soon_as_they_are_copied() {
+        let markup = "<body><template id='t'><x-a></x-a><p><x-b></x-b></p></template>";
+        let code = "
+            var log = [];
+            const made = (name) => class extends HTMLElement {
+                constructor() { super(); log.push(name); }
+                connectedCallback() { log.push(name + ' in'); }
+            };
+            customElements.define('x-a', made('a'));
+            customElements.define('x-b', made('b'));
+            customElements.define('x-bad', class extends HTMLElement {
+                constructor() { super(); throw new Error('no'); }
+            });
+            const step = (name, work) => { log.push('|'); const made = work(); log.push(name); return made; };
+            const { content } = document.getElementById('t');
+            step('import', () => document.importNode(content, true));
+            const copy = step('template', () => content.cloneNode(true));
+            step('own', () => document.createElement('x-a').cloneNode(true));
+            step('page', () => document.body.append(copy));
+            step('bad', () => document.body.append(document.createElement('x-bad'), 'text'));";
+        let log = asked(&mut page_with(markup, code), "log.join(' ')");
+        assert!(
+            log.contains("| a b import | template | a a own | a a in b b in page | bad"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn word_lists_and_tables_work_like_the_standards_say() {
+        for code in [
+            "(b.className = ' a  b a ', [...b.classList].join() + b.classList.length + b.classList[1] + b.classList[2]) === 'a,b2bundefined'",
+            "(b.className = 'a b', b.classList.add('b', 'c'), b.className) === 'a b c'",
+            "(b.className = 'a b', b.classList.remove('a', 'x'), b.className) === 'b'",
+            "(b.className = 'a', [b.classList.toggle('a'), b.classList.toggle('a'), b.classList.toggle('a', true), b.classList.toggle('z', false), b.className].join()) === 'false,true,true,false,a'",
+            "(b.className = 'a b c', [b.classList.replace('b', 'c'), b.classList.replace('x', 'y'), b.className].join()) === 'true,false,a c'",
+            // It says that it isn't there, but it isn't `undefined` either.
+            "[typeof document.all, !document.all, document.all == null, document.all === undefined, document.all === document.all].join() === 'undefined,true,true,false,true'",
+            "document.all.length === document.querySelectorAll('*').length && document.all[0] === document.documentElement && [...document.all].includes(b)",
+            "(b.id = 'here', [document.all.here === b, document.all.namedItem('here') === b, document.all.item('0') === document.all[0], document.all.nowhere].join()) === 'true,true,true,'",
+            "document.all instanceof HTMLAllCollection && Object.prototype.toString.call(document.all) === '[object HTMLAllCollection]'",
+            "b.classList === b.classList && b.classList instanceof DOMTokenList && String(b.classList) === b.className",
+            "(() => { const meta = document.createElement('meta'); meta.content = 'x'; b.content = 5; return meta.outerHTML + b.content + document.createElement('template').content.nodeType + document.createElement('p').content; })() === '<meta content=\"x\">511undefined'",
+            "[NaN, Infinity, -Infinity, 'x', 1234.5, 10n].map((number) => new Intl.NumberFormat('en').format(number)).join() + (-1 / 0).toLocaleString() === 'NaN,∞,-∞,NaN,1,234.5,10-∞'",
+            "(() => { try { b.classList.add('a b'); } catch (error) { return error.name; } })() === 'InvalidCharacterError'",
+            "(() => { try { b.classList.add(''); } catch (error) { return error.name; } })() === 'SyntaxError'",
+            "(b.classList = 'q', b.setAttribute('class', 'r s'), b.classList.contains('q') + b.classList.value) === 'falser s'",
+            "(() => { const t = document.createElement('table'); t.insertRow().insertCell().textContent = 1; t.createTHead().insertRow(); t.insertRow(0);
+                t.createCaption(); t.rows[2].insertCell(0); return t.innerHTML; })() ===
+                '<caption></caption><thead><tr></tr><tr></tr></thead><tbody><tr><td></td><td>1</td></tr></tbody>'",
+            "(() => { const l = document.createElement('label'); l.innerHTML = '<input id=i>'; return l.control.id; })() === 'i'",
+        ] {
+            let answer = answer(&format!("(() => {{ const b = document.body; return {code}; }})()"));
+            assert!(answer.contains("true"), "{code}: {answer}");
+        }
+    }
+
+    /// Runs `code`, then frames and timers until nothing is left to do, and gives what `log` says.
+    fn after_frames(markup: &str, steps: &[&str]) -> Vec<String> {
+        static TOOLS: std::sync::Once = std::sync::Once::new();
+        TOOLS.call_once(crate::tools::give_to_pages);
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(
+                800,
+                600,
+                1.0,
+                blitz_traits::shell::ColorScheme::Light,
+            )),
+            ..DocumentConfig::default()
+        };
+        let mut script = ScriptDocument::from_markup(markup, config);
+        let about = json!({ "saved": {}, "web": true, "deliverToken": "x" });
+        prepare(&mut script, &about, MOST_LOOPS);
+        let told = Rc::new(Cell::new(false));
+        script.inner_mut().layout_listener = Some(Box::new({
+            let told = Rc::clone(&told);
+            move || told.set(true)
+        }));
+        script.eval("var log = [];");
+        let mut said = Vec::new();
+        for step in steps {
+            script.eval(step);
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_millis(5));
+                script.poll(None);
+                script.inner_mut().resolve_at_frame_time();
+                if told.take() {
+                    script.eval("__crust_deliver('x', { layout: true })");
+                }
+            }
+            assert!(!told.get(), "looking has to end when nothing changes");
+            script.eval("throw log.splice(0).join(' ')");
+            let errors = script.take_js_errors();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            said.push(errors[0].to_string());
+        }
+        said
+    }
+
+    #[test]
+    fn observers_report_what_shows_and_what_changes_size() {
+        let markup = "<style>body { margin: 0 } #s { height: 100px; overflow: auto }</style>
+            <body><div id=a style='height: 200px; width: 100px'></div>
+            <div id=s><div style='height: 300px'></div><div id=b style='height: 50px'></div></div>
+            <div style='height: 1000px'></div><div id=c style='height: 100px'></div>
+            <div id=h style='display: none'></div></body>";
+        let said = after_frames(
+            markup,
+            &[
+                // Everything is reported once, with what shows of it.
+                "const get = (id) => document.getElementById(id);
+                 const seen = (records) => { for (const one of records) log.push(one.target.id + ':' + one.isIntersecting + ':' + one.intersectionRatio); };
+                 const watcher = new IntersectionObserver(seen, { threshold: [0, 0.5, 1] });
+                 for (const id of 'abch') watcher.observe(get(id));",
+                // Inside a box that scrolls, and of the page.
+                "get('s').scrollTop = 1000; log.push(get('s').getBoundingClientRect().top)",
+                "scrollTo(0, 100)",
+                "scrollTo(0, 1e5)",
+                // Not again when it's far away or gone.
+                "watcher.unobserve(get('a')); scrollTo(0, 0)",
+                "watcher.disconnect(); scrollTo(0, 1e5)",
+                // A margin counts from further away.
+                "scrollTo(0, 0); const far = new IntersectionObserver(seen, { rootMargin: '0px 0px 200% 0px' }); far.observe(get('c'))",
+                "far.disconnect(); log.push(far.rootMargin, far.thresholds, 'intersectionRatio' in IntersectionObserverEntry.prototype)",
+                "const sizes = new ResizeObserver((records) => { for (const { target, contentRect, borderBoxSize } of records) log.push(target.id + ':' + contentRect.width + 'x' + contentRect.height + ':' + borderBoxSize[0].blockSize); });
+                 sizes.observe(get('a')); sizes.observe(get('h'))",
+                "get('a').style.width = '150px'",
+                "get('a').style.color = 'red'",
+                "get('a').style.boxSizing = 'border-box'; get('a').style.padding = '10px'",
+                "get('h').style = 'width: 7px; height: 8px'",
+                "sizes.disconnect(); get('a').style.width = '1px'",
+            ],
+        );
+        let expected = [
+            "a:true:1 b:false:0 c:false:0 h:false:0",
+            "200 b:true:1",
+            "a:true:0.5",
+            "a:false:0 b:false:0 c:true:1",
+            "b:true:1 c:false:0",
+            "",
+            "c:true:1",
+            "0px 0px 200% 0px 0 true",
+            "a:100x200:200",
+            "a:150x200:200",
+            "",
+            "a:130x180:200",
+            "h:7x8:8",
+            "",
+        ];
+        for (index, (said, expected)) in said.iter().zip(expected).enumerate() {
+            // What was thrown is shown in quotes.
+            assert_eq!(said.split('"').nth(1), Some(expected), "step {index}");
         }
     }
 
@@ -997,6 +1572,11 @@ mod tests {
             "(function () { return 1; }).call.name === 'call'",
             "new (function () { this.a = 6; })().a === 6",
             "((n) => { var a = 1; { function b() { return a + n; } } return b(); })(2) === 3",
+            // A class shows its text like any function does, also one in a function that waits
+            "(class {}).toString() === 'class {}'",
+            "(() => { class A { b() { return 1; } } return String(A); })() === 'class A { b() { return 1; } }'",
+            "String(class extends Array { constructor() { super(); } }) === 'class extends Array { constructor() { super(); } }'",
+            "(() => { const f = () => () => class  B {}; return f()().toString(); })() === 'class  B {}'",
             // What the optimizer changes
             "(function () { return !0 + !1 + (1 + 2 * 3); })() === 8",
             "(function (a) { return a / 2; })(5) === 2.5",

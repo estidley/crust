@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use crate::StyleThreading;
 use crate::node::Node;
+use style::invalidation::element::restyle_hints::RestyleHint;
 use style::global_style_data::STYLE_THREAD_POOL;
 use style::properties::ComputedValues;
 use style::selector_parser::RestyleDamage;
@@ -36,6 +37,22 @@ static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 
 impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
+        loop {
+            let stale = self.resolve_styles_once(now);
+            if stale.is_empty() {
+                return;
+            }
+            // Their canceled animations are gone now, so this doesn't go on.
+            for node_id in stale {
+                if let Some(node) = self.nodes.get_mut(node_id) {
+                    node.set_restyle_hint(RestyleHint::RESTYLE_SELF);
+                }
+            }
+        }
+    }
+
+    /// Works out the styles, and says which elements still look like an animation that is gone.
+    fn resolve_styles_once(&mut self, now: f64) -> Vec<NodeId> {
         style::thread_state::enter(ThreadState::LAYOUT);
         self.flush_shadow_styles();
 
@@ -106,7 +123,8 @@ impl crate::document::BaseDocument {
         }
         self.snapshots.clear();
 
-        for event in animation_driver.finish(self) {
+        let (events, stale) = animation_driver.finish(self);
+        for event in events {
             self.pending_events.push(event);
         }
         let sets = self.animations.sets.read();
@@ -122,6 +140,8 @@ impl crate::document::BaseDocument {
         unsafe { self.stylist.rule_tree().root().maybe_gc() };
 
         style::thread_state::exit(ThreadState::LAYOUT);
+
+        stale
     }
 
     /// [`Self::resolve_undisplayed_style`], worked out once until something changes: scripts

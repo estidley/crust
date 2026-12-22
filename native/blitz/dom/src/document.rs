@@ -207,6 +207,17 @@ pub trait Document: Any + 'static {
         }
     }
 
+    /// A picture that the document made of itself, to show instead of painting its nodes.
+    #[cfg(feature = "custom-widget")]
+    fn picture(&self) -> Option<Arc<anyrender::Scene>> {
+        None
+    }
+
+    /// The cursor it wants, if it knows that without having a node under the pointer.
+    fn cursor(&self) -> Option<Option<CursorIcon>> {
+        None
+    }
+
     /// Get the [`Document`]'s id
     fn id(&self) -> usize {
         self.inner().id
@@ -310,6 +321,8 @@ pub struct BaseDocument {
     /// The Stylo engine
     pub(crate) stylist: Stylist,
     pub(crate) animations: DocumentAnimationSet,
+    /// The keyframes of animations that scripts started
+    pub(crate) script_keyframes: crate::script_animation::ScriptKeyframes,
     /// Stylo shared lock
     pub(crate) guard: SharedRwLock,
     /// Stylo invalidation map. We insert into this map prior to mutating nodes.
@@ -349,6 +362,8 @@ pub struct BaseDocument {
     /// The last committed value of the currently focused text input (if any), used to
     /// decide whether to dispatch a `change` event on Enter or blur.
     pub(crate) focused_input_committed_value: Option<String>,
+    /// The fields for text, whose placeholders come and go.
+    pub(crate) text_fields: Vec<NodeId>,
     pub(crate) ime_composition: Option<ImeComposition>,
     /// The node which is currently active (if any)
     pub(crate) active_node_id: Option<NodeId>,
@@ -424,6 +439,12 @@ pub struct BaseDocument {
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
     /// [`NodeTree::changes`] and the frame time when styles and layout were last up to date.
     pub(crate) settled: Option<(u64, Timestamp)>,
+    /// Whether something wants to hear from `layout_listener`. It costs a round of scripts, so
+    /// this is off until a script observes a size or a position.
+    pub layout_is_observed: bool,
+    /// Called when sizes or positions may have changed. The document is still in use at that
+    /// time, so this can only take note of it.
+    pub layout_listener: Option<Box<dyn Fn()>>,
     /// Styles of elements inside `display: none`, as long as the document is settled.
     pub(crate) undisplayed_styles: RefCell<HashMap<NodeId, ServoArc<ComputedValues>>>,
 
@@ -573,6 +594,7 @@ impl BaseDocument {
             root_node_id: NodeId::default(),
             stylist,
             animations: DocumentAnimationSet::default(),
+            script_keyframes: Default::default(),
             snapshots,
             nodes_to_id,
             viewport_initialized: viewport.window_size != (0, 0),
@@ -608,6 +630,7 @@ impl BaseDocument {
             window_focused: true,
             focus_node_id: None,
             focused_input_committed_value: None,
+            text_fields: Vec::new(),
             ime_composition: None,
             active_node_id: None,
             mousedown_node_id: None,
@@ -625,6 +648,8 @@ impl BaseDocument {
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
             settled: None,
+            layout_is_observed: false,
+            layout_listener: None,
             undisplayed_styles: RefCell::default(),
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
@@ -947,6 +972,12 @@ impl BaseDocument {
                 return Some(event);
             }
         }
+    }
+
+    /// A number that goes up with every change to the document. As long as it stays the same,
+    /// nothing in the document changed.
+    pub fn changes(&self) -> u64 {
+        self.nodes.changes()
     }
 
     /// Whether there are queued events waiting to be dispatched
@@ -2057,6 +2088,38 @@ impl BaseDocument {
         cb(&mut self.nodes[node_id]);
     }
 
+    /// Notices which fields became empty or got a text, and which got another placeholder.
+    pub(crate) fn update_placeholders(&mut self) {
+        let mut fields = std::mem::take(&mut self.text_fields);
+        fields.retain(|&node_id| {
+            let Some(node) = self.nodes.get_mut(node_id) else {
+                return false;
+            };
+            let Some(input) = node.element_data().and_then(|el| el.text_input_data()) else {
+                return false;
+            };
+            let text = crate::layout::construct::placeholder_text(node, input.is_multiline);
+            let known = input.placeholder.as_ref().map(|known| &known.text);
+            let is_new = known != text.as_ref();
+            let shown = text.is_some() && input.editor.raw_text().is_empty();
+            if is_new {
+                node.insert_damage(ALL_DAMAGE);
+            }
+            if shown != node.element_state().contains(ElementState::PLACEHOLDER_SHOWN) {
+                self.snapshot_node_and(node_id, ElementState::PLACEHOLDER_SHOWN, |node| {
+                    if let Some(element) = node.element_data_mut() {
+                        element
+                            .element_state
+                            .set(ElementState::PLACEHOLDER_SHOWN, shown);
+                    }
+                    node.mark_ancestors_dirty();
+                });
+            }
+            true
+        });
+        self.text_fields = fields;
+    }
+
     // Takes (x, y) co-ordinates (relative to the )
     pub fn hit(&self, x: f32, y: f32) -> Option<HitResult> {
         self.hit_with_scrollbar(x, y).0
@@ -3052,6 +3115,9 @@ impl BaseDocument {
         };
         let node = &self.nodes[node_id];
 
+        if let Some(cursor) = node.subdoc().and_then(|doc| doc.cursor()) {
+            return cursor;
+        }
         if let Some(subdoc) = node.subdoc().map(|doc| doc.inner())
             && subdoc.get_hover_node_id().is_some()
         {
@@ -3168,10 +3234,12 @@ impl BaseDocument {
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
         let scroll = self.client_scroll_offset(node);
+        // What the node scrolls moves its content, not the node.
+        let own_scroll = node.scroll_offset();
 
         Some(BoundingRect {
-            x: snap_to_layout_unit(pos.x as f64 - scroll.x),
-            y: snap_to_layout_unit(pos.y as f64 - scroll.y),
+            x: snap_to_layout_unit(pos.x as f64 + own_scroll.x - scroll.x),
+            y: snap_to_layout_unit(pos.y as f64 + own_scroll.y - scroll.y),
             width: snap_to_layout_unit(size.width as f64),
             height: snap_to_layout_unit(size.height as f64),
         })
@@ -3666,7 +3734,7 @@ impl BoundingRect {
 /// Snap a CSSOM geometry value to a 1/64px grid (the precision of Blink's `LayoutUnit`).
 /// Layout values are accumulated in `f32`, so e.g. seven `55/7`-wide flex items would
 /// otherwise end at `55.0000005` and appear to overflow their 55px container.
-fn snap_to_layout_unit(value: f64) -> f64 {
+pub(crate) fn snap_to_layout_unit(value: f64) -> f64 {
     (value * 64.0).round() / 64.0
 }
 

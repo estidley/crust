@@ -111,7 +111,10 @@ fn map_dom_event_to_ui_event(
         DomEventData::CompositionStart(_)
         | DomEventData::CompositionUpdate(_)
         | DomEventData::CompositionEnd(_) => None,
-        DomEventData::Wheel(data) => Some(UiEventData::Wheel(data)),
+        DomEventData::Wheel(mut event) => {
+            adjust_coords_for_subdocument(&mut event.coords, node_offset, viewport_scroll);
+            Some(UiEventData::Wheel(event))
+        }
         DomEventData::Scroll(_) => None,
         DomEventData::ScrollEnd(_) => None,
         DomEventData::AnimationStart(_) => None,

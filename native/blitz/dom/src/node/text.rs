@@ -46,6 +46,14 @@ pub struct TextInputData {
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the layout rounding pass.
     pub content_box_subpixel_offset: taffy::Point<f32>,
+    /// What the input shows for as long as it is empty.
+    pub placeholder: Option<Box<Placeholder>>,
+}
+
+pub struct Placeholder {
+    pub(crate) text: String,
+    pub editor: TextEditor<TextBrush>,
+    pub color: style::color::AbsoluteColor,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -64,6 +72,25 @@ impl TextInputData {
             is_multiline,
             scroll_offset: 0.0,
             content_box_subpixel_offset: taffy::Point::ZERO,
+            placeholder: None,
+        }
+    }
+
+    /// The placeholder, if it is what the input shows now.
+    pub fn shown_placeholder(&self) -> Option<&Placeholder> {
+        self.placeholder
+            .as_deref()
+            .filter(|_| self.editor.raw_text().is_empty())
+    }
+
+    pub(crate) fn refresh_layout(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+    ) {
+        self.editor.refresh_layout(font_ctx, layout_ctx);
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.refresh_layout(font_ctx, layout_ctx);
         }
     }
 
@@ -100,24 +127,41 @@ impl TextInputData {
 
     pub(crate) fn set_scale(&mut self, scale: f32) {
         self.editor.set_scale(scale);
-        if let Some(width) = self.wrap_width {
-            self.editor.set_width(Some(width * scale));
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.set_scale(scale);
+        }
+        if self.wrap_width.is_some() {
+            self.set_wrap_width(self.wrap_width);
         }
     }
 
     /// Sets the editor's wrap width in CSS pixels.
     pub(crate) fn set_wrap_width(&mut self, width: Option<f32>) {
         self.wrap_width = width;
-        self.editor
-            .set_width(width.map(|width| width * self.editor.scale()));
+        let width = width.map(|width| width * self.editor.scale());
+        self.editor.set_width(width);
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.set_width(width);
+        }
     }
 
     /// Returns the CSS-pixel offset that centers a single line in the content box.
     pub(crate) fn vertical_centering_offset(&self, content_box_height: f32) -> f32 {
+        self.centered(&self.editor, content_box_height)
+    }
+
+    /// The same for the placeholder, whose lines can have another height.
+    pub fn placeholder_offset(&self, content_box_height: f32) -> f32 {
+        self.placeholder.as_ref().map_or(0.0, |placeholder| {
+            self.centered(&placeholder.editor, content_box_height)
+        })
+    }
+
+    fn centered(&self, editor: &TextEditor<TextBrush>, content_box_height: f32) -> f32 {
         if self.is_multiline {
             return 0.0;
         }
-        self.editor.try_layout().map_or(0.0, |layout| {
+        editor.try_layout().map_or(0.0, |layout| {
             ((content_box_height - layout.height() / layout.scale()) / 2.0).max(0.0)
         })
     }

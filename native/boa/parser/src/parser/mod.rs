@@ -484,7 +484,7 @@ where
             // It is a Syntax Error if AllPrivateIdentifiersValid of StatementList with
             // argument « » is false unless the source text containing ScriptBody is
             // eval code that is being processed by a direct eval.
-            if !all_private_identifiers_valid(&body, Vec::new()) {
+            if cursor.had_private_names() && !all_private_identifiers_valid(&body, Vec::new()) {
                 return Err(Error::general(
                     "invalid private identifier usage",
                     Position::new(1, 1),
@@ -604,23 +604,7 @@ where
             ));
         }
 
-        // It is a Syntax Error if ContainsDuplicateLabels of ModuleItemList with argument « » is true.
-        // It is a Syntax Error if ContainsUndefinedBreakTarget of ModuleItemList with argument « » is true.
-        // It is a Syntax Error if ContainsUndefinedContinueTarget of ModuleItemList with arguments « » and « » is true.
-        check_labels(&module).map_err(|error| {
-            Error::lex(LexError::Syntax(
-                error.message(interner).into(),
-                Position::new(1, 1),
-            ))
-        })?;
-
-        // It is a Syntax Error if AllPrivateIdentifiersValid of ModuleItemList with argument « » is false.
-        if !all_private_identifiers_valid(&module, Vec::new()) {
-            return Err(Error::general(
-                "invalid private identifier usage",
-                Position::new(1, 1),
-            ));
-        }
+        // `ModuleItemList` checked labels and private names already.
 
         let source = cursor.take_source();
         Ok((module, source))

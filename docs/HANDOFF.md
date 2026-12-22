@@ -156,20 +156,21 @@ finished when its "Done when" line is true, not when its boxes look full.
 Done when: no control in Crust pretends, and YouTube's home, search and video pages
 show their content.
 
-- [ ] YouTube's search results show, and the page answers within 15 seconds.
-      *Claude, branch `chrome-look`*
-- [ ] YouTube's video pages show everything around the video. *Claude, branch `chrome-look`*
-- [ ] Saved passwords are encrypted with the Windows account (DPAPI).
-      *Claude, branch `chrome-look`*
-- [ ] Menu items that do nothing yet are gray and say so: Print, Save page as,
-      Reading mode, Find, Cast, Developer tools. *Claude, branch `chrome-look`*
-- [ ] Settings that nothing reads are gray and say so: third-party cookies, Do Not
+- [x] YouTube's search results show, and the window answers all the time. The page takes
+      about 20 seconds until everything is there. *Claude*
+- [x] YouTube's video pages show everything around the video, and videos play. *Claude*
+- [x] Saved passwords are encrypted with the Windows account (DPAPI). *Claude*
+- [x] Menu items that do nothing yet are gray and say so: Print, Save page as,
+      Reading mode, Find, Cast, Developer tools. *Claude*
+- [x] Settings that nothing reads are gray and say so: third-party cookies, Do Not
       Track, HTTPS-First and the blocker switch under Privacy (Shields has the working
       ones), Memory Saver, preloading, worker threads, font size, "ask where to save",
       all of Accessibility, background apps, graphics acceleration and
-      notifications. *Claude, branch `chrome-look`*
-- [ ] The extensions page says that extensions don't run yet. It keeps a list, and
-      nothing loads them. *Claude, branch `chrome-look`*
+      notifications. *Claude*
+- [x] The extensions page says that extensions don't run yet. It keeps a list, and
+      nothing loads them. *Claude*
+- [x] The bookmarks bar has icons and looks like Chrome's, and a click in the address
+      bar selects all of it. Folders, dragging and tooltips are missing. *Claude*
 - [ ] "Delete browsing data" also clears cookies and what sites saved.
 - [ ] The task manager shows real memory and processor use for each tab.
 
@@ -183,9 +184,13 @@ signed in after a restart.
       child window of its own, so that nothing has to be copied between processes. Only
       visible tabs should keep a graphics device, because each one costs about 60 MB.
       Measure memory with 1, 5 and 20 tabs against Chrome before deciding.
-- [ ] The window never waits for a page: opening, closing and switching tabs stay
-      instant while a page reads 10 MB of script. (Follows from the item above.)
-- [ ] Page processes run in a sandbox (AppContainer) without access to files.
+- [x] The window never waits for a page. Each page has a thread of its own
+      (`native/src/pane.rs`) and sends the window pictures of itself. The longest pause
+      while GitHub loads went from 5.8 seconds to 33 ms. A busy page still scrolls and
+      reacts late itself. *Claude*
+- [x] A page that crashes only loses its own tab. *Claude*
+- [ ] Page processes run in a sandbox (AppContainer) without access to files. Pages have
+      no way to files or programs today, but nothing stops a bug that gives them one. *Claude*
 - [ ] Cookies, `localStorage` and IndexedDB stay after closing. Cookies are encrypted
       with the Windows account, and incognito windows keep nothing.
 - [ ] Content security policy, `X-Frame-Options`, and `sandbox` on frames.
@@ -220,13 +225,13 @@ Done when: a week of normal browsing never needs another browser, video aside.
 
 Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in step.
 
-- [ ] Video that scripts put together (`MediaSource`), decoded by Windows on the
-      graphics card. YouTube needs it for every video.
+- [x] Video that scripts put together (`MediaSource`), decoded by Windows on the
+      graphics card. YouTube needs it for every video. *Claude*
 - [ ] Quality that changes while playing, seeking, captions, and the keyboard's media keys.
 - [ ] Sound from scripts (Web Audio), for games and music sites.
 - [ ] Picture-in-picture.
-- [ ] Protected video. Widevine is licensed by Google. Without a license, Netflix and
-      similar sites won't play, and Crust says so.
+- [ ] Protected video through PlayReady, which comes with Windows and needs no license
+      from Google. Sites that only offer Widevine won't play, and Crust says so. *Claude*
 
 #### Phase 5: Speed
 
@@ -236,11 +241,13 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [ ] Compile whole functions that use objects. Method calls and new objects take 100 to
       200 times as long as in Chrome. See [below](#2-make-more-kinds-of-scripts-fast).
 - [ ] Read scripts away from the thread that draws, and keep compiled scripts on disk
-      for the next visit. YouTube's main script of 9.7 MB takes about 4 seconds.
+      for the next visit. The reader itself takes about 40% less time than it did. *Claude*
 - [ ] Work out styles only for what changed, not for the whole page.
 - [ ] Load pages in the right order, and start on scripts and styles while the page is
       still arriving.
 - [ ] Scroll and animate without waiting for scripts.
+- [x] Hidden tabs draw nothing, get no animation frames, and run their timers once a
+      second. *Claude*
 - [ ] Put idle tabs to sleep, for real this time ("Memory Saver").
 - [ ] A GitHub page in as little memory as Chrome: 229 MB against 224.
 
@@ -249,7 +256,11 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 Done when: the comparison with Chrome passes 98% of its web standards checks (91.7%
 today, Chrome 99.2%). `python compare.py surface` lists every missing name.
 
-- [ ] `Element.animate()`, `getAnimations()`, and events for CSS animations.
+- [x] `Element.animate()` and `getAnimations()`. Not for `::before` and `::after` yet, and
+      `composite: "add"` replaces. *Claude*
+- [x] Numbers, money, units and dates are written like in Chrome: 219 of 219 checks in
+      `formats`. *Claude*
+- [x] Observers of size, visibility and changes hear about them when they should. *Claude*
 - [ ] Streams (`ReadableStream` and the rest), compression streams, and `EventSource`.
 - [ ] Message channels, `BroadcastChannel`, shared workers and shared memory.
 - [ ] Service workers, `caches`, working offline, and notifications.
@@ -298,10 +309,12 @@ the billing block that keeps GitHub's automatic checks from running.
 | `native/src` | The app (including Chrome-parity settings, menu, local profiles, pure-Rust QR, and Brave-style Crust Shields in `shields.rs`) |
 | `docs/SETTINGS_SPEC.md` | Full Chrome-parity settings, 3-dot menu, and local profile specification |
 | `native/lists` | The filter lists that come with the ad blocker |
+| `native/src/pane.rs` | The thread that each page runs on, and what the window shows of it |
 | `native/src/web` | JavaScript that gives pages what Blitz lacks |
 | `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, its parser and its syntax tree, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
+| `native/taffy` | How boxes are laid out, with one change to flexible boxes that hide what overflows |
 | `native/vello-window` | What draws the window, from AnyRender, with only the shaders Crust uses |
 | `tools/compare` | Opens test pages in Crust and in Google Chrome, and compares them |
 
@@ -311,7 +324,7 @@ The files in `native/src/web` become one big function, in the order that `WEB` i
 `native/src/page.rs` gives. They share one scope, so every name at the top level
 of a file has to be unique.
 
-`native/boa`, `native/blitz` and `native/vello-window` hold only the parts that Crust
+`native/boa`, `native/blitz`, `native/taffy` and `native/vello-window` hold only the parts that Crust
 changes. The rest
 comes from the exact versions pinned in `native/Cargo.toml`. Edit the copies in
 place. To move to a newer version, change the pinned version and carry the

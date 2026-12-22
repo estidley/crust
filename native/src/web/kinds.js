@@ -58,9 +58,8 @@
         HTMLSlotElement: "assign assignedElements assignedNodes name",
         HTMLSourceElement: "height media sizes src srcset type width",
         HTMLStyleElement: "disabled media sheet type",
-        HTMLTableElement: "rows width",
+        HTMLTableElement: "width",
         HTMLTableColElement: "width",
-        HTMLTableSectionElement: "rows",
         HTMLTableCellElement: "colSpan height rowSpan scope width",
         HTMLTemplateElement: "content htmlFor",
         HTMLTextAreaElement: "autocomplete checkValidity cols defaultValue disabled form labels maxLength minLength name placeholder readOnly " +

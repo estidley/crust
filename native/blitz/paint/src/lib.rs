@@ -27,8 +27,15 @@ const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
     all(feature = "apple-font-embolden", target_os = "ios"),
 ));
 
-/// The default color for text selection highlights
-const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
+/// The color behind selected text, on which text of the given color can still be read.
+fn selection_color(text: Color) -> Color {
+    let [red, green, blue, _] = text.components;
+    if 0.3 * red + 0.6 * green + 0.1 * blue > 0.6 {
+        Color::from_rgb8(0, 95, 184)
+    } else {
+        Color::from_rgb8(180, 213, 255)
+    }
+}
 
 /// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
 type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;

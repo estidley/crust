@@ -62,6 +62,8 @@ bitflags! {
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
         /// Whether a script said what this custom element is
         const IS_DEFINED = 0b00010000;
+        /// Whether an observer of a script listens for changes at or below this node
+        const IS_WATCHED = 0b00100000;
     }
 }
 

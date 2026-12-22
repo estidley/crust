@@ -1,7 +1,7 @@
 //! Opens the window at once and gets the graphics ready behind it. Starting
 //! those takes most of the time that Crust needs to start.
 
-use crate::page;
+use crate::dialogs;
 use crate::window::TOP;
 use anyrender::{RegisterResourceError, RenderContext, ResourceId, WindowHandle, WindowRenderer};
 use anyrender_vello::{VelloRendererOptions, VelloScenePainter, VelloWindowRenderer};
@@ -220,6 +220,7 @@ impl ApplicationHandler for App {
         if let Some(config) = self.config.take() {
             let mut view = View::init(config, event_loop, &self.shell.proxy);
             paint_first(&*view.window);
+            own_dialogs(&*view.window);
             keep_pace(&*view.window);
             let (id, window) = (view.window_id(), Arc::clone(&view.window));
             let events = self.events.clone();
@@ -270,10 +271,15 @@ impl ApplicationHandler for App {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
-        // What asks for a new picture from here on may be too late for this round.
-        page::new_round();
         self.shell.proxy_wake_up(event_loop);
-        page::new_round();
+    }
+}
+
+/// Dialogs that pages open belong to the window.
+fn own_dialogs(window: &dyn Window) {
+    if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|handle| handle.as_raw())
+    {
+        dialogs::set_owner(handle.hwnd.get());
     }
 }
 

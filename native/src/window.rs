@@ -5,12 +5,15 @@ use crate::address::{
     self, BOOKMARKS, DOWNLOADS, EXTENSIONS, HISTORY, NEW_TAB, SETTINGS, TASK_MANAGER,
 };
 use crate::app::Events;
+use crate::canvas::letters::{self, Font};
+use crate::favicon;
 use crate::internal::LOGO;
 use crate::net::Net;
-use crate::page::{self, Order, Orders, Picker, Surroundings};
+use crate::page::{Order, Orders, Picker, Surroundings};
+use crate::pane;
 use crate::qr;
-use crate::settings::{self, DownloadRecord, StartupMode, Store};
-use crate::shelf::Shelves;
+use crate::settings::{self, StartupMode, Store};
+use crate::shelf::{Entry, Shelves};
 use crate::shields::{self, AdBlockLevel, CookieBlockLevel, Shields};
 use crate::{First, Incognito};
 use blitz_dom::FontContext;
@@ -25,7 +28,7 @@ use dioxus_native::winit::monitor::Fullscreen;
 use dioxus_native::winit::window::ResizeDirection;
 use dioxus_native::{NodeHandle, SubDocumentAttr, use_window};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -35,8 +38,18 @@ use tokio::sync::mpsc::unbounded_channel;
 const STYLE: &str = include_str!("window.css");
 /// The height of the tabs and the toolbar together, as in `window.css`.
 pub const TOP: f64 = 87.0;
-/// The height of the bookmarks bar, when there is one.
+/// The height of the bookmarks bar, when it's on. The sizes after it are in `window.css` too.
 const BOOKMARKS_BAR: f64 = 33.0;
+const BAR_EDGES: f64 = 16.0;
+/// A bookmark without its title.
+const BOOKMARK: f64 = 38.0;
+const BOOKMARK_GAP: f64 = 2.0;
+/// With this, a bookmark gets as wide as Chrome's: 150 pixels.
+const TITLE_ON_BAR: f64 = 112.0;
+const TITLE_IN_LIST: f64 = 226.0;
+const MORE_BUTTON: f64 = 28.0;
+/// The menu of a bookmark.
+const BOOKMARK_MENU: (f64, f64) = (208.0, 128.0);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// The window has no border of its own, so these strips stand in for it.
@@ -66,6 +79,14 @@ const MENU_THREE_DOTS: &str = concat!(
     "</svg>"
 );
 
+/// Chrome's arrows after the last bookmark that fits.
+const MORE_BOOKMARKS: &str = concat!(
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">",
+    "<path d=\"M6 7l5 5-5 5M13 7l5 5-5 5\" fill=\"none\" stroke=\"currentColor\" ",
+    "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+    "</svg>"
+);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popout {
     None,
@@ -73,6 +94,10 @@ enum Popout {
     Extensions,
     Profile,
     Shields,
+    /// The bookmarks that don't fit on their bar.
+    MoreBookmarks,
+    /// What a right click on a bookmark offers.
+    Bookmark,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,7 +106,7 @@ enum Modal {
     Qr,
     TabSearch,
     NameWindow,
-    Cast,
+    RenameBookmark,
 }
 
 struct Tab {
@@ -136,6 +161,8 @@ pub fn Window() -> Element {
     let mut active = use_signal(|| 0_u64);
     let mut closed = use_signal(Vec::<Url>::new);
     let mut typed = use_signal(|| None::<String>);
+    // Whether the address field got the focus just now, so that a click selects all of it.
+    let mut fresh = use_signal(|| false);
     let mut bar = use_signal(|| None::<NodeHandle>);
     let mut popout = use_signal(|| Popout::None);
     let mut modal = use_signal(|| Modal::None);
@@ -145,14 +172,19 @@ pub fn Window() -> Element {
         let z = store.settings().appearance.default_zoom;
         move || z
     });
-    let mut find_open = use_signal(|| false);
-    let mut find_query = use_signal(String::new);
-    let mut devtools_open = use_signal(|| false);
     let mut tab_search_q = use_signal(String::new);
     let mut win_name_input = use_signal({
         let n = store.settings().window_name.unwrap_or_default();
         move || n
     });
+    // The bookmark whose menu is open, and where that menu goes.
+    let mut chosen = use_signal(|| None::<(Entry, f64, f64)>);
+    let mut bookmark_name = use_signal(String::new);
+    let mut width = use_signal({
+        let frame = Arc::clone(&frame);
+        move || f64::from(frame.surface_size().width) / frame.scale_factor()
+    });
+    let titles = use_hook(|| Rc::new(RefCell::new(Titles::new(fonts.clone()))));
     let mut toast = use_signal(|| None::<String>);
     let mut shields_show_list = use_signal(|| false);
     let mut picker_mode = use_signal(|| false);
@@ -168,6 +200,28 @@ pub fn Window() -> Element {
         net.set_orders(orders.clone());
         (orders, Rc::new(RefCell::new(Some(inbox))))
     });
+
+    // Bookmarks keep their icon, so that it's there before the page is.
+    let keep_icon = {
+        let (net, shelves) = (Arc::clone(&net), Arc::clone(&shelves));
+        use_callback(move |(page, bookmark, icon): (Url, String, Option<Url>)| {
+            if !shelves.is_bookmarked(&bookmark) {
+                return;
+            }
+            // Where browsers look when a page doesn't name one.
+            let usual = || page.join("/favicon.ico").ok();
+            let Some(icon) = icon.or_else(usual).filter(|icon| may_show(icon, &page)) else {
+                return;
+            };
+            let (net, shelves) = (Arc::clone(&net), Arc::clone(&shelves));
+            spawn(async move {
+                let icon = favicon::load(&net, icon, page).await;
+                if icon.is_some_and(|icon| shelves.set_bookmark_icon(&bookmark, &icon)) {
+                    rev += 1;
+                }
+            });
+        })
+    };
 
     let load = {
         let (net, shelves, store, shell, picker) = (
@@ -190,11 +244,7 @@ pub fn Window() -> Element {
             };
             let (size, scale) = (frame.surface_size(), frame.scale_factor());
             let bar = store.settings().appearance.show_bookmarks_bar;
-            let extra = if bar && !shelves.bookmarks().is_empty() {
-                BOOKMARKS_BAR
-            } else {
-                0.0
-            };
+            let extra = if bar { BOOKMARKS_BAR } else { 0.0 };
             let height = (f64::from(size.height) - (TOP + extra) * scale).max(120.0);
             let zoom_scale = (scale * f64::from(*zoom.peek()) / 100.0) as f32;
             let view = Viewport::new(size.width, height as u32, zoom_scale, ColorScheme::Light);
@@ -212,19 +262,27 @@ pub fn Window() -> Element {
             };
             let shelves = Arc::clone(&shelves);
             let store = Arc::clone(&store);
+            let asked = request.url.clone();
             spawn(async move {
-                let loaded = page::load(request, from, around).await;
+                let loaded = pane::load(request, from, around).await;
                 let mut tabs = tabs.write();
                 let tab = tabs.iter_mut().find(|tab| tab.id == id);
                 let Some(tab) = tab.filter(|tab| tab.turn == turn) else {
                     return;
                 };
                 let at = tab.at;
+                tab.icon = loaded.icon.filter(|icon| may_show(icon, &loaded.url));
                 tab.visits[at] = loaded.url;
                 tab.loading = false;
                 tab.title = loaded.title;
-                tab.icon = loaded.icon;
                 tab.document = Some(loaded.document);
+                if loaded.worked {
+                    let page = tab.url();
+                    keep_icon((page.clone(), page.to_string(), tab.icon.clone()));
+                    if *page != asked {
+                        keep_icon((page.clone(), asked.to_string(), tab.icon.clone()));
+                    }
+                }
                 if loaded.worked && tab.url().scheme() != "crust" && !incognito {
                     shelves.visit(tab.url().as_str(), &tab.title);
                 }
@@ -246,6 +304,19 @@ pub fn Window() -> Element {
         }
     });
 
+    let has_selection = use_callback(move |()| {
+        let mut any = false;
+        if let Some(bar) = bar() {
+            bar.doc_mut().with_text_input(bar.node_id(), |text| {
+                any = text
+                    .editor()
+                    .selected_text()
+                    .is_some_and(|text| !text.is_empty());
+            });
+        }
+        any
+    });
+
     let select_bar = use_callback(move |()| {
         if let Some(bar) = bar() {
             bar.doc_mut()
@@ -253,8 +324,15 @@ pub fn Window() -> Element {
         }
     });
 
-    let new_tab = use_callback(move |(request, from): (Request, Option<Url>)| {
-        let blank = request.url.as_str() == NEW_TAB;
+    // Selected once the whole address is in the field.
+    use_effect(move || {
+        if fresh() {
+            select_bar(());
+        }
+    });
+
+    // The new tab stays behind the open one.
+    let add_tab = use_callback(move |(request, from): (Request, Option<Url>)| {
         let id = tabs.peek().iter().map(|tab| tab.id).max().unwrap_or(0) + 1;
         let place = tabs.peek().iter().position(|tab| tab.id == active());
         let tab = Tab {
@@ -271,9 +349,14 @@ pub fn Window() -> Element {
         let end = tabs.peek().len();
         let place = place.filter(|_| from.is_some()).map_or(end, |at| at + 1);
         tabs.write().insert(place, tab);
-        active.set(id);
-        typed.set(None);
         load((id, request, from));
+        id
+    });
+
+    let new_tab = use_callback(move |(request, from): (Request, Option<Url>)| {
+        let blank = request.url.as_str() == NEW_TAB;
+        active.set(add_tab((request, from)));
+        typed.set(None);
         if blank {
             focus_bar(());
         }
@@ -371,11 +454,51 @@ pub fn Window() -> Element {
             let tabs = tabs.peek();
             let tab = tabs.iter().find(|tab| tab.id == *active.peek());
             if let Some(tab) = tab.filter(|tab| tab.url().scheme() != "crust") {
-                shelves.toggle_bookmark(tab.url().as_str(), &tab.name());
+                let url = tab.url();
+                shelves.toggle_bookmark(url.as_str(), &tab.title);
+                keep_icon((url.clone(), url.to_string(), tab.icon.clone()));
                 rev += 1;
             }
         })
     };
+
+    let open_bookmark = use_callback(move |(url, behind): (String, bool)| {
+        popout.set(Popout::None);
+        let Ok(url) = Url::parse(&url) else { return };
+        if behind {
+            add_tab((Request::get(url), None));
+        } else {
+            go((active(), Request::get(url), None));
+        }
+    });
+
+    let bookmark_menu = {
+        let frame = Arc::clone(&frame);
+        use_callback(move |(entry, x, y): (Entry, f64, f64)| {
+            let (size, scale) = (frame.surface_size(), frame.scale_factor());
+            let right = f64::from(size.width) / scale - BOOKMARK_MENU.0;
+            let bottom = f64::from(size.height) / scale - BOOKMARK_MENU.1;
+            chosen.set(Some((entry, x.min(right).max(0.0), y.min(bottom).max(0.0))));
+            popout.set(Popout::Bookmark);
+        })
+    };
+
+    let rename_bookmark = {
+        let shelves = Arc::clone(&shelves);
+        use_callback(move |()| {
+            modal.set(Modal::None);
+            if let Some((entry, ..)) = chosen() {
+                shelves.rename_bookmark(&entry.url, bookmark_name().trim());
+                rev += 1;
+            }
+        })
+    };
+
+    let toggle_popout = use_callback(move |which: Popout| {
+        let open = popout() == which;
+        popout.set(if open { Popout::None } else { which });
+        modal.set(Modal::None);
+    });
 
     let toggle_fullscreen = {
         let frame = Arc::clone(&frame);
@@ -416,53 +539,11 @@ pub fn Window() -> Element {
         })
     };
 
-    let save_page = {
-        let store = Arc::clone(&store);
-        use_callback(move |()| {
-            popout.set(Popout::None);
-            let tab_info = tabs
-                .peek()
-                .iter()
-                .find(|t| t.id == *active.peek())
-                .map(|t| (t.name(), t.url().to_string()));
-            if let Some((title, url)) = tab_info {
-                let s = store.settings();
-                let dir = PathBuf::from(&s.downloads.location);
-                let _ = std::fs::create_dir_all(&dir);
-                let safe: String = title
-                    .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                    .take(48)
-                    .collect();
-                let filename = format!("{}.html", if safe.is_empty() { "page" } else { &safe });
-                let path = dir.join(&filename);
-                let safe_title = crate::internal::escape(&title);
-                let safe_url = crate::internal::escape(&url);
-                let link_html = if url.starts_with("http://") || url.starts_with("https://") {
-                    format!("<a href='{safe_url}'>{safe_url}</a>")
-                } else {
-                    safe_url
-                };
-                let stub = format!(
-                    "<!doctype html><meta charset='utf-8'><title>{safe_title}</title><p>Saved from {link_html}</p>"
-                );
-                if std::fs::write(&path, stub).is_ok() {
-                    let saved_path = path.to_string_lossy().into_owned();
-                    store.update_settings(|st| {
-                        st.downloads_log.push(DownloadRecord {
-                            filename: filename.clone(),
-                            url: url.clone(),
-                            saved_path: saved_path.clone(),
-                        });
-                    });
-                    toast.set(Some(format!("Saved page to {saved_path}")));
-                    if s.downloads.show_when_done {
-                        open_own(DOWNLOADS);
-                    }
-                }
-            }
-        })
-    };
+    // What the menu shows in gray. Its shortcuts answer too, instead of doing nothing.
+    let not_yet = use_callback(move |what: &'static str| {
+        popout.set(Popout::None);
+        toast.set(Some(format!("Crust can't {what} yet.")));
+    });
 
     let toggle_bookmarks_bar = {
         let store = Arc::clone(&store);
@@ -495,19 +576,6 @@ pub fn Window() -> Element {
                 Some("Group 1".to_owned())
             };
         }
-    });
-
-    let trigger_reading_mode = use_callback(move |()| {
-        popout.set(Popout::None);
-        toast.set(Some("Reading mode toggled (Alt+Shift+R).".to_owned()));
-    });
-
-    let trigger_print = use_callback(move |()| {
-        popout.set(Popout::None);
-        save_page(());
-        toast.set(Some(
-            "Print: saved a printable copy to your Downloads folder (Ctrl+P).".to_owned(),
-        ));
     });
 
     let clear_browsing_data = {
@@ -627,18 +695,23 @@ pub fn Window() -> Element {
 
     // Global Chrome-parity keyboard shortcuts
     {
-        let (shell, events, picker_esc) = (
+        let (shell, events, picker_esc, frame) = (
             Arc::clone(&shell),
             use_context::<Events>(),
             Arc::clone(&picker),
+            Arc::clone(&frame),
         );
         let mut held = ModifiersState::empty();
         use_hook(move || {
             events.listen(move |event| match event {
-                WindowEvent::SurfaceResized(_) => {
+                WindowEvent::SurfaceResized(size) => {
                     let now = shell.is_window_maximized();
                     if now != *maximized.peek() {
                         maximized.set(now);
+                    }
+                    let now = f64::from(size.width) / frame.scale_factor();
+                    if now != *width.peek() {
+                        width.set(now);
                     }
                 }
                 WindowEvent::ModifiersChanged(new) => held = new.state(),
@@ -666,21 +739,14 @@ pub fn Window() -> Element {
                         (true, false, false, KeyCode::KeyJ) => open_own(DOWNLOADS),
                         (true, false, true, KeyCode::Delete) => clear_browsing_data(()),
                         (true, false, true, KeyCode::KeyB) => toggle_bookmarks_bar(()),
-                        (true, false, false, KeyCode::KeyP) => trigger_print(()),
-                        (true, false, false, KeyCode::KeyF) => find_open.toggle(),
-                        (true, false, false, KeyCode::KeyS) => save_page(()),
+                        (true, false, false, KeyCode::KeyP) => not_yet("print"),
+                        (true, false, false, KeyCode::KeyF) => not_yet("find text on a page"),
+                        (true, false, false, KeyCode::KeyS) => not_yet("save pages"),
                         (true, false, true, KeyCode::KeyA) => modal.set(Modal::TabSearch),
-                        (false, true, true, KeyCode::KeyR) => trigger_reading_mode(()),
-                        (false, true, true, KeyCode::KeyS) => {
-                            let next = if *popout.peek() == Popout::Shields {
-                                Popout::None
-                            } else {
-                                Popout::Shields
-                            };
-                            popout.set(next);
-                        }
+                        (false, true, true, KeyCode::KeyR) => not_yet("show pages in reading mode"),
+                        (false, true, true, KeyCode::KeyS) => toggle_popout(Popout::Shields),
                         (false, false, true, KeyCode::Escape) => open_own(TASK_MANAGER),
-                        (true, false, true, KeyCode::KeyI) => devtools_open.toggle(),
+                        (true, false, true, KeyCode::KeyI) => not_yet("show developer tools"),
                         (false, false, false, KeyCode::F11) => toggle_fullscreen(()),
                         (true, false, false, KeyCode::Equal) => adjust_zoom(10),
                         (true, false, false, KeyCode::Minus) => adjust_zoom(-10),
@@ -692,7 +758,6 @@ pub fn Window() -> Element {
                         (false, false, false, KeyCode::Escape) => {
                             popout.set(Popout::None);
                             modal.set(Modal::None);
-                            find_open.set(false);
                             picker_esc.stop();
                             picker_mode.set(false);
                             picker_hover.set(None);
@@ -785,11 +850,19 @@ pub fn Window() -> Element {
         tab_blocked.to_string()
     };
     let shields_btn_class = if current_host.is_some() && !site_shields.enabled {
-        "tool shields-btn shields-down"
+        "tool opener shields-btn shields-down"
     } else {
-        "tool shields-btn"
+        "tool opener shields-btn"
     };
     let bookmarks = shelves.bookmarks();
+    let fitting = {
+        let mut titles = titles.borrow_mut();
+        let widths = bookmarks.iter().map(|entry| {
+            let (_, title) = titles.cut(entry.name(), TITLE_ON_BAR);
+            BOOKMARK + title + BOOKMARK_GAP
+        });
+        how_many_fit(widths, width() - BAR_EDGES)
+    };
     let pinned_exts: Vec<_> = cur_settings
         .extensions
         .iter()
@@ -812,7 +885,8 @@ pub fn Window() -> Element {
         div { class: "strip", onpointerdown: move |_| press_strip(()),
             Tool {
                 icon: icon!("tab-list"),
-                class: "tab-search-btn",
+                class: "opener tab-search-btn",
+                early: true,
                 onpress: move |()| {
                     popout.set(Popout::None);
                     modal.set(if modal() == Modal::TabSearch { Modal::None } else { Modal::TabSearch });
@@ -911,16 +985,28 @@ pub fn Window() -> Element {
                             spawn(async move { focus_bar(()) });
                         }
                     },
-                    onfocus: {
-                        let whole = if blank { String::new() } else { url_str.clone() };
-                        move |_| {
-                            // The whole address, so that copying it copies all of it.
-                            typed.set(Some(whole.clone()));
-                            spawn(async move { select_bar(()) });
+                    onfocus: move |_| {
+                        // The whole address, so that copying it copies all of it.
+                        let tabs = tabs.peek();
+                        let tab = tabs.iter().find(|tab| tab.id == *active.peek());
+                        let whole = tab.map(|tab| tab.url().as_str());
+                        let whole = whole.filter(|url| *url != NEW_TAB).unwrap_or_default();
+                        typed.set(Some(whole.to_owned()));
+                        fresh.set(true);
+                    },
+                    onclick: move |_| {
+                        if fresh.replace(false) && !has_selection(()) {
+                            select_bar(());
                         }
                     },
-                    onblur: move |_| typed.set(None),
-                    oninput: move |event| typed.set(Some(event.value())),
+                    onblur: move |_| {
+                        typed.set(None);
+                        fresh.set(false);
+                    },
+                    oninput: move |event| {
+                        typed.set(Some(event.value()));
+                        fresh.set(false);
+                    },
                     onkeydown: move |event| match event.key() {
                         Key::Named(NamedKey::Enter) => {
                             event.prevent_default();
@@ -935,10 +1021,11 @@ pub fn Window() -> Element {
             // Crust Shields (official brand toast icon) with live blocked-count badge
             div {
                 class: "{shields_btn_class}",
-                onpointerdown: move |e| e.stop_propagation(),
-                onclick: move |e| {
-                    e.stop_propagation();
-                    popout.set(if popout() == Popout::Shields { Popout::None } else { Popout::Shields });
+                onpointerdown: move |event| {
+                    event.stop_propagation();
+                    if event.trigger_button() == Some(MouseButton::Primary) {
+                        toggle_popout(Popout::Shields);
+                    }
                 },
                 img { class: "shields-icon", src: "{*LOGO}" }
                 if tab_blocked > 0 {
@@ -962,65 +1049,55 @@ pub fn Window() -> Element {
             // Extensions pop-out button
             Tool {
                 icon: icon!("extensions"),
-                onpress: move |()| {
-                    popout.set(if popout() == Popout::Extensions { Popout::None } else { Popout::Extensions });
-                },
+                class: "opener",
+                early: true,
+                onpress: move |()| toggle_popout(Popout::Extensions),
             }
             // Local Profile avatar button (uses pack `profile.svg` in Incognito)
             div {
-                class: if incognito { "tool" } else { "tool avatar-btn" },
-                onpointerdown: move |e| e.stop_propagation(),
-                onclick: move |e| {
-                    e.stop_propagation();
-                    popout.set(if popout() == Popout::Profile { Popout::None } else { Popout::Profile });
+                class: if incognito { "tool opener" } else { "tool opener avatar-btn" },
+                onpointerdown: move |event| {
+                    event.stop_propagation();
+                    if event.trigger_button() == Some(MouseButton::Primary) {
+                        toggle_popout(Popout::Profile);
+                    }
                 },
                 dangerous_inner_html: if incognito { icon!("profile") } else { settings::avatar_svg(&cur_profile.avatar_id) },
             }
             // Chrome-style 3-dot Menu button (vertical dots, not the pack's horizontal hamburger)
             Tool {
                 icon: MENU_THREE_DOTS,
-                onpress: move |()| {
-                    popout.set(if popout() == Popout::Menu { Popout::None } else { Popout::Menu });
-                },
+                class: "opener",
+                early: true,
+                onpress: move |()| toggle_popout(Popout::Menu),
             }
         }
 
-        // Favorites / Bookmarks bar
-        if cur_settings.appearance.show_bookmarks_bar && !bookmarks.is_empty() {
+        // Bookmarks bar
+        if cur_settings.appearance.show_bookmarks_bar {
             div { class: "favbar",
-                for bm in bookmarks.iter().take(12) {
-                    {
-                        let bm_url = bm.url.clone();
-                        let bm_title = if bm.title.trim().is_empty() { bm.url.clone() } else { bm.title.clone() };
-                        rsx! {
-                            div {
-                                key: "{bm_url}",
-                                class: "fav-item",
-                                onclick: move |_| {
-                                    if let Ok(u) = Url::parse(&bm_url) {
-                                        go((active(), Request::get(u), None));
-                                    }
-                                },
-                                "{bm_title}"
-                            }
-                        }
+                if bookmarks.is_empty() {
+                    span { class: "hint", "For quick access, place your bookmarks here on the bookmarks bar." }
+                }
+                for entry in bookmarks.iter().take(fitting) {
+                    Bookmark {
+                        key: "{entry.url}",
+                        entry: entry.clone(),
+                        title: titles.borrow_mut().cut(entry.name(), TITLE_ON_BAR).0,
+                        icon: shelves.bookmark_icon(&entry.url),
+                        class: "bookmark",
+                        onopen: open_bookmark,
+                        onmenu: bookmark_menu,
                     }
                 }
-            }
-        }
-
-        // Inline Find Bar
-        if find_open() {
-            div { class: "findbar",
-                span { class: "menu-ic", dangerous_inner_html: icon!("search") }
-                span { "Find:" }
-                input {
-                    r#type: "text",
-                    value: "{find_query}",
-                    oninput: move |e| find_query.set(e.value()),
+                if fitting < bookmarks.len() {
+                    Tool {
+                        icon: MORE_BOOKMARKS,
+                        class: "opener more",
+                        early: true,
+                        onpress: move |()| toggle_popout(Popout::MoreBookmarks),
+                    }
                 }
-                span { class: "muted", "Esc to close" }
-                div { class: "mbtn", onclick: move |_| find_open.set(false), "Close" }
             }
         }
 
@@ -1061,17 +1138,6 @@ pub fn Window() -> Element {
                         key: "{tab.id}",
                         class: if tab.id == active() { "page" } else { "page hidden" },
                         "__webview_document": tab.document.clone(),
-                    }
-                }
-                if devtools_open() {
-                    div { class: "devtools",
-                        div { class: "devtools-head",
-                            span { "Crust Developer Tools (Ctrl+Shift+I)" }
-                            span { onclick: move |_| devtools_open.set(false), "[Close]" }
-                        }
-                        div { "URL: {url_str}" }
-                        div { "Title: {now.name()} | Zoom: {zoom}% | Loading: {now.loading}" }
-                        div { "Blocked ads/trackers: {blocked} | Worker threads: {cur_settings.performance.worker_threads} | Profile: {cur_profile.name}" }
                     }
                 }
             }
@@ -1522,6 +1588,57 @@ pub fn Window() -> Element {
             }
         }
 
+        // Bookmarks that don't fit on their bar
+        if popout() == Popout::MoreBookmarks {
+            div { class: "menu pop-more",
+                for entry in bookmarks.iter().skip(fitting) {
+                    Bookmark {
+                        key: "{entry.url}",
+                        entry: entry.clone(),
+                        title: titles.borrow_mut().cut(entry.name(), TITLE_IN_LIST).0,
+                        icon: shelves.bookmark_icon(&entry.url),
+                        class: "item bookmark",
+                        onopen: open_bookmark,
+                        onmenu: bookmark_menu,
+                    }
+                }
+            }
+        }
+
+        // Right-click menu of a bookmark
+        if popout() == Popout::Bookmark {
+            if let Some((entry, left, top)) = chosen() {
+                {
+                    let (opened, deleted) = (entry.url.clone(), entry.url.clone());
+                    let shelves = Arc::clone(&shelves);
+                    rsx! {
+                        div { class: "menu pop-bookmark", style: "left:{left}px;top:{top}px",
+                            div { class: "item", onclick: move |_| open_bookmark((opened.clone(), true)), "Open in new tab" }
+                            div { class: "line" }
+                            div {
+                                class: "item",
+                                onclick: move |_| {
+                                    popout.set(Popout::None);
+                                    bookmark_name.set(entry.name().to_owned());
+                                    modal.set(Modal::RenameBookmark);
+                                },
+                                "Rename…"
+                            }
+                            div {
+                                class: "item",
+                                onclick: move |_| {
+                                    popout.set(Popout::None);
+                                    shelves.remove_bookmark(&deleted);
+                                    rev += 1;
+                                },
+                                "Delete"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Local Profile Switcher Pop-out
         if popout() == Popout::Profile {
             div { class: "menu pop-prof",
@@ -1630,15 +1747,15 @@ pub fn Window() -> Element {
                     }
                 }
                 div { class: "line" }
-                div { class: "item", onclick: move |_| trigger_print(()), "Print…" span { "Ctrl+P" } }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); find_open.toggle(); },
+                div { class: "item off", "Print…" span { "Not yet" } }
+                div { class: "item off",
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("search") } "Find and edit" }
-                    span { "Ctrl+F" }
+                    span { "Not yet" }
                 }
                 div { class: "subhead", "Cast, save, and share" }
-                div { class: "item", onclick: move |_| save_page(()),
+                div { class: "item off",
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("downloads") } "Save page as…" }
-                    span { "Ctrl+S" }
+                    span { "Not yet" }
                 }
                 div { class: "item", onclick: move |_| copy_link(()),
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("share") } "Copy link" }
@@ -1646,7 +1763,7 @@ pub fn Window() -> Element {
                 div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::Qr); },
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("share") } "Create QR code" }
                 }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::Cast); }, "Cast…" span { "Local" } }
+                div { class: "item off", "Cast…" span { "Not yet" } }
                 div { class: "line" }
                 div { class: "subhead", "More tools" }
                 div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::TabSearch); },
@@ -1656,10 +1773,10 @@ pub fn Window() -> Element {
                 div { class: "item", onclick: move |_| { popout.set(Popout::None); modal.set(Modal::NameWindow); }, "Name window…" }
                 div { class: "item", onclick: move |_| toggle_vertical_tabs(()), if vert_tabs { "Show tabs horizontally" } else { "Show tabs vertically" } }
                 div { class: "item", onclick: move |_| open_own("crust:settings#profiles"), "Customize Crust" }
-                div { class: "item", onclick: move |_| trigger_reading_mode(()), "Reading mode" span { "Alt+Shift+R" } }
+                div { class: "item off", "Reading mode" span { "Not yet" } }
                 div { class: "item", onclick: move |_| open_own("crust:settings#performance"), "Performance" }
                 div { class: "item", onclick: move |_| open_own(TASK_MANAGER), "Task manager" span { "Shift+Esc" } }
-                div { class: "item", onclick: move |_| { popout.set(Popout::None); devtools_open.toggle(); }, "Developer tools" span { "Ctrl+Shift+I" } }
+                div { class: "item off", "Developer tools" span { "Not yet" } }
                 div { class: "line" }
                 div { class: "item", onclick: move |_| open_own(SETTINGS),
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("settings") } "Settings" }
@@ -1760,14 +1877,30 @@ pub fn Window() -> Element {
             }
         }
 
-        // Cast Modal
-        if modal() == Modal::Cast {
+        // Rename Bookmark Modal
+        if modal() == Modal::RenameBookmark {
             div { class: "modal",
-                h3 { "Cast (Pure-Rust Roadmap)" }
-                div { style: "margin-bottom:12px",
-                    "Local network Cast discovery (pure-Rust mDNS/DNS-SD + media streaming) is queued for a dedicated follow-up PR so no C/C++ or Google Cast telemetry libraries are pulled into Crust."
+                h3 { "Rename bookmark" }
+                input {
+                    r#type: "text",
+                    value: "{bookmark_name}",
+                    onmounted: move |event: Event<MountedData>| {
+                        let input = event.downcast::<NodeHandle>().cloned();
+                        spawn(async move {
+                            if let Some(input) = input {
+                                drop(input.set_focus(true));
+                            }
+                        });
+                    },
+                    oninput: move |event| bookmark_name.set(event.value()),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Enter) {
+                            rename_bookmark(());
+                        }
+                    },
                 }
-                div { class: "mbtn", onclick: move |_| modal.set(Modal::None), "Close" }
+                div { class: "mbtn primary", onclick: move |_| rename_bookmark(()), "Save" }
+                div { class: "mbtn", onclick: move |_| modal.set(Modal::None), "Cancel" }
             }
         }
 
@@ -1805,6 +1938,111 @@ fn short_address(url: &Url) -> String {
         .to_owned()
 }
 
+/// The window can read any file, so a page from the web mustn't name one as its icon.
+fn may_show(icon: &Url, page: &Url) -> bool {
+    match icon.scheme() {
+        "data" | "http" | "https" => true,
+        "file" => page.scheme() == "file",
+        _ => false,
+    }
+}
+
+/// How many bookmarks fit on their bar. If some don't, there's a button for them.
+fn how_many_fit(widths: impl IntoIterator<Item = f64>, room: f64) -> usize {
+    let (mut end, mut beside_button) = (0.0, 0);
+    let mut all = 0;
+    for width in widths {
+        end += width;
+        if end > room {
+            return beside_button;
+        }
+        all += 1;
+        if end <= room - MORE_BUTTON {
+            beside_button = all;
+        }
+    }
+    all
+}
+
+/// Cuts a title that is too wide. Also returns how wide it is then.
+fn shorten(title: &str, room: f64, mut measure: impl FnMut(&str) -> f64) -> (String, f64) {
+    let whole = measure(title);
+    if whole <= room {
+        return (title.to_owned(), whole);
+    }
+    let ends: Vec<_> = title.char_indices().map(|(end, _)| end).collect();
+    let cut = |end: usize| format!("{}…", title[..end].trim_end());
+    let fitting = ends.partition_point(|&end| measure(&cut(end)) <= room);
+    let short = cut(fitting.checked_sub(1).map_or(0, |last| ends[last]));
+    let width = measure(&short);
+    (short, width)
+}
+
+/// The titles of bookmarks, cut to the room they have. Blitz can't draw the dots of
+/// `text-overflow` yet, and the bar has to know how wide they are anyway.
+struct Titles {
+    fonts: FontContext,
+    known: HashMap<(String, u32), (String, f64)>,
+}
+
+impl Titles {
+    fn new(fonts: FontContext) -> Self {
+        let known = HashMap::new();
+        Self { fonts, known }
+    }
+
+    fn cut(&mut self, title: &str, room: f64) -> (String, f64) {
+        let key = (title.to_owned(), room as u32);
+        if let Some(known) = self.known.get(&key) {
+            return known.clone();
+        }
+        let font = Rc::new(Font {
+            families: "\"Segoe UI\", sans-serif".to_owned(),
+            size: 12.0,
+            ..Font::default()
+        });
+        let fonts = &mut self.fonts;
+        let cut = shorten(title, room, |text| letters::line(fonts, &font, text).width);
+        self.known.insert(key, cut.clone());
+        cut
+    }
+}
+
+/// A bookmark, on the bar or in the list of those that don't fit on it.
+#[component]
+fn Bookmark(
+    entry: Entry,
+    title: String,
+    icon: Option<String>,
+    class: &'static str,
+    /// The address, and whether it opens in a tab behind this one.
+    onopen: Callback<(String, bool)>,
+    onmenu: Callback<(Entry, f64, f64)>,
+) -> Element {
+    let (here, behind) = (entry.url.clone(), entry.url.clone());
+    rsx! {
+        div {
+            class,
+            onclick: move |event| onopen.call((here.clone(), event.modifiers().ctrl())),
+            onauxclick: move |event| {
+                if event.trigger_button() == Some(MouseButton::Auxiliary) {
+                    onopen.call((behind.clone(), true));
+                }
+            },
+            oncontextmenu: move |event| {
+                let place = event.client_coordinates();
+                onmenu.call((entry.clone(), place.x, place.y));
+            },
+            if let Some(icon) = icon {
+                img { class: "favicon", src: "{icon}" }
+            } else {
+                span { class: "favicon", dangerous_inner_html: icon!("globe") }
+            }
+            span { class: "name", "{title}" }
+        }
+    }
+}
+
 /// A button with a picture on it.
 #[component]
 fn Tool(
@@ -1812,14 +2050,22 @@ fn Tool(
     onpress: Callback,
     #[props(default)] class: &'static str,
     #[props(default)] off: bool,
+    /// It acts when it's pressed, not when it's let go. Chrome's menus open like that.
+    #[props(default)]
+    early: bool,
 ) -> Element {
     rsx! {
         div {
             class: if off { "tool off {class}" } else { "tool {class}" },
-            onpointerdown: move |event| event.stop_propagation(),
+            onpointerdown: move |event| {
+                event.stop_propagation();
+                if early && !off && event.trigger_button() == Some(MouseButton::Primary) {
+                    onpress.call(());
+                }
+            },
             onclick: move |event| {
                 event.stop_propagation();
-                if !off {
+                if !early && !off {
                     onpress.call(());
                 }
             },
@@ -1830,18 +2076,19 @@ fn Tool(
 
 #[cfg(test)]
 mod tests {
-    use super::{STYLE, TOP, Url, short_address};
+    use super::{
+        BOOKMARK, BOOKMARKS_BAR, STYLE, TOP, Url, how_many_fit, may_show, short_address, shorten,
+    };
     use blitz_dom::{Document, DocumentConfig};
     use blitz_traits::shell::{ColorScheme, Viewport};
     use blitz_vibey_script::ScriptDocument;
 
-    /// Dioxus puts the window's elements into a `<main id="main">`. Pages were once
-    /// given no height because of it, so every page was blank.
-    #[test]
-    fn pages_fill_the_window() {
+    /// Lays out the window with something between the toolbar and the page. Dioxus puts its
+    /// elements into a `<main id="main">`.
+    fn laid_out(between: &str) -> ScriptDocument {
         let html = format!(
             "<style>{STYLE}</style><body><main id=main><div class=strip></div>\
-             <div class=toolbar></div><div class=workspace><div class=page-col><web-view class=page></web-view></div></div></main>"
+             <div class=toolbar></div>{between}<div class=workspace><div class=page-col><web-view class=page></web-view></div></div></main>"
         );
         let config = DocumentConfig {
             viewport: Some(Viewport::new(1280, 860, 1.0, ColorScheme::Light)),
@@ -1849,10 +2096,63 @@ mod tests {
         };
         let mut window = ScriptDocument::from_markup(&html, config);
         window.inner_mut().resolve_at_frame_time();
+        window
+    }
+
+    fn size(window: &ScriptDocument, part: &str) -> (f32, f32) {
         let window = window.inner();
-        let page = window.query_selector(".page").unwrap().unwrap();
-        let size = window.get_node(page).unwrap().final_layout().size;
-        assert_eq!((size.width, size.height), (1280.0, 860.0 - TOP as f32));
+        let part = window.query_selector(part).unwrap().unwrap();
+        let size = window.get_node(part).unwrap().final_layout().size;
+        (size.width, size.height)
+    }
+
+    /// Pages were once given no height because of the `<main>`, so every page was blank.
+    #[test]
+    fn pages_fill_the_window() {
+        let window = laid_out("");
+        assert_eq!(size(&window, ".page"), (1280.0, 860.0 - TOP as f32));
+    }
+
+    #[test]
+    fn bookmarks_have_the_sizes_that_are_counted_on() {
+        let window = laid_out(
+            "<div class=favbar><div class=bookmark><span class=favicon></span>\
+             <span class=name></span></div></div>",
+        );
+        let page = 860.0 - (TOP + BOOKMARKS_BAR) as f32;
+        assert_eq!(size(&window, ".page"), (1280.0, page));
+        assert_eq!(size(&window, ".bookmark"), (BOOKMARK as f32, 26.0));
+        assert_eq!(size(&window, ".favicon"), (16.0, 16.0));
+    }
+
+    #[test]
+    fn bookmarks_leave_room_for_the_button_after_them() {
+        for (room, fitting) in [(400.0, 4), (399.0, 3), (320.0, 2), (0.0, 0)] {
+            assert_eq!(how_many_fit([100.0; 4], room), fitting);
+        }
+    }
+
+    #[test]
+    fn long_titles_end_in_dots() {
+        let measure = |text: &str| 10.0 * text.chars().count() as f64;
+        for (title, short, width) in [
+            ("abcd", "abcd", 40.0),
+            ("abcdef", "abc…", 40.0),
+            ("ab cdef", "ab…", 30.0),
+            ("äöüäöü", "äöü…", 40.0),
+        ] {
+            assert_eq!(shorten(title, 40.0, measure), (short.to_owned(), width));
+        }
+    }
+
+    #[test]
+    fn pages_cant_show_files_as_their_icon() {
+        let url = |text| Url::parse(text).unwrap();
+        let (web, local) = (url("https://a.test/"), url("file:///C:/a.html"));
+        assert!(may_show(&url("https://b.test/icon.png"), &web));
+        assert!(may_show(&url("data:image/png;base64,AAAA"), &web));
+        assert!(!may_show(&url("file:///C:/icon.png"), &web));
+        assert!(may_show(&url("file:///C:/icon.png"), &local));
     }
 
     #[test]

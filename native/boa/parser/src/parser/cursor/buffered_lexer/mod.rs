@@ -140,7 +140,7 @@ where
         let previous_index = self.write_index.checked_sub(1).unwrap_or(PEEK_BUF_SIZE - 1);
 
         if let Some(ref token) = self.peeked[previous_index]
-            && token.kind() == &TokenKind::LineTerminator
+            && matches!(token.kind(), TokenKind::LineTerminator)
         {
             // We don't want to have multiple contiguous line terminators in the buffer, since
             // they have no meaning.
@@ -193,7 +193,7 @@ where
         }
 
         if let Some(ref token) = self.peeked[self.read_index] {
-            if skip_line_terminators && token.kind() == &TokenKind::LineTerminator {
+            if skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator) {
                 // We only store 1 contiguous line terminator, so if the one at `self.read_index`
                 // was a line terminator, we know that the next won't be one.
                 self.read_index = (self.read_index + 1) % PEEK_BUF_SIZE;
@@ -243,6 +243,15 @@ where
             "you cannot skip more than {MAX_PEEK_SKIP} elements",
         );
 
+        // Mostly the next token is asked for, over and over.
+        if skip_n == 0
+            && self.read_index != self.write_index
+            && let Some(token) = &self.peeked[self.read_index]
+            && !matches!(token.kind(), TokenKind::LineTerminator)
+        {
+            return Ok(self.peeked[self.read_index].as_ref());
+        }
+
         let mut read_index = self.read_index;
         let mut count = 0;
         let res_token = loop {
@@ -251,7 +260,7 @@ where
             }
 
             if let Some(ref token) = self.peeked[read_index] {
-                if skip_line_terminators && token.kind() == &TokenKind::LineTerminator {
+                if skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator) {
                     read_index = (read_index + 1) % PEEK_BUF_SIZE;
                     // We only store 1 contiguous line terminator, so if the one at `self.read_index`
                     // was a line terminator, we know that the next won't be one.
@@ -276,6 +285,16 @@ where
     #[inline]
     pub(super) fn linear_pos(&self) -> LinearPosition {
         self.last_linear_pos
+    }
+
+    /// Whether there was a `super` after a place.
+    pub(super) fn had_super_since(&self, start: LinearPosition) -> bool {
+        self.lexer.last_super().is_some_and(|last| last >= start)
+    }
+
+    /// Whether there were private names so far.
+    pub(super) const fn had_private_names(&self) -> bool {
+        self.lexer.private_names()
     }
 
     pub(super) fn take_source(&mut self) -> boa_ast::SourceText {

@@ -1,0 +1,41 @@
+<!doctype html><html><head><title>Numbers, money and dates</title></head><body><pre id=o>scripts did not run</pre><script>
+// Prices, percentages, units and dates in the languages that are used the most.
+const report = {};
+const check = (name, ask) => { try { report[name] = ask(); } catch (error) { report[name] = String(error); } };
+const languages = ["en-US", "en-GB", "en-CA", "de", "de-CH", "fr", "es", "es-MX", "it", "pt-BR", "nl", "pl", "sv", "ru", "tr", "ja", "zh-CN", "ko"];
+for (const language of languages) {
+    for (const currency of ["USD", "EUR", "GBP", "JPY"]) check(`${language} ${currency}`, () => new Intl.NumberFormat(language, { style: "currency", currency }).format(-1234.5));
+    check(`${language} percent`, () => new Intl.NumberFormat(language, { style: "percent", maximumFractionDigits: 1 }).format(0.1234));
+    check(`${language} number`, () => (1234567.891).toLocaleString(language));
+    check(`${language} date`, () => new Date(Date.UTC(2026, 11, 2, 15, 4, 5)).toLocaleDateString(language, { timeZone: "UTC" }));
+    check(`${language} parts`, () => new Intl.NumberFormat(language).formatToParts(-1234567.5).map(({ type, value }) => `${type}=${value}`).join("|"));
+}
+const english = (options, value) => new Intl.NumberFormat("en-US", options).format(value);
+const money = { style: "currency", currency: "USD" };
+check("whole price", () => english({ ...money, minimumFractionDigits: 0 }, 1200));
+check("short price", () => english({ ...money, notation: "compact" }, 1234567));
+check("price in brackets", () => english({ ...money, currencySign: "accounting" }, -5));
+check("price with a code", () => english({ ...money, currencyDisplay: "code" }, 5));
+check("price with a name", () => english({ ...money, currencyDisplay: "name" }, 5));
+check("other price", () => english({ style: "currency", currency: "CHF" }, 5));
+check("price parts", () => JSON.stringify(new Intl.NumberFormat("en-US", money).formatToParts(-1234.5)));
+check("percent parts", () => JSON.stringify(new Intl.NumberFormat("en-US", { style: "percent" }).formatToParts(0.5)));
+check("compact parts", () => JSON.stringify(new Intl.NumberFormat("en-US", { notation: "compact" }).formatToParts(1234567)));
+check("compact", () => [999, 1234, 12345, 1234567, 1e9].map((value) => english({ notation: "compact" }, value)).join(" "));
+for (const unit of ["kilometer", "kilometer-per-hour", "mile-per-hour", "megabyte", "celsius", "day", "hour", "minute", "second", "percent", "liter"]) {
+    check(unit, () => ["long", "short", "narrow"].map((unitDisplay) => [1, 16].map((value) => english({ style: "unit", unit, unitDisplay }, value)).join(" ")).join(" "));
+}
+const moment = new Date(Date.UTC(2026, 11, 2, 15, 4, 5));
+const parts = (options) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...options }).formatToParts(moment).map(({ type, value }) => `${type}=${value}`).join("|");
+check("date parts", () => parts({}));
+check("long date parts", () => parts({ weekday: "long", year: "numeric", month: "long", day: "numeric" }));
+check("time parts", () => parts({ hour: "numeric", minute: "2-digit", second: "2-digit" }));
+check("day time parts", () => parts({ hour: "2-digit", minute: "2-digit", hour12: false }));
+check("style parts", () => parts({ dateStyle: "medium", timeStyle: "short" }));
+check("month and year", () => parts({ month: "short", year: "numeric" }));
+for (const [value, unit] of [[-1, "day"], [1, "day"], [0, "day"], [-3, "hours"], [2, "weeks"], [-1, "month"], [1, "year"], [-1234, "second"]]) {
+    for (const numeric of ["always", "auto"]) for (const style of ["long", "short", "narrow"]) check(`${value} ${unit} ${numeric} ${style}`, () => new Intl.RelativeTimeFormat("en", { numeric, style }).format(value, unit));
+}
+document.getElementById("o").textContent = JSON.stringify(report, null, 1);
+fetch("/report", { method: "POST", body: JSON.stringify(report) });
+</script></body></html>

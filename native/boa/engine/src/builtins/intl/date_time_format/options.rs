@@ -302,6 +302,73 @@ impl FormatOptions {
         }
     }
 
+    /// Whether the year was asked for with all of its digits.
+    pub(super) fn has_full_year(&self) -> bool {
+        matches!(self.year, Some(Year::Numeric))
+    }
+
+    /// Whether days, months or hours have to be two digits long.
+    pub(super) fn has_two_digits(&self) -> bool {
+        matches!(self.day, Some(Day::TwoDigit))
+            || matches!(self.month, Some(Month::TwoDigit))
+            || matches!(self.hour, Some(Hour::TwoDigit))
+    }
+
+    /// Whether the day and the month are numbers that don't have to be two digits long.
+    pub(super) fn has_plain_numbers(&self) -> bool {
+        !self.has_two_digits() && matches!(self.month, Some(Month::Numeric))
+    }
+
+    pub(super) fn has_hour(&self) -> bool {
+        self.hour.is_some()
+    }
+
+    /// The names and values of the options for the parts of a date, in the standard's order.
+    pub(super) fn fields(&self) -> Vec<(&'static str, &'static str)> {
+        let digits = |is_two: bool| if is_two { "2-digit" } else { "numeric" };
+        let mut fields = Vec::new();
+        let mut add = |name, value: Option<&'static str>| fields.extend(value.map(|value| (name, value)));
+        add("weekday", self.week_day.map(|it| match it {
+            WeekDay::Narrow => "narrow",
+            WeekDay::Short => "short",
+            WeekDay::Long => "long",
+        }));
+        add("era", self.era.map(|it| match it {
+            Era::Narrow => "narrow",
+            Era::Short => "short",
+            Era::Long => "long",
+        }));
+        add("year", self.year.map(|it| digits(matches!(it, Year::TwoDigit))));
+        add("month", self.month.map(|it| match it {
+            Month::TwoDigit => "2-digit",
+            Month::Numeric => "numeric",
+            Month::Narrow => "narrow",
+            Month::Short => "short",
+            Month::Long => "long",
+        }));
+        add("day", self.day.map(|it| digits(matches!(it, Day::TwoDigit))));
+        add("dayPeriod", self.day_period.map(|it| match it {
+            DayPeriod::Narrow => "narrow",
+            DayPeriod::Short => "short",
+            DayPeriod::Long => "long",
+        }));
+        add("hour", self.hour.map(|it| digits(matches!(it, Hour::TwoDigit))));
+        // Minutes and seconds always have two digits next to something bigger.
+        let is_alone = self.hour.is_none();
+        add("minute", self.minute.map(|it| digits(!is_alone || matches!(it, Minute::TwoDigit))));
+        let is_alone = is_alone && self.minute.is_none();
+        add("second", self.second.map(|it| digits(!is_alone || matches!(it, Second::TwoDigit))));
+        add("timeZoneName", self.time_zone_name.map(|it| match it {
+            TimeZoneName::Short => "short",
+            TimeZoneName::Long => "long",
+            TimeZoneName::ShortOffset => "shortOffset",
+            TimeZoneName::LongOffset => "longOffset",
+            TimeZoneName::ShortGeneric => "shortGeneric",
+            TimeZoneName::LongGeneric => "longGeneric",
+        }));
+        fields
+    }
+
     /// Convert the current `FormatOptions` to a [`TimePrecision`].
     pub(super) fn to_time_fields(&self) -> Option<TimePrecision> {
         match (

@@ -472,6 +472,7 @@ where
     type Output = AstFunctionBody;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let before = cursor.linear_pos();
         let start = if self.parse_full_input {
             cursor
                 .peek(0, interner)?
@@ -500,7 +501,7 @@ where
             )));
         }
 
-        if contains_invalid_object_literal(&body) {
+        if cursor.had_cover_since(before) && contains_invalid_object_literal(&body) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid object literal in function statement list".into(),
                 Position::new(1, 1),

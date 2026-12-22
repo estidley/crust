@@ -64,6 +64,11 @@ input {
     display: inline-block;
 }
 
+::placeholder {
+    color: #757575;
+    opacity: 1;
+}
+
 /* https://html.spec.whatwg.org/#hidden-elements */
 input[type="hidden" i] {
     display: none !important;

@@ -1,0 +1,267 @@
+    // --- MediaSource ---------------------------------------------------------
+    // Pages hand over a video in pieces. `film` puts them together, and `media.js` plays them.
+    const sourceSecret = {};
+    const wrongState = (message) => { throw new DOMException(message, "InvalidStateError"); };
+    let lastBuffer = 0;
+    /** What only the code in here may know about sources and their buffers. */
+    const insides = new WeakMap();
+    const within = (object) => insides.get(object) ?? refuse();
+
+    class SourceBufferList extends EventTarget {
+        constructor(secret) {
+            super();
+            if (secret !== sourceSecret) refuse();
+        }
+        get length() { return within(this).all.length; }
+        [Symbol.iterator]() { return within(this).all[Symbol.iterator](); }
+    }
+    const bufferList = () => {
+        const list = new SourceBufferList(sourceSecret);
+        insides.set(list, { all: [] });
+        return list;
+    };
+    const relist = (list, all, event) => {
+        const inside = within(list);
+        for (let at = 0; at < Math.max(all.length, inside.all.length); at++) {
+            if (at < all.length) Object.defineProperty(list, at, { value: all[at], configurable: true, enumerable: true });
+            else delete list[at];
+        }
+        inside.all = all;
+        later(() => fire(list, event));
+    };
+
+    const pieceOf = (data) => {
+        if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        if (data instanceof ArrayBuffer) return new Uint8Array(data);
+        throw new TypeError("These aren't bytes");
+    };
+    class SourceBuffer extends EventTarget {
+        constructor(secret) {
+            super();
+            if (secret !== sourceSecret) refuse();
+        }
+        get updating() { return within(this).updating; }
+        get buffered() {
+            const { source, handle } = within(this);
+            if (!source) wrongState("This buffer isn't in use anymore");
+            return new TimeRanges(films, film.fill(handle, "buffered"));
+        }
+        get mode() { return within(this).mode; }
+        set mode(mode) {
+            if (mode !== "segments" && mode !== "sequence") return;
+            film.fill(readyBuffer(this).handle, "mode", mode === "sequence");
+            within(this).mode = mode;
+        }
+        get timestampOffset() { return within(this).offset; }
+        set timestampOffset(offset) {
+            offset = finite(offset);
+            film.fill(readyBuffer(this).handle, "offset", offset);
+            within(this).offset = offset;
+        }
+        get appendWindowStart() { return within(this).from; }
+        set appendWindowStart(from) {
+            from = finite(from);
+            const inside = readyBuffer(this);
+            if (from < 0 || from >= inside.until) throw new TypeError("The window has to start before its end");
+            film.fill(inside.handle, "from", from);
+            inside.from = from;
+        }
+        get appendWindowEnd() { return within(this).until; }
+        set appendWindowEnd(until) {
+            until = Number(until);
+            const inside = readyBuffer(this);
+            if (Number.isNaN(until) || until <= inside.from) throw new TypeError("The window has to end after its start");
+            film.fill(inside.handle, "until", until);
+            inside.until = until;
+        }
+        appendBuffer(data) {
+            const piece = pieceOf(data);
+            const inside = readyBuffer(this);
+            const source = within(inside.source);
+            if (source.element.error) wrongState("The video is broken");
+            if (source.state === "ended") {
+                source.state = "open";
+                later(() => fire(inside.source, "sourceopen"));
+            }
+            inside.updating = true;
+            if (!film.fill(inside.handle, "append", piece)) {
+                inside.updating = false;
+                throw new DOMException("There's no room for more", "QuotaExceededError");
+            }
+        }
+        abort() {
+            const inside = within(this);
+            if (!inside.source || inside.source.readyState !== "open") wrongState("This buffer isn't in use");
+            film.fill(inside.handle, "abort");
+            Object.assign(inside, { from: 0, until: Infinity });
+            if (!inside.updating) return;
+            inside.updating = false;
+            inside.stopped = true;
+            later(() => {
+                inside.stopped = false;
+                fire(this, "abort");
+                fire(this, "updateend");
+            });
+        }
+        remove(start, end) {
+            const inside = readyBuffer(this);
+            [start, end] = [finite(start), Number(end)];
+            const { duration } = inside.source;
+            if (Number.isNaN(duration) || start < 0 || start > duration || !(end > start)) throw new TypeError("There's no such part");
+            inside.updating = true;
+            if (!film.fill(inside.handle, "remove", start, end)) inside.updating = false;
+        }
+    }
+    const readyBuffer = (buffer) => {
+        const inside = within(buffer);
+        if (!inside.source) wrongState("This buffer isn't in use anymore");
+        if (inside.updating) wrongState("This buffer is still busy");
+        return inside;
+    };
+
+    class MediaSource extends EventTarget {
+        constructor() {
+            super();
+            insides.set(this, { state: "closed", handle: null, element: null, buffers: bufferList(), active: bufferList(), live: null });
+        }
+        static isTypeSupported(kind) { return film.takes(String(kind)); }
+        static get canConstructInDedicatedWorker() { return false; }
+        get readyState() { return within(this).state; }
+        get sourceBuffers() { return within(this).buffers; }
+        get activeSourceBuffers() { return within(this).active; }
+        get duration() {
+            const { state, handle } = within(this);
+            return state === "closed" ? NaN : film.direct(handle, "duration");
+        }
+        set duration(duration) {
+            duration = Number(duration);
+            if (!(duration >= 0)) throw new TypeError("That's no duration");
+            const inside = openSource(this);
+            if (this.duration !== duration) film.direct(inside.handle, "lasts", duration);
+        }
+        addSourceBuffer(kind) {
+            kind = String(kind);
+            if (!kind) throw new TypeError("It needs a type");
+            if (!film.takes(kind)) throw new DOMException(`Crust can't play ${kind}`, "NotSupportedError");
+            const inside = within(this);
+            if (inside.state !== "open") wrongState("The source isn't open");
+            const number = ++lastBuffer;
+            const handle = film.direct(inside.handle, "add", kind, number);
+            if (!handle) throw new DOMException("There are too many buffers", "QuotaExceededError");
+            const buffer = new SourceBuffer(sourceSecret);
+            insides.set(buffer, { source: this, handle, number, updating: false, stopped: false, mode: "segments", offset: 0, from: 0, until: Infinity });
+            relist(inside.buffers, [...inside.buffers, buffer], "addsourcebuffer");
+            relist(inside.active, [...inside.active, buffer], "addsourcebuffer");
+            return buffer;
+        }
+        removeSourceBuffer(buffer) {
+            const inside = within(this);
+            const old = within(buffer);
+            if (old.source !== this) throw new DOMException("That buffer isn't one of these", "NotFoundError");
+            film.direct(inside.handle, "drop", old.handle);
+            if (old.updating) later(() => { fire(buffer, "abort"); fire(buffer, "updateend"); });
+            Object.assign(old, { source: null, updating: false });
+            const others = (list) => [...list].filter((other) => other !== buffer);
+            relist(inside.buffers, others(inside.buffers), "removesourcebuffer");
+            relist(inside.active, others(inside.active), "removesourcebuffer");
+        }
+        endOfStream(error) {
+            const inside = openSource(this);
+            if (error !== undefined && error !== "network" && error !== "decode") throw new TypeError("There's no such error");
+            film.direct(inside.handle, "end", error === "network" ? 1 : error === "decode" ? 2 : 0);
+        }
+        setLiveSeekableRange(start, end) {
+            const inside = within(this);
+            if (inside.state !== "open") wrongState("The source isn't open");
+            if (!(start >= 0 && end >= start)) throw new TypeError("That's no range");
+            inside.live = [Number(start), Number(end)];
+        }
+        clearLiveSeekableRange() {
+            const inside = within(this);
+            if (inside.state !== "open") wrongState("The source isn't open");
+            inside.live = null;
+        }
+    }
+    const openSource = (source) => {
+        const inside = within(source);
+        if (inside.state !== "open") wrongState("The source isn't open");
+        if ([...inside.buffers].some((buffer) => buffer.updating)) wrongState("A buffer is still busy");
+        return inside;
+    };
+    for (const [kind, names] of [
+        [MediaSource, ["sourceopen", "sourceended", "sourceclose"]],
+        [SourceBuffer, ["updatestart", "update", "updateend", "error", "abort"]],
+        [SourceBufferList, ["addsourcebuffer", "removesourcebuffer"]],
+    ]) {
+        for (const name of names) Object.defineProperty(kind.prototype, `on${name}`, { value: null, writable: true, configurable: true, enumerable: true });
+        Object.defineProperty(kind.prototype, Symbol.toStringTag, { value: kind.name, configurable: true });
+        if (!worker) add(kind.name, kind);
+    }
+
+    /** The source that an address stands for, if it's one. */
+    sourceAt = (address) => {
+        const found = blobs.get(address);
+        return found instanceof MediaSource ? found : null;
+    };
+    const closeSource = (source) => {
+        const inside = within(source);
+        if (inside.state === "closed") return;
+        inside.state = "closed";
+        for (const buffer of inside.buffers) Object.assign(within(buffer), { source: null, updating: false });
+        relist(inside.active, [], "removesourcebuffer");
+        relist(inside.buffers, [], "removesourcebuffer");
+        fire(source, "sourceclose");
+    };
+    openFilm = (element, known, source) => {
+        const inside = within(source);
+        if (inside.state !== "closed" || !known.player) return false;
+        const handle = film.source(known.player);
+        if (!handle) return false;
+        Object.assign(inside, { handle, element });
+        known.source = source;
+        return true;
+    };
+    leaveFilm = (known) => {
+        const { source } = known;
+        known.source = null;
+        if (source) later(() => closeSource(source));
+    };
+    const heardPieces = heardFilm;
+    heardFilm = (message) => {
+        const { media, source: state, buffer: number, event } = message;
+        if (state === undefined && number === undefined) return heardPieces(message);
+        const element = filmNumbers.get(media)?.deref();
+        const source = films.get(element)?.source;
+        if (!source) return;
+        const inside = within(source);
+        if (state === "sourceclose") return closeSource(source);
+        if (state !== undefined) {
+            const now = state === "sourceopen" ? "open" : "ended";
+            if (inside.state === now) return;
+            inside.state = now;
+            return void fire(source, state);
+        }
+        const buffer = [...inside.buffers].find((buffer) => within(buffer).number === number);
+        // `abort` has already said what there is to say.
+        if (!buffer || within(buffer).stopped || event === "abort") return;
+        if (event !== "updatestart") within(buffer).updating = false;
+        fire(buffer, event);
+    };
+
+    /** What this computer plays well. Every frame passes through memory, so there's a limit. */
+    const smoothest = 1920 * 1080 * 60;
+    class MediaCapabilities {
+        constructor(secret) { if (secret !== sourceSecret) refuse(); }
+        async decodingInfo(wanted) {
+            const { type, video, audio } = wanted ?? {};
+            if (!video && !audio) throw new TypeError("It needs a video or a sound to look at");
+            const plays = type === "media-source" ? film.takes : (kind) => film.can(kind) !== "";
+            const supported = [video, audio].every((part) => !part || plays(String(part.contentType)));
+            const smooth = supported && (!video || video.width * video.height * video.framerate <= smoothest);
+            return { supported, smooth, powerEfficient: smooth, configuration: wanted };
+        }
+    }
+    if (!worker) {
+        add("MediaCapabilities", MediaCapabilities);
+        Object.defineProperty(navigator, "mediaCapabilities", { value: new MediaCapabilities(sourceSecret), configurable: true, enumerable: true });
+    }

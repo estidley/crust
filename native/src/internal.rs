@@ -303,20 +303,6 @@ async fn apply_action(
         }
 
         // ---- Privacy & Security ----
-        "privacy_save" => {
-            let policy = match get("cookies") {
-                "incognito" => CookiePolicy::BlockIncognito,
-                "allow" => CookiePolicy::Allow,
-                _ => CookiePolicy::BlockAll,
-            };
-            store.update_settings(|s| {
-                s.privacy.third_party_cookies = policy;
-                s.privacy.do_not_track = is_on("dnt");
-                s.privacy.https_first = is_on("https_first");
-                s.privacy.block_trackers = is_on("block_trackers");
-            });
-            store.set_notice("Privacy and security preferences saved.");
-        }
         // ---- Crust Shields (Ad & Tracker Blocker) ----
         "shields_defaults_save" => {
             let ad_block = AdBlockLevel::parse(get("ad_block"));
@@ -378,34 +364,14 @@ async fn apply_action(
             store.set_notice("Cleared browsing history and local download log.");
         }
 
-        // ---- Performance ----
-        "performance_save" => {
-            let threads = get("worker_threads")
-                .parse::<usize>()
-                .unwrap_or_else(|_| settings::available_cores());
-            store.update_settings(|s| {
-                s.performance.memory_saver = is_on("memory_saver");
-                s.performance.preload_pages = is_on("preload_pages");
-                s.performance.worker_threads = threads;
-            });
-            store.set_notice("Performance settings saved.");
-        }
-
         // ---- Appearance ----
         "appearance_save" => {
             let zoom = get("default_zoom").parse::<u16>().unwrap_or(100);
-            let font = match get("font_size") {
-                "Small" => FontSize::Small,
-                "Large" => FontSize::Large,
-                "VeryLarge" => FontSize::VeryLarge,
-                _ => FontSize::Medium,
-            };
             store.update_settings(|s| {
                 s.appearance.show_bookmarks_bar = is_on("show_bookmarks_bar");
                 s.appearance.show_home_button = is_on("show_home_button");
                 s.appearance.vertical_tabs = is_on("vertical_tabs");
                 s.appearance.default_zoom = zoom;
-                s.appearance.font_size = font;
             });
             store.set_notice("Appearance settings saved.");
         }
@@ -514,8 +480,6 @@ async fn apply_action(
                 if !location.is_empty() {
                     s.downloads.location = location;
                 }
-                s.downloads.ask_where_to_save = is_on("ask_where_to_save");
-                s.downloads.show_when_done = is_on("show_when_done");
             });
             store.set_notice("Download settings saved.");
         }
@@ -524,30 +488,7 @@ async fn apply_action(
             store.set_notice("Cleared download history.");
         }
 
-        // ---- Accessibility ----
-        "accessibility_save" => {
-            let min_font = get("min_font_size")
-                .parse::<u8>()
-                .unwrap_or(12)
-                .clamp(8, 32);
-            store.update_settings(|s| {
-                s.accessibility.always_show_focus = is_on("always_show_focus");
-                s.accessibility.high_contrast = is_on("high_contrast");
-                s.accessibility.reduced_motion = is_on("reduced_motion");
-                s.accessibility.min_font_size = min_font;
-            });
-            store.set_notice("Accessibility settings saved.");
-        }
-
         // ---- System ----
-        "system_save" => {
-            store.update_settings(|s| {
-                s.system.continue_background_apps = is_on("continue_background_apps");
-                s.system.graphics_acceleration = is_on("graphics_acceleration");
-                s.system.show_notifications = is_on("show_notifications");
-            });
-            store.set_notice("System settings saved.");
-        }
         "open_proxy_settings" => {
             changed = false;
             settings::open_windows_proxy_settings();
@@ -1098,7 +1039,7 @@ fn render_settings(
       <h2>Autofill and passwords</h2>
       <div class="card">
         <div class="row">
-          <div><strong>Local Password Manager</strong><div class="muted">Stored locally in your profile folder. Export anytime.</div></div>
+          <div><strong>Local Password Manager</strong><div class="muted">Encrypted with your Windows account and kept on this computer. Crust doesn't fill them in yet. Exported files are not encrypted.</div></div>
           <div>
             <a class="btn" href="crust:action?op=export_passwords_csv&ret=crust:settings%23autofill&csrf={csrf}">Export CSV</a>
             <a class="btn" href="crust:action?op=export_passwords_json&ret=crust:settings%23autofill&csrf={csrf}">Export JSON</a>
@@ -1116,7 +1057,7 @@ fn render_settings(
         </form>
       </div>
       <div class="card">
-        <strong>Addresses &amp; local autofill</strong>
+        <strong>Addresses &amp; local autofill</strong> <span class="pill">Not working yet</span>
         {af_rows}
         <form method="GET" action="crust:action" class="inline-form">
           <input type="hidden" name="csrf" value="{csrf}">
@@ -1142,30 +1083,29 @@ fn render_settings(
           <input type="hidden" name="op" value="privacy_save">
           <input type="hidden" name="ret" value="crust:settings#privacy">
           <div class="row">
-            <div><strong>Third-party cookies</strong><div class="muted">Privacy-first default blocks all third-party cookies</div></div>
-            <select name="cookies">
+            <div><strong>Third-party cookies</strong> <span class="pill">Not working yet</span><div class="muted">Shields, below, has the working controls for cookies, HTTPS and trackers</div></div>
+            <select name="cookies" disabled>
               <option value="block_all" {c_all}>Block all third-party cookies</option>
               <option value="incognito" {c_inc}>Block in Incognito</option>
               <option value="allow" {c_allow}>Allow third-party cookies</option>
             </select>
           </div>
           <div class="row">
-            <div><strong>Send a "Do Not Track" request</strong></div>
-            <input type="checkbox" name="dnt" value="1" {dnt}>
+            <div><strong>Send a "Do Not Track" request</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="dnt" disabled value="1" {dnt}>
           </div>
           <div class="row">
-            <div><strong>HTTPS-First mode</strong><div class="muted">Upgrade connections to HTTPS whenever possible</div></div>
-            <input type="checkbox" name="https_first" value="1" {https_first}>
+            <div><strong>HTTPS-First mode</strong> <span class="pill">Not working yet</span><div class="muted">Upgrade connections to HTTPS whenever possible</div></div>
+            <input type="checkbox" name="https_first" disabled value="1" {https_first}>
           </div>
           <div class="row">
-            <div><strong>Built-in ad &amp; tracker blocker</strong><div class="muted">Powered locally by adblock-rust</div></div>
-            <input type="checkbox" name="block_trackers" value="1" {block_trackers}>
+            <div><strong>Built-in ad &amp; tracker blocker</strong> <span class="pill">Not working yet</span><div class="muted">Powered locally by adblock-rust</div></div>
+            <input type="checkbox" name="block_trackers" disabled value="1" {block_trackers}>
           </div>
           <div class="row">
             <div><strong>Site settings</strong><div class="muted">Camera, microphone, location, and notifications default to Ask / Block locally.</div></div>
             <span class="pill">Privacy-first</span>
           </div>
-          <div style="margin-top:10px"><button class="btn primary" type="submit">Save privacy settings</button></div>
         </form>
       </div>
     </section>
@@ -1271,24 +1211,23 @@ fn render_settings(
           <input type="hidden" name="ret" value="crust:settings#performance">
           <div class="row">
             <div>
-              <strong>Memory Saver</strong>
+              <strong>Memory Saver</strong> <span class="pill">Not working yet</span>
               <div class="muted">Frees memory from inactive tabs and idle Web Workers</div>
               <details style="margin-top:4px">
                 <summary>Learn about Memory Saver</summary>
                 <p class="muted">When enabled, Crust triggers garbage collection on idle Web Workers and trims unused buffers so active tabs and your system stay responsive.</p>
               </details>
             </div>
-            <input type="checkbox" name="memory_saver" value="1" {mem_saver}>
+            <input type="checkbox" name="memory_saver" disabled value="1" {mem_saver}>
           </div>
           <div class="row">
-            <div><strong>Preload pages for faster browsing</strong><div class="muted">Off by default for privacy</div></div>
-            <input type="checkbox" name="preload_pages" value="1" {preload}>
+            <div><strong>Preload pages for faster browsing</strong> <span class="pill">Not working yet</span><div class="muted">Off by default for privacy</div></div>
+            <input type="checkbox" name="preload_pages" disabled value="1" {preload}>
           </div>
           <div class="row">
-            <div><strong>Multi-core worker concurrency</strong><div class="muted">Use up to {cores} CPU cores detected on this computer</div></div>
-            <input type="number" name="worker_threads" min="1" max="{cores}" value="{worker_threads}" style="width:76px">
+            <div><strong>Multi-core worker concurrency</strong> <span class="pill">Not working yet</span><div class="muted">Use up to {cores} CPU cores detected on this computer</div></div>
+            <input type="number" name="worker_threads" disabled min="1" max="{cores}" value="{worker_threads}" style="width:76px">
           </div>
-          <div style="margin-top:10px"><button class="btn primary" type="submit">Save performance settings</button></div>
         </form>
       </div>
     </section>
@@ -1322,8 +1261,8 @@ fn render_settings(
             <input type="number" name="default_zoom" min="50" max="200" step="10" value="{zoom}" style="width:82px">
           </div>
           <div class="row">
-            <div><strong>Font size</strong></div>
-            <select name="font_size">
+            <div><strong>Font size</strong> <span class="pill">Not working yet</span></div>
+            <select name="font_size" disabled>
               <option value="Small" {fs_s}>Small</option>
               <option value="Medium" {fs_m}>Medium</option>
               <option value="Large" {fs_l}>Large</option>
@@ -1428,12 +1367,12 @@ fn render_settings(
             <input type="text" name="location" value="{dl_loc}" style="min-width:320px">
           </div>
           <div class="row">
-            <div><strong>Ask where to save each file before downloading</strong></div>
-            <input type="checkbox" name="ask_where_to_save" value="1" {dl_ask}>
+            <div><strong>Ask where to save each file before downloading</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="ask_where_to_save" disabled value="1" {dl_ask}>
           </div>
           <div class="row">
-            <div><strong>Show downloads when they're done</strong></div>
-            <input type="checkbox" name="show_when_done" value="1" {dl_show}>
+            <div><strong>Show downloads when they're done</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="show_when_done" disabled value="1" {dl_show}>
           </div>
           <div style="margin-top:10px"><button class="btn primary" type="submit">Save download settings</button></div>
         </form>
@@ -1450,22 +1389,21 @@ fn render_settings(
           <input type="hidden" name="op" value="accessibility_save">
           <input type="hidden" name="ret" value="crust:settings#accessibility">
           <div class="row">
-            <div><strong>Always show keyboard focus outlines</strong></div>
-            <input type="checkbox" name="always_show_focus" value="1" {a11y_focus}>
+            <div><strong>Always show keyboard focus outlines</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="always_show_focus" disabled value="1" {a11y_focus}>
           </div>
           <div class="row">
-            <div><strong>High contrast UI mode</strong></div>
-            <input type="checkbox" name="high_contrast" value="1" {a11y_hc}>
+            <div><strong>High contrast UI mode</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="high_contrast" disabled value="1" {a11y_hc}>
           </div>
           <div class="row">
-            <div><strong>Reduce UI animations and motion</strong></div>
-            <input type="checkbox" name="reduced_motion" value="1" {a11y_rm}>
+            <div><strong>Reduce UI animations and motion</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="reduced_motion" disabled value="1" {a11y_rm}>
           </div>
           <div class="row">
-            <div><strong>Minimum font size (px)</strong></div>
-            <input type="number" name="min_font_size" min="8" max="32" value="{a11y_min}" style="width:76px">
+            <div><strong>Minimum font size (px)</strong> <span class="pill">Not working yet</span></div>
+            <input type="number" name="min_font_size" disabled min="8" max="32" value="{a11y_min}" style="width:76px">
           </div>
-          <div style="margin-top:10px"><button class="btn primary" type="submit">Save accessibility</button></div>
         </form>
       </div>
     </section>
@@ -1479,22 +1417,21 @@ fn render_settings(
           <input type="hidden" name="op" value="system_save">
           <input type="hidden" name="ret" value="crust:settings#system">
           <div class="row">
-            <div><strong>Continue running background apps when Crust is closed</strong></div>
-            <input type="checkbox" name="continue_background_apps" value="1" {sys_bg}>
+            <div><strong>Continue running background apps when Crust is closed</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="continue_background_apps" disabled value="1" {sys_bg}>
           </div>
           <div class="row">
-            <div><strong>Use graphics acceleration when available</strong></div>
-            <input type="checkbox" name="graphics_acceleration" value="1" {sys_gpu}>
+            <div><strong>Use graphics acceleration when available</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="graphics_acceleration" disabled value="1" {sys_gpu}>
           </div>
           <div class="row">
-            <div><strong>Show system notifications about Crust features and tips</strong></div>
-            <input type="checkbox" name="show_notifications" value="1" {sys_notif}>
+            <div><strong>Show system notifications about Crust features and tips</strong> <span class="pill">Not working yet</span></div>
+            <input type="checkbox" name="show_notifications" disabled value="1" {sys_notif}>
           </div>
           <div class="row">
             <div><strong>Open your computer's proxy settings</strong></div>
             <a class="btn" href="crust:action?op=open_proxy_settings&ret=crust:settings%23system&csrf={csrf}">Open proxy settings</a>
           </div>
-          <div style="margin-top:10px"><button class="btn primary" type="submit">Save system settings</button></div>
         </form>
       </div>
     </section>
@@ -1735,6 +1672,7 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
   <main class="main">
     {notice}
     <h2>Installed extensions</h2>
+    <div class="card">Extensions don't run yet. For now, this page only keeps a list.</div>
     {cards}
     <div id="shortcuts" class="card">
       <strong>Register a local extension</strong>
@@ -1766,7 +1704,7 @@ fn render_downloads(store: &Store, theme: &ThemePalette) -> String {
     let s = store.settings();
     let mut rows = String::new();
     if s.downloads_log.is_empty() {
-        rows.push_str("<p class='muted'>No downloads yet. Saved pages and exported files will appear here.</p>");
+        rows.push_str("<p class='muted'>Crust can't download files yet.</p>");
     } else {
         for dl in s.downloads_log.iter().rev() {
             rows.push_str(&format!(
@@ -1836,7 +1774,7 @@ fn render_bookmarks(shelves: &Shelves, theme: &ThemePalette) -> String {
     let mut rows = String::new();
     if items.is_empty() {
         rows.push_str(
-            "<p class='muted'>No bookmarks yet. Press Ctrl+D on any page to bookmark it.</p>",
+            "<p class='muted'>Pages you bookmark show up here and on the bookmarks bar. To bookmark a page, click the star in the address bar.</p>",
         );
     } else {
         for entry in &items {
@@ -1866,7 +1804,6 @@ fn render_bookmarks(shelves: &Shelves, theme: &ThemePalette) -> String {
 
 fn render_task_manager(store: &Store, blocked: usize, theme: &ThemePalette) -> String {
     let s = store.settings();
-    let cores = settings::available_cores();
     let profile = store.active_profile();
     format!(
         r##"<!doctype html>
@@ -1877,21 +1814,12 @@ fn render_task_manager(store: &Store, blocked: usize, theme: &ThemePalette) -> S
   <div class="card">
     <div class="row"><strong>Browser Process (All-Rust)</strong><span class="pill">Active</span></div>
     <div class="row"><span>Active Profile</span><span>{profile}</span></div>
-    <div class="row"><span>Worker Concurrency Limit</span><span>{workers} / {cores} CPU cores</span></div>
-    <div class="row"><span>Memory Saver</span><span>{mem}</span></div>
     <div class="row"><span>Ads &amp; Trackers Blocked</span><span>{blocked}</span></div>
     <div class="row"><span>Installed Extensions</span><span>{ext_count}</span></div>
   </div>
 </div>"##,
         css = base_css(theme),
         profile = escape(&profile.name),
-        workers = s.performance.worker_threads,
-        cores = cores,
-        mem = if s.performance.memory_saver {
-            "Enabled"
-        } else {
-            "Disabled"
-        },
         blocked = blocked,
         ext_count = s.extensions.len(),
     )

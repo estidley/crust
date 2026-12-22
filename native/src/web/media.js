@@ -9,6 +9,10 @@
     /** Sounds go on even if the page has forgotten about them. */
     const playing = new Set();
     let lastFilm = 0;
+    // `source.js` fills these in.
+    let sourceAt = () => null;
+    let openFilm = () => false;
+    let leaveFilm = () => {};
     /** Whether the user has done something on this page. Before that, nothing may make noise. */
     let touched = false;
     if (!worker) for (const name of ["pointerdown", "keydown"]) {
@@ -90,11 +94,14 @@
         if (!known.player) return tryNext(element, known);
         film.act(known.player, "expect", address);
         film.set(known.player, "autoplay", element.hasAttribute("autoplay") && mayPlay(element));
+        const source = sourceAt(address);
+        if (source) return openFilm(element, known, source) || tryNext(element, known);
         tell("media", { room: album, player: known.number, url: address });
     };
     const loadFilm = (element) => {
         const known = filmOf(element);
         giveUp(known, "AbortError", "Something else is loading");
+        leaveFilm(known);
         Object.assign(known, { error: null, broken: false, wants: false });
         const own = element.getAttribute("src");
         known.choices = own !== null

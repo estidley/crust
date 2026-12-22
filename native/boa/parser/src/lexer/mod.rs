@@ -42,7 +42,7 @@ use self::{
     template::TemplateLiteral,
 };
 use crate::source::{ReadChar, UTF8Input};
-use boa_ast::{PositionGroup, Punctuator};
+use boa_ast::{Keyword, LinearPosition, PositionGroup, Punctuator};
 use boa_interner::Interner;
 
 pub use self::{
@@ -67,6 +67,10 @@ trait Tokenizer<R> {
 pub struct Lexer<R> {
     cursor: Cursor<R>,
     goal_symbol: InputElement,
+    /// Where the last `super` started.
+    last_super: Option<LinearPosition>,
+    /// Whether there were private names.
+    private_names: bool,
 }
 
 impl<R> Lexer<R> {
@@ -94,7 +98,7 @@ impl<R> Lexer<R> {
     pub(crate) fn set_start(
         &mut self,
         pos: boa_ast::Position,
-        linear_start: boa_ast::LinearPosition,
+        linear_start: LinearPosition,
     ) {
         self.cursor.set_start(pos, linear_start);
     }
@@ -117,6 +121,8 @@ impl<R> Lexer<R> {
         Self {
             cursor: Cursor::new(reader),
             goal_symbol: InputElement::default(),
+            last_super: None,
+            private_names: false,
         }
     }
 
@@ -216,6 +222,16 @@ impl<R> Lexer<R> {
         }
 
         Ok(())
+    }
+
+    /// Where the last `super` started.
+    pub(super) const fn last_super(&self) -> Option<LinearPosition> {
+        self.last_super
+    }
+
+    /// Whether there were private names so far.
+    pub(super) const fn private_names(&self) -> bool {
+        self.private_names
     }
 
     /// Retrieves the next token from the lexer.
@@ -323,7 +339,10 @@ impl<R> Lexer<R> {
                     start,
                     self.cursor.pos_group(),
                 )),
-                '#' => PrivateIdentifier::new().lex(&mut self.cursor, start, interner),
+                '#' => {
+                    self.private_names = true;
+                    PrivateIdentifier::new().lex(&mut self.cursor, start, interner)
+                }
                 '/' => self.lex_slash_token(start, interner, false),
                 #[cfg(feature = "annex-b")]
                 // <!--
@@ -344,7 +363,13 @@ impl<R> Lexer<R> {
                     Identifier::new(c).lex(&mut self.cursor, start, interner)
                 }
                 _ if Identifier::is_identifier_start(c as u32) => {
-                    Identifier::new(c).lex(&mut self.cursor, start, interner)
+                    let token = Identifier::new(c).lex(&mut self.cursor, start, interner);
+                    if let Ok(token) = &token
+                        && matches!(token.kind(), TokenKind::Keyword((Keyword::Super, _)))
+                    {
+                        self.last_super = Some(start.linear_position());
+                    }
+                    token
                 }
                 #[allow(clippy::cast_possible_truncation)]
                 _ if c.is_ascii_digit() => {

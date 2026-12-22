@@ -8,6 +8,7 @@ use web_time::Duration;
 
 use super::{ScriptRuntime, events::report_js_error};
 use crate::dom::dom_ctx;
+use crate::timers::TimerKind;
 
 /// The time between frames in nanoseconds. Displays usually show 60 frames a second.
 static FRAME_INTERVAL: AtomicU64 = AtomicU64::new(1_000_000_000 / 60);
@@ -30,6 +31,12 @@ impl ScriptRuntime {
         self.ctx.state.borrow().timers.next_deadline()
     }
 
+    pub fn set_hidden(&mut self, hidden: bool) {
+        let mut state = self.ctx.state.borrow_mut();
+        let now = state.clock.now();
+        state.timers.set_hidden(hidden, now);
+    }
+
     /// Run all timers that are currently due. Returns `true` if any JavaScript was run.
     pub fn run_due_timers(&mut self) -> bool {
         let due = {
@@ -41,6 +48,9 @@ impl ScriptRuntime {
             return false;
         }
         for timer in due {
+            if !self.ctx.state.borrow_mut().timers.may_run(timer.id) {
+                continue;
+            }
             if let Err(error) =
                 timer
                     .callback
@@ -51,6 +61,14 @@ impl ScriptRuntime {
         }
         self.run_jobs("timer microtasks");
         true
+    }
+}
+
+fn kind_for(delay: Duration) -> TimerKind {
+    if delay.is_zero() {
+        TimerKind::Task
+    } else {
+        TimerKind::Delay
     }
 }
 
@@ -93,7 +111,7 @@ pub(super) fn set_timeout(
     };
     let mut state = ctx.state.borrow_mut();
     let now = state.clock.now();
-    let id = state.timers.add(now, delay, None, callback, rest);
+    let id = state.timers.add(now, kind_for(delay), delay, None, callback, rest);
     Ok(JsValue::from(id as f64))
 }
 
@@ -108,7 +126,7 @@ pub(super) fn set_interval(
     };
     let mut state = ctx.state.borrow_mut();
     let now = state.clock.now();
-    let id = state.timers.add(now, delay, Some(delay), callback, rest);
+    let id = state.timers.add(now, TimerKind::Delay, delay, Some(delay), callback, rest);
     Ok(JsValue::from(id as f64))
 }
 
@@ -136,7 +154,7 @@ pub(super) fn request_animation_frame(
     let delay = next - now.since_origin();
     let id = state
         .timers
-        .add(now, delay, None, callback, vec![timestamp]);
+        .add(now, TimerKind::Frame, delay, None, callback, vec![timestamp]);
     Ok(JsValue::from(id as f64))
 }
 

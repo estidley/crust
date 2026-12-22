@@ -1,3 +1,10 @@
+    // --- Whether anybody can see the page --------------------------------------
+    let isShown = true;
+    const changeShown = (shown) => {
+        isShown = shown;
+        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    };
+
     // --- localStorage and sessionStorage -------------------------------------
     const storage = (items, changed) => {
         const data = new Map(Object.entries(items));
@@ -143,8 +150,8 @@
             const address = ask("current");
             return address ? document.scripts.find((script) => script.src === address) ?? null : null;
         },
-        get hidden() { return false; },
-        get visibilityState() { return "visible"; },
+        get hidden() { return !isShown; },
+        get visibilityState() { return isShown ? "visible" : "hidden"; },
         hasFocus: () => true,
         get characterSet() { return "UTF-8"; },
         get compatMode() { return "CSS1Compat"; },

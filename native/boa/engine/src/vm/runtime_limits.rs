@@ -12,6 +12,9 @@ pub struct RuntimeLimits {
 
     /// Max function recursion limit
     recursion: usize,
+
+    /// Limit how much of the thread's own stack native calls may use.
+    lowest_address: usize,
 }
 
 impl Default for RuntimeLimits {
@@ -22,6 +25,7 @@ impl Default for RuntimeLimits {
             recursion: 512,
             backtrace_limit: 50,
             stack_size: 1024 * 10,
+            lowest_address: 0,
         }
     }
 }
@@ -93,5 +97,21 @@ impl RuntimeLimits {
     #[inline]
     pub fn set_recursion_limit(&mut self, value: usize) {
         self.recursion = value;
+    }
+
+    /// Whether the thread's own stack is used up to the address that was set as its end.
+    #[inline]
+    pub(crate) fn is_thread_stack_full(&self) -> bool {
+        let here = 0_u8;
+        (&raw const here).addr() < self.lowest_address
+    }
+
+    /// Set the lowest address on the thread's own stack at which a call may still begin.
+    ///
+    /// Native functions that call scripts need much more of it than the scripts do, so counting
+    /// calls is not enough. The default of 0 turns this check off.
+    #[inline]
+    pub fn set_lowest_stack_address(&mut self, value: usize) {
+        self.lowest_address = value;
     }
 }

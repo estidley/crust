@@ -19,7 +19,7 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
+use crate::{CustomWidgetSceneMap, selection_color};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
@@ -1119,6 +1119,7 @@ impl ElementCx<'_, '_> {
                     transform,
                     sel_start,
                     sel_end,
+                    selection_color(self.style.clone_color().as_srgb_color()),
                 );
             }
 
@@ -1166,12 +1167,13 @@ impl ElementCx<'_, '_> {
                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
 
             if self.node.is_focussed() {
+                let highlight = selection_color(self.style.clone_color().as_srgb_color());
                 // Render selection/caret
                 for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
                     scene.fill(
                         Fill::NonZero,
                         transform,
-                        SELECTION_COLOR,
+                        highlight,
                         None,
                         &convert_rect(rect),
                         AntiAliasing::Enabled,
@@ -1199,14 +1201,26 @@ impl ElementCx<'_, '_> {
 
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+            let (layout, transform, brush_override) = match input_data.shown_placeholder() {
+                Some(placeholder) => {
+                    let height = self.node.final_layout().content_box_height();
+                    let offset = input_data.placeholder_offset(height) as f64 - y_offset;
+                    (
+                        placeholder.editor.try_layout(),
+                        transform * Affine::translate((0.0, offset * self.scale)),
+                        Some(placeholder.color.as_srgb_color()),
+                    )
+                }
+                None => (input_data.editor.try_layout(), transform, None),
+            };
             crate::text::stroke_text(
                 scene,
-                input_data.editor.try_layout().unwrap().lines(),
+                layout.unwrap().lines(),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
-                    brush_override: None,
+                    brush_override,
                     hint: self.visual_zoom == 1.0,
                 },
                 self.node.id,
@@ -1534,6 +1548,13 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_sub_document(&self, scene: &mut impl PaintScene) {
+        #[cfg(feature = "custom-widget")]
+        if let Some(picture) = self.element.sub_doc_data().and_then(|doc| doc.picture()) {
+            let origin = self.transform * self.frame.content_box().origin();
+            let place = Affine::translate(origin.to_vec2()) * Affine::scale(self.visual_zoom);
+            picture.replay(scene, place);
+            return;
+        }
         if let Some(sub_doc) = self.element.sub_doc_data().map(|doc| doc.inner()) {
             let content_box = self.frame.content_box();
             let width = (content_box.width() * self.visual_zoom) as u32;

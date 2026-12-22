@@ -2,6 +2,7 @@
 //! What is rare, or easier to say in a script, is in `web/canvas.js`.
 
 mod driver;
+pub use driver::empty_queue;
 pub mod letters;
 pub mod pictures;
 pub mod sheet;

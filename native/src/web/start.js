@@ -59,6 +59,8 @@
             if (!deliverToken || token !== deliverToken || !message || typeof message !== "object") return;
             if (message.arrived !== undefined) return arrived(message);
             if (message.media !== undefined) return heardFilm(message);
+            if (message.layout !== undefined) return lookAround();
+            if (message.shown !== undefined) return changeShown(message.shown);
             const more = answers.get(message.id)?.(message);
             if (!more) answers.delete(message.id);
         },

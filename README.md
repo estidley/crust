@@ -10,11 +10,10 @@ Crust should feel familiar from the first minute: tabs on top, one toolbar, and
 everything where Chrome has it. It blocks ads and has no AI features and no
 usage reporting.
 
-> **Status: experimental.** Many sites open and look right, but parts of a
-> complete browser are still missing. Pages share one process with the window,
-> so don't sign in to anything important with it. YouTube doesn't play yet, and
-> cookies are gone when Crust closes. See
-> [what it can't do yet](docs/DESIGN.md#what-it-cant-do-yet).
+> **Status: experimental.** Many sites open and look right, and YouTube plays, but
+> parts of a complete browser are still missing. Pages share one process with the
+> window and there is no sandbox yet, so don't sign in to anything important with
+> it. See [what it can't do yet](docs/DESIGN.md#what-it-cant-do-yet).
 
 [Blitz](https://github.com/DioxusLabs/blitz) lays out and draws pages,
 [Boa](https://github.com/boa-dev/boa) runs their scripts, both with changes, and

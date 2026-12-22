@@ -91,6 +91,22 @@ const MORE_BOOKMARKS: &str = concat!(
     "</svg>"
 );
 
+/// To the place before, when finding words.
+const ARROW_UP: &str = concat!(
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">",
+    "<path d=\"M6 15l6-6 6 6\" fill=\"none\" stroke=\"currentColor\" ",
+    "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+    "</svg>"
+);
+
+/// To the next place.
+const ARROW_DOWN: &str = concat!(
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">",
+    "<path d=\"M6 9l6 6 6-6\" fill=\"none\" stroke=\"currentColor\" ",
+    "stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+    "</svg>"
+);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popout {
     None,
@@ -196,6 +212,41 @@ pub fn Window() -> Element {
         move || n
     });
     let mut right_clicked = use_signal(|| None::<Menu>);
+    // The tab with the bar for finding words, those words, and which of how many places it shows.
+    let mut finding = use_signal(|| None::<(u64, String)>);
+    let mut found = use_signal(|| (0_usize, 0_usize));
+    let mut find_field = use_signal(|| None::<NodeHandle>);
+    let find = use_callback(move |step: isize| {
+        let Some((id, words)) = finding.peek().clone() else {
+            return;
+        };
+        let tabs = tabs.peek();
+        let remote = tabs.iter().find(|tab| tab.id == id);
+        if let Some(remote) = remote.and_then(|tab| tab.remote.as_ref()) {
+            remote.find(words, step);
+        }
+    });
+    let stop_finding = use_callback(move |()| {
+        if let Some((_, words)) = finding.write().as_mut() {
+            words.clear();
+        }
+        find(0);
+        finding.set(None);
+        found.set((0, 0));
+    });
+    let start_finding = use_callback(move |()| {
+        let now = *active.peek();
+        let is_open = finding.peek().as_ref().is_some_and(|(id, _)| *id == now);
+        if !is_open {
+            stop_finding(());
+            finding.set(Some((now, String::new())));
+        } else if let Some(field) = find_field() {
+            drop(field.set_focus(true));
+            field
+                .doc_mut()
+                .with_text_input(field.node_id(), |mut text| text.select_all());
+        }
+    });
     // The bookmark whose menu is open, and where that menu goes.
     let mut chosen = use_signal(|| None::<(Entry, f64, f64)>);
     let mut bookmark_name = use_signal(String::new);
@@ -734,6 +785,11 @@ pub fn Window() -> Element {
                             picker_hover.set(None);
                             picker_confirm.set(Some((host, selector, label)));
                         }
+                        Order::Found { now, all } => {
+                            if id == *active.peek() {
+                                found.set((now, all));
+                            }
+                        }
                         Order::Menu(menu) => {
                             if id == *active.peek() {
                                 right_clicked.set(Some(*menu));
@@ -856,7 +912,12 @@ pub fn Window() -> Element {
                         (true, false, true, KeyCode::Delete) => clear_browsing_data(()),
                         (true, false, true, KeyCode::KeyB) => toggle_bookmarks_bar(()),
                         (true, false, false, KeyCode::KeyP) => not_yet("print"),
-                        (true, false, false, KeyCode::KeyF) => not_yet("find text on a page"),
+                        (true, false, false, KeyCode::KeyF) => start_finding(()),
+                        (true, false, false, KeyCode::KeyG)
+                        | (false, false, false, KeyCode::F3) => find(1),
+                        (true, false, true, KeyCode::KeyG) | (false, false, true, KeyCode::F3) => {
+                            find(-1)
+                        }
                         (true, false, false, KeyCode::KeyS) => not_yet("save pages"),
                         (true, false, true, KeyCode::KeyA) => modal.set(Modal::TabSearch),
                         (false, true, true, KeyCode::KeyR) => not_yet("show pages in reading mode"),
@@ -881,6 +942,7 @@ pub fn Window() -> Element {
                         (false, false, false, KeyCode::Escape) => {
                             popout.set(Popout::None);
                             modal.set(Modal::None);
+                            stop_finding(());
                             picker_esc.stop();
                             picker_mode.set(false);
                             picker_hover.set(None);
@@ -1243,6 +1305,45 @@ pub fn Window() -> Element {
             div { class: "toast",
                 span { "{msg}" }
                 div { class: "mbtn", onclick: move |_| toast.set(None), "Dismiss" }
+            }
+        }
+
+        if let Some((_, words)) = finding().filter(|(id, _)| *id == active()) {
+            div { class: "menu findbar",
+                input {
+                    r#type: "text",
+                    value: words.clone(),
+                    onmounted: move |event: Event<MountedData>| {
+                        let field = event.downcast::<NodeHandle>().cloned();
+                        find_field.set(field.clone());
+                        spawn(async move {
+                            if let Some(field) = field {
+                                drop(field.set_focus(true));
+                            }
+                        });
+                    },
+                    oninput: move |event| {
+                        if let Some((_, words)) = finding.write().as_mut() {
+                            *words = event.value();
+                        }
+                        find(0);
+                    },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Enter) {
+                            event.prevent_default();
+                            find(if event.modifiers().shift() { -1 } else { 1 });
+                        }
+                    },
+                }
+                span { class: "count",
+                    if !words.is_empty() {
+                        "{(found().0 + 1).min(found().1)}/{found().1}"
+                    }
+                }
+                div { class: "vline" }
+                Tool { icon: ARROW_UP, class: "small", off: found().1 == 0, onpress: move |()| find(-1) }
+                Tool { icon: ARROW_DOWN, class: "small", off: found().1 == 0, onpress: move |()| find(1) }
+                Tool { icon: icon!("close-tab"), class: "small", onpress: move |()| stop_finding(()) }
             }
         }
 

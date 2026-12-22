@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Ctrl+F finds words on a page, counts them and marks them.
+
 ## v0.1.3
 
 - You stay signed in after closing Crust: cookies and what sites save with `localStorage` are kept,

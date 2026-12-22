@@ -212,7 +212,7 @@ Done when: a week of normal browsing never needs another browser, video aside.
 - [x] Right-click menus for pages, links, pictures, text and fields (Claude, `menu_parts` in
       `native/src/window.rs`).
 - [ ] Right-click menus for tabs, and "Copy image".
-- [ ] Find on the page, with a count and marks. The bar is there and doesn't search.
+- [x] Find on the page, with a count and marks (Claude, `native/blitz/dom/src/find.rs`).
 - [ ] Writing in rich text fields (`contenteditable`), and selections that scripts can
       read and change (`Selection`, `Range`). Mail, chat and document sites need them.
 - [ ] Fullscreen for pages. The window itself can do it already.

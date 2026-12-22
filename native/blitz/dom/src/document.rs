@@ -402,6 +402,8 @@ pub struct BaseDocument {
     pub right_click: Option<(NodeId, f32, f32)>,
     /// Files that links asked to save, with the names the links gave them.
     pub wanted_files: Vec<(url::Url, String)>,
+    /// What "find on page" shows.
+    pub found: crate::find::Found,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -685,6 +687,7 @@ impl BaseDocument {
             text_selection: TextSelection::default(),
             right_click: None,
             wanted_files: Vec::new(),
+            found: Default::default(),
             scratch: DocumentScratch::default(),
         };
 

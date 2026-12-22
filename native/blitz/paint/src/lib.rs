@@ -27,10 +27,24 @@ const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
     all(feature = "apple-font-embolden", target_os = "ios"),
 ));
 
+fn is_light(text: Color) -> bool {
+    let [red, green, blue, _] = text.components;
+    0.3 * red + 0.6 * green + 0.1 * blue > 0.6
+}
+
+/// The color behind text that somebody looked for. The one they look at now stands out.
+fn found_color(text: Color, is_now: bool) -> Color {
+    match (is_light(text), is_now) {
+        (false, false) => Color::from_rgb8(255, 236, 80),
+        (false, true) => Color::from_rgb8(255, 150, 50),
+        (true, false) => Color::from_rgb8(112, 92, 0),
+        (true, true) => Color::from_rgb8(178, 84, 0),
+    }
+}
+
 /// The color behind selected text, on which text of the given color can still be read.
 fn selection_color(text: Color) -> Color {
-    let [red, green, blue, _] = text.components;
-    if 0.3 * red + 0.6 * green + 0.1 * blue > 0.6 {
+    if is_light(text) {
         Color::from_rgb8(0, 95, 184)
     } else {
         Color::from_rgb8(180, 213, 255)

@@ -116,6 +116,11 @@ pub enum Order {
     RefreshChrome,
     /// Somebody clicked with the right button.
     Menu(Box<Menu>),
+    /// How many places have the words that somebody looks for, and which of them they see now.
+    Found {
+        now: usize,
+        all: usize,
+    },
 }
 
 /// What a right click was on.
@@ -642,6 +647,15 @@ impl Page {
         let title = title.map(|node| node.text_content());
         let words = title.unwrap_or_default();
         words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    pub fn find(&mut self, words: &str, step: isize) {
+        let (now, all) = {
+            let mut document = self.script.inner_mut();
+            document.find_words(words, step);
+            (document.found.now, document.found.places.len())
+        };
+        self.send(Order::Found { now, all });
     }
 
     fn save_wanted_files(&mut self) {

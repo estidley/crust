@@ -52,6 +52,8 @@ enum ToPage {
     /// Whether anybody can see the page.
     Shown(bool),
     Edit(Edit),
+    /// Find words, and go on by some places.
+    Find(String, isize),
 }
 
 /// What the window's menus can do with a text on a page.
@@ -71,6 +73,11 @@ pub struct Remote {
 }
 
 impl Remote {
+    pub fn find(&self, words: String, step: isize) {
+        let _ = self.line.send(ToPage::Find(words, step));
+        self.shared.wake();
+    }
+
     pub fn edit(&self, what: Edit) {
         // This only fails when the page is gone.
         let _ = self.line.send(ToPage::Edit(what));
@@ -461,6 +468,10 @@ impl Runner {
                 self.page.zoom = view.zoom;
                 self.view = view;
                 self.page.attached();
+                self.shared.dirty.store(true, Ordering::SeqCst);
+            }
+            ToPage::Find(words, step) => {
+                self.page.find(&words, step);
                 self.shared.dirty.store(true, Ordering::SeqCst);
             }
             ToPage::Edit(edit) => {

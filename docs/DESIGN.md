@@ -100,7 +100,7 @@ each time.
 
 - Video that scripts put together (MediaSource).
 - Pause downloads.
-- File uploads, extensions, printing, and finding text on a page. Some of these have a button or a page already, with nothing
+- File uploads, extensions and printing. Some of these have a button or a page already, with nothing
   behind it. [The overhaul plan](HANDOFF.md#the-overhaul-plan) lists them.
 - Remember databases (`IndexedDB`) after it closes.
 - Keep pages apart. They run in the same process as the window, so a page that

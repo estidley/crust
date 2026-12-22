@@ -19,7 +19,7 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, selection_color};
+use crate::{CustomWidgetSceneMap, found_color, selection_color};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
@@ -138,6 +138,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// The parts of texts that somebody looked for, and whether they look at it now.
+    pub(crate) found: HashMap<NodeId, Vec<(usize, usize, bool)>>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -160,6 +162,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .into_iter()
             .map(|(node_id, start, end)| (node_id, (start, end)))
             .collect();
+        let mut found: HashMap<NodeId, Vec<(usize, usize, bool)>> = HashMap::default();
+        for (at, (node_id, start, end)) in dom.found.places.iter().enumerate() {
+            let parts = found.entry(*node_id).or_default();
+            parts.push((*start, *end, at == dom.found.now));
+        }
 
         let layer_manager = LayerManager::default();
         let root_element_id = dom.try_root_element().map(|el| el.id);
@@ -204,6 +211,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
+            found,
             custom_widget_scenes,
         }
     }
@@ -1110,6 +1118,17 @@ impl ElementCx<'_, '_> {
                 transform,
                 self.node.id,
             );
+
+            for &(start, end, is_now) in self.context.found.get(&self.node.id).into_iter().flatten()
+            {
+                // The page may have changed since.
+                if end <= text_layout.text.len() {
+                    let text = self.style.clone_color().as_srgb_color();
+                    let color = found_color(text, is_now);
+                    let layout = &text_layout.layout;
+                    crate::text::draw_text_selection(scene, layout, transform, start, end, color);
+                }
+            }
 
             // Render text selection highlight (if any) using cached selection ranges
             if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {

@@ -44,6 +44,7 @@ mod config;
 mod cssom;
 mod debug;
 mod events;
+mod find;
 mod form;
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.

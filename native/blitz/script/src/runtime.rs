@@ -4,7 +4,11 @@
 //! loading, and window/CSS/fetch bindings have separate implementations.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use web_time::Instant;
 
 use blitz_dom::BaseDocument;
 use boa_engine::{Context, Finalize, JsResult, JsValue, NativeFunction, Source, Trace, js_string};
@@ -14,6 +18,7 @@ use url::Url;
 
 use crate::fetch::ScriptFetcher;
 use crate::state::{DomCtx, ReadyState};
+use crate::timers::Timer;
 use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS, GEOMETRY_LATER_JS};
 use events::report_js_error;
 use modules::BlitzModuleLoader;
@@ -56,6 +61,26 @@ pub(crate) struct ScriptRuntime {
     pub context: Context,
     pub ctx: DomCtx,
     module_loader: Rc<BlitzModuleLoader>,
+    /// Timers that are due and didn't fit into the last slice of time.
+    late: VecDeque<Timer>,
+    pub slice: Option<Slice>,
+}
+
+/// How long scripts may run before something else has its turn. A script that has begun runs to its
+/// end.
+#[derive(Clone)]
+pub struct Slice {
+    pub until: Instant,
+    /// Whether somebody waits for an answer, so that scripts should make way at once.
+    pub hurry: Arc<AtomicBool>,
+    /// Whether scripts have to wait altogether. Events still reach them.
+    pub is_paused: bool,
+}
+
+impl Slice {
+    pub fn is_over(&self) -> bool {
+        self.is_paused || self.hurry.load(Ordering::Relaxed) || Instant::now() >= self.until
+    }
 }
 
 /// Makes the geometry interfaces, the first time a script asks for one.
@@ -130,6 +155,8 @@ impl ScriptRuntime {
             context,
             ctx,
             module_loader,
+            late: VecDeque::new(),
+            slice: None,
         };
 
         // Install JavaScript APIs after the native bindings.

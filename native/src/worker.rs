@@ -175,7 +175,7 @@ fn run(
         if ended.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let ran = deliver(&mut mailbox, &mut script, &deliver_token)
+        let ran = deliver(&mut mailbox, &mut script, &deliver_token, None)
             | script.poll(Some(Context::from_waker(&waker)));
         if !ran {
             // Without this, what the last piece of work left behind stays until the next piece

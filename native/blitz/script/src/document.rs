@@ -16,7 +16,7 @@ use web_time::Instant;
 
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
-use crate::runtime::{ScriptRuntime, frame_interval};
+use crate::runtime::{ScriptRuntime, Slice, frame_interval};
 
 /// A `<script>` element found in the document
 struct PendingScript {
@@ -313,6 +313,11 @@ impl ScriptDocument {
     /// [`poll`](Document::poll) to run due timers.
     pub fn next_timer_deadline(&self) -> Option<Timestamp> {
         self.runtime.next_timer_deadline()
+    }
+
+    /// Limits how long timers run in each [`poll`](Document::poll). The rest runs in the next one.
+    pub fn set_slice(&mut self, slice: Option<Slice>) {
+        self.runtime.slice = slice;
     }
 
     /// Whether nobody can see the document. Then there are no frames, and timers take longer.

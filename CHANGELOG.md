@@ -1,5 +1,20 @@
 # Changes
 
+## v0.1.5
+
+- Pages scroll at once, even while their scripts are busy. The window moves the picture itself and
+  the page follows.
+- Pages have a scrollbar like Chrome's, light or dark like the page. Its thumb can be dragged.
+- Space, the arrow keys, Page Up, Page Down, Home and End scroll pages, without a click first.
+- YouTube scrolls all the way down, so comments and more videos load. The height of pages that put
+  everything in one floating box, or that use `overflow-x: hidden`, was wrong.
+- Busy scripts let the picture through many times a second. Before, all of them had to finish first,
+  which could take seconds.
+- One notch of the wheel scrolls as far as in Chrome, and scripts hear the right direction.
+- Links to a part of a page open there.
+
+Known problems: the same as in 0.1.4, except that `position: sticky` headers still scroll away.
+
 ## v0.1.4
 
 - Ctrl+F finds words on a page, counts them and marks them.

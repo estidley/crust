@@ -67,6 +67,13 @@ pub(crate) fn handle_key_or_input_event(
         }
     }
 
+    if let KeyboardOrTextInputEvent::KeyDown(event) | KeyboardOrTextInputEvent::KeyPress(event) =
+        &event
+        && scroll_by_key(doc, target, event, timestamp)
+    {
+        return;
+    }
+
     if let Some(node_id) = doc.focus_node_id {
         if target != node_id {
             return;
@@ -107,6 +114,54 @@ pub(crate) fn handle_key_or_input_event(
             }
         }
     }
+}
+
+/// Scrolls with the keys that do so when nothing else uses them.
+fn scroll_by_key(
+    doc: &mut BaseDocument,
+    target: NodeId,
+    event: &BlitzKeyEvent,
+    timestamp: Timestamp,
+) -> bool {
+    let is_shifted = event.modifiers.contains(Modifiers::SHIFT);
+    let others = Modifiers::CONTROL | Modifiers::ALT | Modifiers::META;
+    if event.modifiers.intersects(others) {
+        return false;
+    }
+    let is_space = matches!(&event.key, Key::Character(key) if key == " ");
+    if let Some(element) = doc.get_node(target).and_then(|node| node.element_data()) {
+        let name = &element.name.local;
+        let writes = element.text_input_data().is_some()
+            || element.attr(local_name!("contenteditable")).is_some()
+            || *name == local_name!("select")
+            || *name == local_name!("input");
+        // These are pressed with the space bar.
+        let is_pressed = *name == local_name!("button") || *name == local_name!("summary");
+        if writes || (is_space && is_pressed) {
+            return false;
+        }
+    }
+    let page = f64::from(doc.viewport.window_size.1) / doc.viewport.scale_f64() * 0.875;
+    let all = 1e9;
+    let (x, y) = match &event.key {
+        Key::Named(NamedKey::ArrowDown) => (0.0, 40.0),
+        Key::Named(NamedKey::ArrowUp) => (0.0, -40.0),
+        Key::Named(NamedKey::ArrowRight) => (40.0, 0.0),
+        Key::Named(NamedKey::ArrowLeft) => (-40.0, 0.0),
+        Key::Named(NamedKey::PageDown) => (0.0, page),
+        Key::Named(NamedKey::PageUp) => (0.0, -page),
+        Key::Named(NamedKey::End) => (0.0, all),
+        Key::Named(NamedKey::Home) => (0.0, -all),
+        _ if is_space && is_shifted => (0.0, -page),
+        _ if is_space => (0.0, page),
+        _ => return false,
+    };
+    let anchor = doc.focus_node_id.or(doc.mousedown_node_id);
+    let anchor = anchor.filter(|id| doc.nodes.get(*id).is_some());
+    if doc.scroll_chain_by(anchor, -x, -y, timestamp) {
+        doc.shell_provider.request_redraw();
+    }
+    true
 }
 
 pub(crate) fn handle_before_input_event(

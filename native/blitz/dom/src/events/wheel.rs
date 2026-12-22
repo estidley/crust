@@ -127,23 +127,27 @@ const MOMENTUM_START_DELAY: Duration = Duration::from_millis(100);
 /// How long after the last event a wheel gesture without phases is taken to have ended
 const UNPHASED_WHEEL_END_DELAY: Duration = Duration::from_millis(500);
 
-/// How far (in CSS pixels) a wheel event scrolls for each line of its delta.
-const WHEEL_LINE_PX: f64 = 20.0;
+/// How far (in CSS pixels) a wheel event scrolls for each line of its delta. A notch is three lines,
+/// unless people have changed that, and other browsers scroll 100 pixels for it.
+pub const WHEEL_LINE_PX: f64 = 100.0 / 3.0;
 
 pub(crate) fn handle_wheel(
     doc: &mut BaseDocument,
-    _: NodeId,
+    target: NodeId,
     event: BlitzWheelEvent,
     timestamp: Timestamp,
 ) {
-    let (scroll_x, scroll_y) = event.delta.to_pixels(WHEEL_LINE_PX);
+    let (mut scroll_x, mut scroll_y) = event.delta.to_pixels(WHEEL_LINE_PX);
+    if event.mods.contains(keyboard_types::Modifiers::SHIFT) && scroll_x == 0.0 {
+        std::mem::swap(&mut scroll_x, &mut scroll_y);
+    }
     let (scroll_x, scroll_y) = match doc.wheel_gesture.track(&event, timestamp) {
         WheelAxes::Both => (scroll_x, scroll_y),
         WheelAxes::Horizontal => (scroll_x, 0.0),
         WheelAxes::Vertical => (0.0, scroll_y),
     };
 
-    let has_changed = doc.scroll_chain_by(doc.get_hover_node_id(), scroll_x, scroll_y, timestamp);
+    let has_changed = doc.scroll_chain_by(Some(target), scroll_x, scroll_y, timestamp);
     if has_changed {
         doc.shell_provider.request_redraw();
     }

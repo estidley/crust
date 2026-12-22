@@ -1137,6 +1137,38 @@ impl Node {
                 .is_some_and(|parent| matches!(self.with(parent).data, NodeData::Document(_)))
     }
 
+    /// Whether the page as a whole scrolls or hides what overflows this node, so that the node
+    /// itself does neither: the root element, or `<body>` when the root element says nothing
+    /// about overflow (css-overflow-3 §3.3).
+    pub fn gives_overflow_to_page(&self) -> bool {
+        if self.data.is_element_with_tag_name(&local_name!("body")) {
+            let Some(root) = self.parent.map(|parent| self.with(parent)) else {
+                return false;
+            };
+            return root.is_root_element()
+                && root.own_overflow() == crate::Point::new(Overflow::Visible, Overflow::Visible)
+                && !root.has_containment()
+                && !self.has_containment();
+        }
+        self.is_root_element()
+    }
+
+    /// What the styles say about overflow.
+    fn own_overflow(&self) -> crate::Point<Overflow> {
+        let visible = crate::Point::new(Overflow::Visible, Overflow::Visible);
+        self.primary_styles().map_or(visible, |style| {
+            crate::Point::new(style.clone_overflow_x(), style.clone_overflow_y())
+        })
+    }
+
+    /// What this node does with content that overflows it.
+    pub fn used_overflow(&self) -> crate::Point<Overflow> {
+        if self.gives_overflow_to_page() {
+            return crate::Point::new(Overflow::Visible, Overflow::Visible);
+        }
+        self.own_overflow()
+    }
+
     /// Whether the viewport positions this box rather than the page: a fixed box whose
     /// containing block is the root element, or a box inside one. Such a box does not move
     /// when the page scrolls.
@@ -1266,6 +1298,9 @@ impl Node {
                 flags |= inline_layout.span_cb_flags;
             }
         }
+        if self.gives_overflow_to_page() {
+            flags |= stylo_taffy::StyleFlags::GIVES_OVERFLOW_TO_PAGE;
+        }
 
         #[cfg(feature = "writing-mode")]
         {
@@ -1293,7 +1328,6 @@ impl Node {
 
     /// Whether the node has any `contain` value, which blocks `writing-mode` propagation from
     /// `<body>` to the root (css-writing-modes-3 §8).
-    #[cfg(feature = "writing-mode")]
     pub(crate) fn has_containment(&self) -> bool {
         self.primary_styles()
             .is_some_and(|style| !style.clone_contain().is_empty())
@@ -1703,14 +1737,15 @@ impl Node {
         }
 
         // Line boxes are clipped to the padding box on axes where overflow is not visible.
-        let clips_point = self.primary_styles().is_some_and(|style| {
+        let clips_point = self.primary_styles().is_some() && {
             let x = x - self.scroll_offset().x as f32;
             let y = y - self.scroll_offset().y as f32;
-            (style.clone_overflow_x() != Overflow::Visible
+            let overflow = self.used_overflow();
+            (overflow.x != Overflow::Visible
                 && (x < layout.border.left || x > size.width - layout.border.right))
-                || (style.clone_overflow_y() != Overflow::Visible
+                || (overflow.y != Overflow::Visible
                     && (y < layout.border.top || y > size.height - layout.border.bottom))
-        });
+        };
 
         // Inline children
         if self.flags.is_inline_root() {
@@ -2163,10 +2198,8 @@ impl Node {
     /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
     /// at least one axis.
     pub fn is_scroll_container(&self) -> bool {
-        self.primary_styles().is_some_and(|styles| {
-            let box_style = styles.get_box();
-            box_style.overflow_x.is_scrollable() || box_style.overflow_y.is_scrollable()
-        })
+        let overflow = self.used_overflow();
+        overflow.x.is_scrollable() || overflow.y.is_scrollable()
     }
 
     /// Whether the node's `overscroll-behavior` stops scroll chaining on each axis.

@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use blitz_traits::events::{
-    BlitzDataTransferArc, BlitzKeyEvent, BlitzPointerEvent, BlitzWheelDelta, DomEvent, DomEventData,
+    BlitzDataTransferArc, BlitzKeyEvent, BlitzPointerEvent, DomEvent, DomEventData,
 };
 use blitz_traits::time::Timestamp;
 use boa_engine::object::JsObject;
@@ -417,14 +417,12 @@ pub(crate) fn create_event_for_dom_event(
         }
 
         DomEventData::Wheel(wheel) => {
-            let (delta_x, delta_y, delta_mode) = match wheel.delta {
-                BlitzWheelDelta::Lines(x, y) => (x, y, 1),
-                BlitzWheelDelta::Pixels(x, y) => (x, y, 0),
-            };
-            define_value(&event, "deltaX", JsValue::from(delta_x), context);
-            define_value(&event, "deltaY", JsValue::from(delta_y), context);
+            // For scripts, down and right are positive. Adding zero makes -0 into 0.
+            let (x, y) = wheel.delta.to_pixels(blitz_dom::WHEEL_LINE_PX);
+            define_value(&event, "deltaX", JsValue::from(-x + 0.0), context);
+            define_value(&event, "deltaY", JsValue::from(-y + 0.0), context);
             define_value(&event, "deltaZ", JsValue::from(0.0), context);
-            define_value(&event, "deltaMode", JsValue::from(delta_mode), context);
+            define_value(&event, "deltaMode", JsValue::from(0), context);
             add_modifiers(&event, wheel.mods, context);
         }
 

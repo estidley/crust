@@ -75,6 +75,12 @@ pub struct Point<T> {
     pub y: T,
 }
 
+impl<T> Point<T> {
+    pub const fn new(x: T, y: T) -> Self {
+        Point { x, y }
+    }
+}
+
 impl Point<f64> {
     pub const ZERO: Self = Point { x: 0.0, y: 0.0 };
 }

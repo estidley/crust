@@ -100,7 +100,8 @@ pub fn compute_root_layout(
     // positioning pass below) are still in place and must not be re-added.
     let mut root_is_cached = false;
 
-    let (layout, candidates) = if let Some(area_size) = oof_root_area {
+    #[cfg_attr(not(feature = "content_size"), allow(unused_mut))]
+    let (mut layout, candidates) = if let Some(area_size) = oof_root_area {
         // The static position of the root places its margin box at the origin of the ICB
         let (start, end) = if direction.is_rtl() { (area_size.width, area_size.width) } else { (0.0, 0.0) };
         let candidate = OofCandidate {
@@ -167,7 +168,8 @@ pub fn compute_root_layout(
 
         let mut hoisted: Vec<NodeId> = Vec::new();
         let mut unclaimed = OofCandidates::new();
-        oof::perform_oof_layout(
+        #[cfg_attr(not(feature = "content_size"), allow(unused_variables))]
+        let page_overflow = oof::perform_oof_layout(
             tree,
             root,
             candidates.as_slice(),
@@ -178,12 +180,28 @@ pub fn compute_root_layout(
             ContainingBlockClaims::ALL,
             overflow,
             Point { x: direction.is_rtl(), y: false },
+            true,
             &mut hoisted,
             &mut unclaimed,
         );
         debug_assert!(unclaimed.is_empty(), "the root positioning pass must claim all remaining candidates");
         if !root_is_cached {
             tree.add_hoisted_children(root, &hoisted);
+        }
+
+        // The page scrolls as far as these boxes reach, which the root's own overflow has to say.
+        #[cfg(feature = "content_size")]
+        if page_overflow != crate::geometry::Rect::ZERO {
+            let own = layout.scrollable_overflow_rect;
+            let from_padding_box = crate::geometry::Rect {
+                left: page_overflow.left + area_x - layout.border.left,
+                right: page_overflow.right + area_x - layout.border.left,
+                top: page_overflow.top + area_y - layout.border.top,
+                bottom: page_overflow.bottom + area_y - layout.border.top,
+            };
+            layout.scrollable_overflow_rect =
+                crate::tree::ScrollableOverflow::new(own.rect().union(from_padding_box), own.is_reversed());
+            tree.set_unrounded_layout(root, &layout);
         }
     }
 }

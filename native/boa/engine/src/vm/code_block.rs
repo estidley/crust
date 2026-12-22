@@ -634,12 +634,7 @@ impl CodeBlock {
             } => {
                 format!("dst:{dst}, binding_index:{binding_index}, ic_index:{ic_index}")
             }
-            Instruction::DefineOwnPropertyByName {
-                object,
-                value,
-                name_index,
-            }
-            | Instruction::SetPropertyGetterByName {
+            Instruction::SetPropertyGetterByName {
                 object,
                 value,
                 name_index,
@@ -768,6 +763,11 @@ impl CodeBlock {
             Instruction::SetPropertyByName {
                 value,
                 object,
+                ic_index,
+            }
+            | Instruction::DefineOwnPropertyByName {
+                object,
+                value,
                 ic_index,
             } => {
                 let ic = &self.ic[u32::from(*ic_index) as usize];

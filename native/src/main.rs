@@ -21,6 +21,7 @@ mod page;
 mod pane;
 mod place;
 mod qr;
+mod scroll;
 mod settings;
 mod shelf;
 mod shields;

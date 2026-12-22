@@ -194,7 +194,7 @@ signed in after a restart.
       Measure memory with 1, 5 and 20 tabs against Chrome before deciding.
 - [x] The window never waits for a page. Each page has a thread of its own
       (`native/src/pane.rs`) and sends the window pictures of itself. The longest pause
-      while GitHub loads went from 5.8 seconds to 33 ms. A busy page still scrolls and
+      while GitHub loads went from 5.8 seconds to 33 ms. A busy page still
       reacts late itself. *Claude*
 - [x] A page that crashes only loses its own tab. *Claude*
 - [ ] Page processes run in a sandbox (AppContainer) without access to files. Pages have
@@ -262,7 +262,10 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [ ] Work out styles only for what changed, not for the whole page.
 - [ ] Load pages in the right order, and start on scripts and styles while the page is
       still arriving.
-- [ ] Scroll and animate without waiting for scripts.
+- [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
+      and `pane.rs`).
+- [ ] Headers with `position: sticky`, scrollbars of boxes and frames that can be dragged, and
+      animations that don't wait for scripts.
 - [x] Hidden tabs draw nothing, get no animation frames, and run their timers once a
       second. *Claude*
 - [ ] Put idle tabs to sleep, for real this time ("Memory Saver").
@@ -332,7 +335,7 @@ the billing block that keeps GitHub's automatic checks from running.
 | `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, its parser and its syntax tree, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
-| `native/taffy` | How boxes are laid out, with one change to flexible boxes that hide what overflows |
+| `native/taffy` | How boxes are laid out, with changes to flexible boxes that hide what overflows and to how far pages reach |
 | `native/vello-window` | What draws the window, from AnyRender, with only the shaders Crust uses |
 | `tools/compare` | Opens test pages in Crust and in Google Chrome, and compares them |
 

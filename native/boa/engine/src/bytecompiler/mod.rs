@@ -1075,6 +1075,25 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    /// Defines a property that a literal or a class gives its object.
+    pub(crate) fn emit_define_own_property_by_name(
+        &mut self,
+        object: &Register,
+        value: &Register,
+        name_index: u32,
+    ) {
+        let ic_index = self.ic.len() as u32;
+        let Constant::String(ref name) = self.constants[name_index as usize].clone() else {
+            unreachable!("there should be a string at index")
+        };
+        self.ic.push(InlineCache::new(name.clone()));
+        self.bytecode.emit_define_own_property_by_name(
+            object.variable(),
+            value.variable(),
+            ic_index.into(),
+        );
+    }
+
     fn emit_set_property_by_name(
         &mut self,
         value: &Register,

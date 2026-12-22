@@ -80,7 +80,8 @@ impl Addition {
         (shape.is_shared() && is_ordinary(object)).then_some(shape)
     }
 
-    fn new(before: Shape, object: &JsObject, name: &PropertyKey) -> Option<Self> {
+    /// `inherited` says whether it matters what the object inherits, as setters do.
+    fn new(before: Shape, object: &JsObject, name: &PropertyKey, inherited: bool) -> Option<Self> {
         let object = object.borrow();
         let after = object.shape().clone();
         let last = object.properties().storage.len().checked_sub(1)?;
@@ -97,7 +98,7 @@ impl Addition {
             return None;
         }
         let mut parents = ArrayVec::new();
-        let mut next = before.prototype();
+        let mut next = before.prototype().filter(|_| inherited);
         while let Some(object) = next {
             if !is_ordinary(&object) {
                 return None;
@@ -171,7 +172,17 @@ impl InlineCache {
     /// Remembers what adding the property did to an object.
     #[cold]
     pub(crate) fn learn(&self, before: Shape, object: &JsObject, name: &PropertyKey) {
-        if let Some(new) = Addition::new(before, object, name) {
+        self.remember(Addition::new(before, object, name, true));
+    }
+
+    /// Remembers what defining the property did to an object, whatever it inherits.
+    #[cold]
+    pub(crate) fn learn_definition(&self, before: Shape, object: &JsObject, name: &PropertyKey) {
+        self.remember(Addition::new(before, object, name, false));
+    }
+
+    fn remember(&self, new: Option<Addition>) {
+        if let Some(new) = new {
             let mut added = self.added.borrow_mut();
             added.retain(|old| !same(&old.before, &new.before));
             if added.len() < PIC_CAPACITY {

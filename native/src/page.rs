@@ -18,7 +18,7 @@ use blitz_traits::navigation::{NavigationOptions, NavigationProvider, Navigation
 use blitz_traits::net::{Body, Method, Request, Url};
 use blitz_traits::shell::{ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
-use blitz_vibey_script::ScriptDocument;
+use blitz_vibey_script::{ScriptDocument, Slice};
 use dioxus_native::SubDocumentAttr;
 use dioxus_native::prelude::Modifiers;
 use serde_json::{Value, json};
@@ -305,7 +305,14 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
         return build(target_url, &reply.html, true, around, shell).await;
     }
     match around.net.visit(request, from).await {
-        Ok(reply) => build(reply.url.clone(), &as_html(&reply), true, around, shell).await,
+        Ok(reply) => {
+            // Servers never hear of this part, so it isn't in what they answer.
+            let mut url = reply.url.clone();
+            if url.fragment().is_none() {
+                url.set_fragment(asked.fragment());
+            }
+            build(url, &as_html(&reply), true, around, shell).await
+        }
         Err(error) => {
             let (text, saving) = match error {
                 Failure::Saving => {
@@ -470,6 +477,7 @@ async fn build(
         held: Some(Vec::new()),
         tab,
         turn,
+        slice: None,
     };
     page.title = page.current_title();
     page.grant_wishes();
@@ -550,11 +558,21 @@ fn prepare_with(script: &mut ScriptDocument, about: &Value, most_loops: u64, shi
 }
 
 /// Gives scripts what they were waiting for, authenticated with the context's
-/// private `deliver_token` so untrusted page scripts cannot forge messages.
-pub fn deliver(mailbox: &mut Mailbox, script: &mut ScriptDocument, deliver_token: &str) -> bool {
+/// private `deliver_token` so untrusted page scripts cannot forge messages. Stops when `slice` is
+/// over, and leaves the rest for the next time.
+pub fn deliver(
+    mailbox: &mut Mailbox,
+    script: &mut ScriptDocument,
+    deliver_token: &str,
+    slice: Option<&Slice>,
+) -> bool {
     let mut any = false;
     let tok_js = json_for_js(&Value::String(deliver_token.to_owned()));
-    while let Some(mail) = mailbox.next() {
+    let is_paused = slice.is_some_and(|slice| slice.is_paused);
+    while !is_paused && !(any && slice.is_some_and(Slice::is_over)) {
+        let Some(mail) = mailbox.next() else {
+            break;
+        };
         any = true;
         let message = match mail {
             Mail::Say(message) => message,
@@ -613,9 +631,28 @@ pub struct Page {
     held: Option<Vec<Order>>,
     tab: u64,
     turn: u64,
+    slice: Option<Slice>,
 }
 
 impl Page {
+    /// Goes to the place that the address names, as long as nothing else has scrolled the page since
+    /// `before`. Says where the page is now.
+    pub fn go_to_named_place(&mut self, before: f64) -> Option<f64> {
+        let name = self.url.fragment().filter(|name| !name.is_empty())?;
+        let mut document = self.script.inner_mut();
+        if document.viewport_scroll().y != before {
+            return None;
+        }
+        document.scroll_to_fragment(name);
+        Some(document.viewport_scroll().y)
+    }
+
+    /// Limits how long scripts run in each `poll`.
+    pub fn set_slice(&mut self, slice: Slice) {
+        self.script.set_slice(Some(slice.clone()));
+        self.slice = Some(slice);
+    }
+
     /// The time on the page's own clock.
     pub fn now(&self) -> Timestamp {
         self.script.clock_now()
@@ -986,8 +1023,12 @@ impl Document for Page {
             changed = true;
         }
         blitz_dom::node::forget_unused_pixels();
-        let ran = deliver(&mut self.mailbox, &mut self.script, &self.deliver_token)
-            | self.report_layout()
+        let ran = deliver(
+            &mut self.mailbox,
+            &mut self.script,
+            &self.deliver_token,
+            self.slice.as_ref(),
+        ) | self.report_layout()
             | self.script.poll(context);
         if ran {
             self.after_scripts();
@@ -1700,6 +1741,238 @@ mod tests {
             said.push(errors[0].to_string());
         }
         said
+    }
+
+    #[test]
+    fn the_window_hears_when_the_page_scrolls() {
+        let page = "<body style='margin:0'><div style='height:5000px'></div>";
+        let said = after_frames(
+            page,
+            &[
+                "addEventListener('scroll', (event) => log.push(event.target === document));
+                 document.onscroll = () => log.push(scrollY); scrollTo(0, 300)",
+                "scrollTo(0, 300)",
+            ],
+        );
+        assert!(said[0].contains("\"300 true\""), "{said:?}");
+        assert!(said[1].contains("\"\""), "{said:?}");
+    }
+
+    #[test]
+    fn the_wheel_and_keys_scroll_pages() {
+        use blitz_traits::events::{
+            BlitzKeyEvent, BlitzWheelDelta, BlitzWheelEvent, BlitzWheelPhase, BlitzWheelSource,
+            KeyState, PointerCoords, UiEvent, UiEventData,
+        };
+        use dioxus_native::prelude::{Code, Key, Location, Modifiers, NamedKey};
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(
+                800,
+                600,
+                1.0,
+                blitz_traits::shell::ColorScheme::Light,
+            )),
+            ..DocumentConfig::default()
+        };
+        let page = "<body style='margin:0'><textarea style='width:100px;height:50px'></textarea>\
+                    <div style='height:5000px'></div>";
+        let mut script = ScriptDocument::from_markup(page, config);
+        script.eval("var log = []; addEventListener('wheel', (event) => log.push(event.deltaY))");
+        script.inner_mut().resolve_at_frame_time();
+        let mut now = script.clock_now();
+        let mut act = |script: &mut ScriptDocument, data| {
+            now += Duration::from_millis(20);
+            script.handle_ui_event(UiEvent {
+                data,
+                timestamp: now,
+            });
+            script.poll(None);
+            script.inner().viewport_scroll().y.round()
+        };
+        // The pointer hasn't moved before.
+        let wheel = |lines: f64| {
+            UiEventData::Wheel(BlitzWheelEvent {
+                delta: BlitzWheelDelta::Lines(0.0, lines),
+                phase: BlitzWheelPhase::Moved,
+                source: BlitzWheelSource::Wheel,
+                coords: PointerCoords {
+                    page_x: 400.0,
+                    page_y: 300.0,
+                    client_x: 400.0,
+                    client_y: 300.0,
+                    screen_x: 400.0,
+                    screen_y: 300.0,
+                },
+                buttons: Default::default(),
+                mods: Modifiers::empty(),
+                element: Default::default(),
+            })
+        };
+        assert_eq!(act(&mut script, wheel(-3.0)), 100.0);
+        assert_eq!(act(&mut script, wheel(-3.0)), 200.0);
+        assert_eq!(act(&mut script, wheel(3.0)), 100.0);
+        let key = |key: Key, code, modifiers| {
+            UiEventData::KeyDown(BlitzKeyEvent {
+                key,
+                code,
+                modifiers,
+                location: Location::Standard,
+                is_auto_repeating: false,
+                is_composing: false,
+                state: KeyState::Pressed,
+                text: None,
+            })
+        };
+        let none = Modifiers::empty();
+        let named = |name, code| key(Key::Named(name), code, none);
+        assert_eq!(
+            act(&mut script, named(NamedKey::ArrowDown, Code::ArrowDown)),
+            140.0
+        );
+        assert_eq!(
+            act(&mut script, named(NamedKey::PageDown, Code::PageDown)),
+            665.0
+        );
+        assert_eq!(act(&mut script, named(NamedKey::Home, Code::Home)), 0.0);
+        let space = || Key::Character(" ".into());
+        assert_eq!(act(&mut script, key(space(), Code::Space, none)), 525.0);
+        assert_eq!(
+            act(&mut script, key(space(), Code::Space, Modifiers::SHIFT)),
+            0.0
+        );
+        let end = act(&mut script, named(NamedKey::End, Code::End));
+        assert!(end > 4400.0, "{end}");
+        act(&mut script, named(NamedKey::Home, Code::Home));
+        // Whoever writes doesn't want to scroll.
+        script.eval("document.querySelector('textarea').focus()");
+        assert_eq!(
+            act(&mut script, named(NamedKey::PageDown, Code::PageDown)),
+            0.0
+        );
+        assert_eq!(act(&mut script, key(space(), Code::Space, none)), 0.0);
+        // Pages can use the keys and the wheel for something else.
+        script.eval(
+            "document.activeElement.blur();
+             addEventListener('keydown', (event) => event.preventDefault());
+             addEventListener('wheel', (event) => event.preventDefault(), { passive: false })",
+        );
+        assert_eq!(
+            act(&mut script, named(NamedKey::PageDown, Code::PageDown)),
+            0.0
+        );
+        assert_eq!(act(&mut script, wheel(-3.0)), 0.0);
+        let log = asked(&mut script, "log.map(Math.round).join(' ')");
+        assert!(log.contains("\"100 100 -100 100\""), "{log}");
+    }
+
+    #[test]
+    fn a_scrollbar_takes_its_space_from_the_page_and_not_from_the_window() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(
+                800,
+                600,
+                1.0,
+                blitz_traits::shell::ColorScheme::Light,
+            )),
+            ..DocumentConfig::default()
+        };
+        let page = "<style>@media (min-width: 800px) { p { color: red } }</style>\
+                    <body style='margin:0'><p style='width:100vw'></p><div style='height:5000px'>";
+        let mut script = ScriptDocument::from_markup(page, config);
+        script.inner_mut().resolve_at_frame_time();
+        assert!(script.inner().viewport_scrollbar().is_some());
+        script.inner_mut().set_scrollbar_space(15);
+        script.inner_mut().resolve_at_frame_time();
+        let sizes = "[innerWidth, document.documentElement.clientWidth, \
+                     document.querySelector('div').offsetWidth, \
+                     document.querySelector('p').offsetWidth, \
+                     getComputedStyle(document.querySelector('p')).color].join(' ')";
+        let all = asked(&mut script, sizes);
+        assert!(all.contains("\"800 785 785 800 rgb(255, 0, 0)\""), "{all}");
+        for hides in [
+            "html{overflow:hidden}",
+            "body{overflow-y:hidden}",
+            "html{scrollbar-width:none}",
+        ] {
+            script.eval(&format!(
+                "document.querySelector('style').textContent = '{hides}'"
+            ));
+            script.inner_mut().resolve_at_frame_time();
+            assert!(script.inner().viewport_scrollbar().is_none(), "{hides}");
+        }
+    }
+
+    #[test]
+    fn what_overflows_the_body_scrolls_with_the_page() {
+        let config = || DocumentConfig {
+            viewport: Some(Viewport::new(
+                800,
+                600,
+                1.0,
+                blitz_traits::shell::ColorScheme::Light,
+            )),
+            ..DocumentConfig::default()
+        };
+        // YouTube's pages are built like this.
+        let page = "<style>body { margin: 0; overflow-y: scroll } \
+                    div { position: absolute; top: 0; width: 100%; height: 3000px }</style>\
+                    <body><p style='margin:0;height:50px'></p><div></div>";
+        let mut script = ScriptDocument::from_markup(page, config());
+        script.inner_mut().resolve_at_frame_time();
+        assert_eq!(script.inner().viewport_scroll_room(), (0.0, 0.0, 2400.0));
+        let sizes = "[document.documentElement.scrollHeight, \
+                     getComputedStyle(document.body).overflowY, \
+                     document.documentElement.offsetHeight].join(' ')";
+        let all = asked(&mut script, sizes);
+        assert!(all.contains("\"3000 scroll 50\""), "{all}");
+        // Now the body has to take care of itself.
+        script.eval("document.documentElement.style.overflow = 'auto'");
+        script.inner_mut().resolve_at_frame_time();
+        assert_eq!(script.inner().viewport_scroll_room().2, 2400.0);
+        script
+            .eval("document.body.style.position = 'relative'; document.body.style.height = '90px'");
+        script.inner_mut().resolve_at_frame_time();
+        assert_eq!(script.inner().viewport_scroll_room().2, 0.0);
+        script.eval("document.body.scrollTop = 200; document.documentElement.style.overflow = ''");
+        script.inner_mut().resolve_at_frame_time();
+        assert_eq!(script.inner().viewport_scroll_room().2, 2400.0);
+
+        // Margins still collapse through a body that hides what is too wide.
+        let page = "<style>body { margin: 0; overflow-x: hidden } p { margin: 40px 0 }</style>\
+                    <body><p>a</p>";
+        let mut script = ScriptDocument::from_markup(page, config());
+        script.inner_mut().resolve_at_frame_time();
+        let top = asked(&mut script, "document.body.getBoundingClientRect().top");
+        assert!(top.contains("\"40\""), "{top}");
+    }
+
+    #[test]
+    fn scripts_make_way_after_their_slice() {
+        let mut script = empty_page();
+        for _ in 0..3 {
+            script.poll(None);
+        }
+        script.eval("var ran = 0; for (let i = 0; i < 50; i++) setTimeout(() => ran++, 0)");
+        std::thread::sleep(Duration::from_millis(5));
+        let hurry = Arc::new(AtomicBool::new(true));
+        let mut slice = Slice {
+            until: Instant::now() + Duration::from_secs(60),
+            hurry: Arc::clone(&hurry),
+            is_paused: false,
+        };
+        let ran = |script: &mut ScriptDocument| asked(script, "ran");
+        script.set_slice(Some(slice.clone()));
+        assert!(script.poll(None));
+        assert!(ran(&mut script).contains("\"1\""));
+        slice.is_paused = true;
+        script.set_slice(Some(slice.clone()));
+        script.poll(None);
+        assert!(ran(&mut script).contains("\"1\""));
+        slice.is_paused = false;
+        hurry.store(false, Ordering::SeqCst);
+        script.set_slice(Some(slice));
+        assert!(script.poll(None));
+        assert!(ran(&mut script).contains("\"50\""));
     }
 
     #[test]

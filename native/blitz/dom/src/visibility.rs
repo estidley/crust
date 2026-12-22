@@ -1,9 +1,7 @@
 //! Which part of an element can be seen, for `IntersectionObserver`.
 
 use crate::{BaseDocument, BoundingRect, NodeId};
-use markup5ever::local_name;
 use style::computed_values::overflow_x::T as Overflow;
-use stylo_taffy::CopyStyleGetters as _;
 
 /// How far a root's edge is moved outwards.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -141,17 +139,8 @@ impl BaseDocument {
         let Some(node) = self.get_node(id) else {
             return false;
         };
-        let hides = |id: NodeId| {
-            self.get_node(id)
-                .and_then(|node| node.primary_styles())
-                .is_some_and(|style| {
-                    style.clone_overflow_x() != Overflow::Visible
-                        || style.clone_overflow_y() != Overflow::Visible
-                })
-        };
-        let page = self.root_element().id;
-        let is_body = node.parent == Some(page) && node.data.is_element_with_tag_name(&local_name!("body"));
-        hides(id) && id != page && !(is_body && !hides(page))
+        let overflow = node.used_overflow();
+        overflow.x != Overflow::Visible || overflow.y != Overflow::Visible
     }
 
     /// The box inside an element's border.

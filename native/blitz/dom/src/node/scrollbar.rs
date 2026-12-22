@@ -116,19 +116,17 @@ impl Node {
     /// `scrollbar-width: none`.
     pub fn wants_scrollbar(&self, axis: AbsoluteAxis) -> bool {
         use style::values::computed::Overflow;
-        let Some(style) = self.primary_styles() else {
-            return false;
-        };
-        if self.scrollbar_width() == ScrollbarWidth::None {
+        if self.primary_styles().is_none() || self.scrollbar_width() == ScrollbarWidth::None {
             return false;
         }
+        let overflow = self.used_overflow();
         let (overflow, scroll_extent) = match axis {
             AbsoluteAxis::Horizontal => (
-                style.clone_overflow_x(),
+                overflow.x,
                 (self.scroll_width() - self.client_width()) as f64,
             ),
             AbsoluteAxis::Vertical => (
-                style.clone_overflow_y(),
+                overflow.y,
                 (self.scroll_height() - self.client_height()) as f64,
             ),
         };
@@ -137,6 +135,23 @@ impl Node {
             Overflow::Auto => scroll_extent > 0.5,
             _ => false,
         }
+    }
+
+    /// Whether the page asked for no scrollbar here.
+    pub fn has_no_scrollbar(&self) -> bool {
+        self.scrollbar_width() == ScrollbarWidth::None
+    }
+
+    /// Whether the wheel scrolls something in this box before it scrolls the page.
+    pub fn takes_wheel(&self) -> bool {
+        use style::values::computed::Overflow;
+        let element = self.element_data();
+        if element.is_some_and(|element| element.sub_doc_data().is_some()) {
+            return true;
+        }
+        self.primary_styles().is_some()
+            && matches!(self.used_overflow().y, Overflow::Auto | Overflow::Scroll)
+            && self.scroll_height() - self.client_height() > 0.5
     }
 
     /// The scrollport (padding box) in (unscaled) CSS px relative to the

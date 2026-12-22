@@ -1,8 +1,11 @@
 use crate::{
     Context, JsNativeError, JsResult,
     object::internal_methods::InternalMethodPropertyContext,
-    property::PropertyDescriptor,
-    vm::opcode::{IndexOperand, Operation, RegisterOperand},
+    property::{PropertyDescriptor, PropertyKey},
+    vm::{
+        inline_cache::Addition,
+        opcode::{IndexOperand, Operation, RegisterOperand},
+    },
 };
 
 /// `DefineOwnPropertyByName` implements the Opcode Operation for `Opcode::DefineOwnPropertyByName`
@@ -18,16 +21,22 @@ impl DefineOwnPropertyByName {
         (object, value, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let object = context.vm.get_register(object.into()).clone();
-        let value = context.vm.get_register(value.into()).clone();
-        let name = context
-            .vm
-            .frame()
-            .code_block()
-            .constant_string(index.into());
+        let index = usize::from(index);
+        let cache = &context.vm.frame().code_block.ic[index];
+        let value = context.vm.get_register(value.into());
+        let object = context.vm.get_register(object.into());
+        if let Some(object) = object.object_ref()
+            && cache.add(&object, value)
+        {
+            return Ok(());
+        }
+        let (object, value) = (object.clone(), value.clone());
+        let name = PropertyKey::from(cache.name.clone());
+        let learns = cache.learns();
         let object = object.to_object(context)?;
+        let before = learns.then(|| Addition::before(&object)).flatten();
         object.__define_own_property__(
-            &name.into(),
+            &name,
             PropertyDescriptor::builder()
                 .value(value.clone())
                 .writable(true)
@@ -36,6 +45,9 @@ impl DefineOwnPropertyByName {
                 .build(),
             &mut InternalMethodPropertyContext::new(context),
         )?;
+        if let Some(before) = before {
+            context.vm.frame().code_block.ic[index].learn_definition(before, &object, &name);
+        }
         Ok(())
     }
 }

@@ -147,6 +147,17 @@ pub trait Document: Any + 'static {
         driver.handle_ui_event(event);
     }
 
+    /// Whether a pointer that is pressed in this sub-document stays with it until it is released,
+    /// wherever it goes.
+    fn keeps_pointer(&self) -> bool {
+        false
+    }
+
+    /// Whether keys go to this sub-document while nothing around it has the focus.
+    fn takes_keys(&self) -> bool {
+        false
+    }
+
     /// Poll any pending async operations, and flush changes to the underlying [`BaseDocument`]
     ///
     /// The default implementation dispatches the events queued on the document (running
@@ -207,9 +218,10 @@ pub trait Document: Any + 'static {
         }
     }
 
-    /// A picture that the document made of itself, to show instead of painting its nodes.
+    /// A picture that the document made of itself, to show instead of painting its nodes. It comes
+    /// in parts, each with how far it is moved.
     #[cfg(feature = "custom-widget")]
-    fn picture(&self) -> Option<Arc<anyrender::Scene>> {
+    fn picture(&self) -> Option<Vec<(Arc<anyrender::Scene>, (f64, f64))>> {
         None
     }
 
@@ -404,6 +416,9 @@ pub struct BaseDocument {
     pub wanted_files: Vec<(url::Url, String)>,
     /// The element that has the whole window.
     pub fullscreen: Option<NodeId>,
+    /// The width of the scrollbar next to the page, in pixels of the screen. The viewport doesn't
+    /// contain it, but `innerWidth` does.
+    pub scrollbar_space: u32,
     /// What "find on page" shows.
     pub found: crate::find::Found,
 
@@ -448,6 +463,8 @@ pub struct BaseDocument {
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
     /// [`NodeTree::changes`] and the frame time when styles and layout were last up to date.
     pub(crate) settled: Option<(u64, Timestamp)>,
+    /// The `<body>` whose overflow the page as a whole takes care of.
+    pub(crate) body_for_page: Option<NodeId>,
     /// Whether something wants to hear from `layout_listener`. It costs a round of scripts, so
     /// this is off until a script observes a size or a position.
     pub layout_is_observed: bool,
@@ -657,6 +674,7 @@ impl BaseDocument {
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
             settled: None,
+            body_for_page: None,
             layout_is_observed: false,
             layout_listener: None,
             undisplayed_styles: RefCell::default(),
@@ -690,6 +708,7 @@ impl BaseDocument {
             right_click: None,
             wanted_files: Vec::new(),
             fullscreen: None,
+            scrollbar_space: 0,
             found: Default::default(),
             scratch: DocumentScratch::default(),
         };
@@ -1218,6 +1237,15 @@ impl BaseDocument {
 
     pub fn sub_document_node_ids(&self) -> Vec<NodeId> {
         self.sub_document_nodes.iter().copied().collect()
+    }
+
+    /// The sub-document that gets the keys while nothing has the focus.
+    pub(crate) fn sub_document_for_keys(&self) -> Option<NodeId> {
+        self.sub_document_nodes.iter().copied().find(|id| {
+            self.get_node(*id).is_some_and(|node| {
+                node.has_boxes() && node.subdoc().is_some_and(|document| document.takes_keys())
+            })
+        })
     }
 
     pub fn set_sub_document(&mut self, node_id: NodeId, mut sub_document: Box<dyn Document>) {
@@ -2831,6 +2859,24 @@ impl BaseDocument {
         self.queue_device_changes(DeviceChanges::MEDIA_TYPE);
     }
 
+    /// Makes the viewport this much narrower than the window, for a scrollbar next to the page.
+    pub fn set_scrollbar_space(&mut self, pixels: u32) {
+        let whole = self.viewport.window_size.0 + self.scrollbar_space;
+        self.scrollbar_space = pixels.min(whole);
+        self.viewport.window_size.0 = whole - self.scrollbar_space;
+        self.settled = None;
+        self.shell_provider.request_redraw();
+    }
+
+    /// The size of the initial containing block, in CSS pixels.
+    pub(crate) fn initial_block_size(&self) -> taffy::Size<f32> {
+        let size = self.stylist.device().au_viewport_size();
+        taffy::Size {
+            width: size.width.to_f32_px() - self.scrollbar_space as f32 / self.viewport.scale(),
+            height: size.height.to_f32_px(),
+        }
+    }
+
     pub fn viewport(&self) -> &Viewport {
         &self.viewport
     }
@@ -2998,7 +3044,10 @@ impl BaseDocument {
             return;
         }
 
-        let media_data = make_media_data(&self.viewport, self.media_type.clone());
+        // Media queries and viewport units count the scrollbar as part of the viewport.
+        let mut viewport = self.viewport.clone();
+        viewport.window_size.0 += self.scrollbar_space;
+        let media_data = make_media_data(&viewport, self.media_type.clone());
         let device = self.stylist.device_mut();
         let new_css_size = media_data.viewport_size;
         let viewport_size_changed = device.viewport_size() != new_css_size;

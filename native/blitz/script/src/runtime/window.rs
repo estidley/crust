@@ -127,7 +127,7 @@ pub(super) fn inner_width(_: &JsValue, _: &[JsValue], context: &mut Context) -> 
     let doc = ctx.doc.borrow();
     let viewport = doc.viewport();
     Ok(JsValue::from(
-        viewport.window_size.0 as f64 / viewport.scale() as f64,
+        (viewport.window_size.0 + doc.scrollbar_space) as f64 / viewport.scale() as f64,
     ))
 }
 

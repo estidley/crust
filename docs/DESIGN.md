@@ -96,6 +96,21 @@ place, and `src/web/shadow.js` has the classes that pages use.
 `src/memory.rs` keeps small pieces of memory at hand instead of asking Windows
 each time.
 
+### Scrolling
+
+A page sends the window a picture that reaches one screen further up and down than what shows, with
+the parts that stay in place (`position: fixed`) apart. The wheel, the scrollbar and the keys move
+that picture at once in `native/src/pane.rs`; `native/src/scroll.rs` holds the arithmetic. The page
+hears of each step with a number, does it too when its scripts let it, and says with its next
+picture which steps it has done. A step that the page refuses is taken back.
+
+Scripts run in slices: `Slice` in `native/blitz/script/src/runtime.rs` ends a round of timers after
+a few times what the last picture cost, or at once when somebody presses something. One long script
+still can't be interrupted, but the window scrolls meanwhile.
+
+What `html` or `body` say about `overflow` counts for the page as a whole, not for their own boxes:
+`Node::gives_overflow_to_page` decides, and layout, painting, hit tests and scrolling all ask it.
+
 ## What it can't do yet
 
 - Video that scripts put together (MediaSource).

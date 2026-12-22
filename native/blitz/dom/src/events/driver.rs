@@ -335,15 +335,21 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             _ => {}
         };
 
-        let target = match event {
+        let target = match &event {
             UiEventData::PointerMove(_) => hover_node_id,
             UiEventData::PointerUp(_) => hover_node_id,
             UiEventData::PointerDown(_) => hover_node_id,
             UiEventData::PointerCancel(_) => hover_node_id,
             UiEventData::PointerLeave(_) => hover_node_id,
-            UiEventData::Wheel(_) => hover_node_id,
-            UiEventData::KeyUp(_) => focussed_node_id,
-            UiEventData::KeyDown(_) => focussed_node_id,
+            // The wheel can turn before the pointer has ever moved.
+            UiEventData::Wheel(event) => hover_node_id.or_else(|| {
+                let doc = self.doc.inner();
+                let hit = doc.hit(event.page_x(), event.page_y());
+                hit.map(|hit| hit.node_id)
+            }),
+            UiEventData::KeyUp(_) | UiEventData::KeyDown(_) => {
+                focussed_node_id.or_else(|| self.doc.inner().sub_document_for_keys())
+            }
             UiEventData::Ime(_) => focussed_node_id,
             UiEventData::Paste(_) => focussed_node_id,
             UiEventData::AppleStandardKeybinding(_) => focussed_node_id,

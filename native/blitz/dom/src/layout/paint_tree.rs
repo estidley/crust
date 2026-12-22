@@ -464,9 +464,10 @@ impl Node {
             return true;
         };
         let box_style = style.get_box();
+        let overflow = self.used_overflow();
         style.clone_position() != Position::Static
-            || !matches!(box_style.overflow_x, Overflow::Visible)
-            || !matches!(box_style.overflow_y, Overflow::Visible)
+            || !matches!(overflow.x, Overflow::Visible)
+            || !matches!(overflow.y, Overflow::Visible)
             || box_style.slow_clone_contain().contains(Contain::PAINT)
             || self.element_data().is_some_and(|e| {
                 e.raster_image_data().is_some()

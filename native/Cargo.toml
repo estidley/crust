@@ -6,7 +6,7 @@ exclude = ["blitz", "boa", "taffy"]
 [package]
 name = "crust-native"
 description = "Crust, a web browser in which every part is Rust"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 publish = false
 
@@ -95,6 +95,7 @@ boa_string = { path = "boa/string" }
 blitz-dom = { path = "blitz/dom" }
 blitz-paint = { path = "blitz/paint" }
 blitz-vibey-script = { path = "blitz/script" }
+stylo_taffy = { path = "blitz/stylo_taffy" }
 
 # What draws the window, with only the shaders that Crust uses.
 [patch.crates-io]

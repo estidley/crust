@@ -447,6 +447,7 @@ fn compute_oof_layout_for_area_with_origin(
         claims,
         overflow,
         reversed,
+        false,
         &mut hoisted,
         &mut unclaimed,
     );
@@ -791,6 +792,8 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
 /// - `claims` describes which out-of-flow positions the current node acts as a containing block
 ///   for (see [`CoreStyle::is_containing_block`]). The final root positioning pass claims all.
 /// - `container_overflow` is the `overflow` style of the containing block.
+/// - `is_page` says that the containing block is the initial one, which scrolls everything but
+///   `position: fixed` boxes.
 ///
 /// Laying out a claimed box may surface further candidates from within its subtree (e.g. a
 /// `position: fixed` descendant of a `position: absolute` box). These are re-swept: claimed ones
@@ -809,6 +812,7 @@ pub(crate) fn perform_oof_layout(
     claims: ContainingBlockClaims,
     container_overflow: Point<Overflow>,
     #[cfg_attr(not(feature = "content_size"), allow(unused_variables))] reversed: Point<bool>,
+    #[cfg_attr(not(feature = "content_size"), allow(unused_variables))] is_page: bool,
     hoisted: &mut Vec<NodeId>,
     unclaimed: &mut OofCandidates,
 ) -> Rect<f32> {
@@ -824,7 +828,8 @@ pub(crate) fn perform_oof_layout(
     }
 
     #[cfg(feature = "content_size")]
-    let is_scroll_container = container_overflow.x.is_scroll_container() || container_overflow.y.is_scroll_container();
+    let is_scroll_container =
+        is_page || container_overflow.x.is_scroll_container() || container_overflow.y.is_scroll_container();
     #[cfg(feature = "content_size")]
     let overflow_container = ScrollableOverflowContainer {
         parent_is_scroll_container: is_scroll_container,
@@ -890,7 +895,7 @@ pub(crate) fn perform_oof_layout(
         }
 
         #[cfg(feature = "content_size")]
-        {
+        if !is_page || candidate.position != crate::style::Position::Fixed {
             let relative_location = Point { x: location.x - area_offset.x, y: location.y - area_offset.y };
             absolute_overflow_rect = absolute_overflow_rect.union(compute_scrollable_overflow_contribution(
                 relative_location,

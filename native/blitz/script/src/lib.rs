@@ -41,5 +41,5 @@ mod timers;
 
 pub use document::ScriptDocument;
 pub use dom::{document_of, node_of};
-pub use runtime::set_frame_interval;
+pub use runtime::{Slice, set_frame_interval};
 pub use fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};

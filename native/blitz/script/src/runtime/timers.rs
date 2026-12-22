@@ -6,7 +6,7 @@ use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
 use web_time::Duration;
 
-use super::{ScriptRuntime, events::report_js_error};
+use super::{ScriptRuntime, Slice, events::report_js_error};
 use crate::dom::dom_ctx;
 use crate::timers::TimerKind;
 
@@ -28,7 +28,11 @@ pub fn set_frame_interval(interval: Duration) {
 impl ScriptRuntime {
     /// The deadline of the soonest pending timer (if any)
     pub fn next_timer_deadline(&self) -> Option<Timestamp> {
-        self.ctx.state.borrow().timers.next_deadline()
+        let state = self.ctx.state.borrow();
+        if !self.late.is_empty() {
+            return Some(state.clock.now());
+        }
+        state.timers.next_deadline()
     }
 
     pub fn set_hidden(&mut self, hidden: bool) {
@@ -37,20 +41,23 @@ impl ScriptRuntime {
         state.timers.set_hidden(hidden, now);
     }
 
-    /// Run all timers that are currently due. Returns `true` if any JavaScript was run.
+    /// Run the timers that are currently due, or as many as fit into the slice of time given to
+    /// scripts. Returns `true` if any JavaScript was run.
     pub fn run_due_timers(&mut self) -> bool {
-        let due = {
-            let mut state = self.ctx.state.borrow_mut();
-            let now = state.clock.now();
-            state.timers.take_due(now)
-        };
-        if due.is_empty() {
+        if self.slice.as_ref().is_some_and(|slice| slice.is_paused) {
             return false;
         }
-        for timer in due {
+        if self.late.is_empty() {
+            let mut state = self.ctx.state.borrow_mut();
+            let now = state.clock.now();
+            self.late = state.timers.take_due(now).into();
+        }
+        let mut ran = false;
+        while let Some(timer) = self.late.pop_front() {
             if !self.ctx.state.borrow_mut().timers.may_run(timer.id) {
                 continue;
             }
+            ran = true;
             if let Err(error) =
                 timer
                     .callback
@@ -58,9 +65,16 @@ impl ScriptRuntime {
             {
                 report_js_error(&self.ctx, &mut self.context, "timer callback", &error);
             }
+            self.run_jobs("timer microtasks");
+            // What belongs to one frame runs together.
+            let next = self.late.front();
+            let same_frame = timer.kind == TimerKind::Frame
+                && next.is_some_and(|next| next.kind == TimerKind::Frame);
+            if !same_frame && self.slice.as_ref().is_some_and(Slice::is_over) {
+                break;
+            }
         }
-        self.run_jobs("timer microtasks");
-        true
+        ran
     }
 }
 

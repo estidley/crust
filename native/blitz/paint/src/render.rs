@@ -6,7 +6,7 @@ mod form_controls;
 mod mask;
 
 use blitz_dom::CopyStyleGetters;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -143,6 +143,28 @@ pub struct BlitzDomPainter<'dom, 'a> {
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
+
+    /// How much is painted above and below what is visible, for scrolling without painting again.
+    pub(crate) margin: f64,
+    /// Set when the parts that don't scroll with the page are wanted apart.
+    pub(crate) apart: Option<Apart>,
+}
+
+/// Notes about the parts of a page, taken while it is painted.
+#[derive(Default)]
+pub(crate) struct Apart {
+    /// How many boxes that stay where they are contain what is painted now.
+    still: Cell<u32>,
+    /// Where the wheel scrolls something else than the page, and whether that place stays when the
+    /// page scrolls.
+    pub(crate) wheels: RefCell<Vec<(Rect, bool)>>,
+    /// The color behind everything.
+    pub(crate) back: Cell<Option<Color>>,
+}
+
+/// Marks where a part that stays begins or ends. `paint_layers` takes the marks out again.
+pub(crate) fn mark(begins: bool) -> Affine {
+    Affine::translate((f64::MAX, if begins { 1.0 } else { -1.0 }))
 }
 
 impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
@@ -213,6 +235,57 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             selection_ranges,
             found,
             custom_widget_scenes,
+            margin: 0.0,
+            apart: None,
+        }
+    }
+
+    /// Everything that is painted, in screen coordinates.
+    fn painted_rect(&self) -> Rect {
+        Rect::new(
+            self.initial_x,
+            self.initial_y - self.margin,
+            self.initial_x + self.width as f64,
+            self.initial_y + self.height as f64 + self.margin,
+        )
+    }
+
+    /// Paints something that stays where it is when the page scrolls.
+    fn paint_still<S: PaintScene>(&self, scene: &mut S, paint: impl FnOnce(&mut S)) {
+        let Some(apart) = &self.apart else {
+            return paint(scene);
+        };
+        let sign = |scene: &mut S, begins| {
+            let brush = Color::TRANSPARENT;
+            let shape = Rect::ZERO;
+            let smooth = AntiAliasing::Enabled;
+            scene.fill(Fill::NonZero, mark(begins), brush, None, &shape, smooth);
+        };
+        sign(scene, true);
+        apart.still.update(|depth| depth + 1);
+        paint(scene);
+        apart.still.update(|depth| depth - 1);
+        sign(scene, false);
+    }
+
+    /// Whether a node is placed in the viewport and not on the page.
+    fn is_still(&self, node_id: NodeId) -> bool {
+        let tree = self.dom.tree();
+        let node = &tree[node_id];
+        node.position() == Position::Fixed
+            && node
+                .containing_block()
+                .and_then(|id| tree.get(id))
+                .is_some_and(|block| block.is_root_element())
+    }
+
+    /// Notes that the wheel scrolls this box and not the page.
+    fn note_wheel(&self, place: Rect) {
+        if let Some(apart) = &self.apart
+            && !place.is_zero_area()
+        {
+            let still = apart.still.get() > 0;
+            apart.wheels.borrow_mut().push((place, still));
         }
     }
 
@@ -252,24 +325,34 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         if let Some(bg_color) = background_color {
             let bg_color = bg_color.as_srgb_color();
+            if let Some(apart) = &self.apart {
+                apart.back.set(Some(bg_color));
+            }
             let rect = Rect::from_origin_size(
                 (self.initial_x, self.initial_y),
                 (bg_width as f64, bg_height as f64),
             );
-            scene.fill(
-                Fill::NonZero,
-                Affine::IDENTITY,
-                bg_color,
-                None,
-                &rect,
-                AntiAliasing::Enabled,
-            );
+            self.paint_still(scene, |scene| {
+                scene.fill(
+                    Fill::NonZero,
+                    Affine::IDENTITY,
+                    bg_color,
+                    None,
+                    &rect,
+                    AntiAliasing::Enabled,
+                );
+            });
         }
 
         // The root clip rectangle is the viewport (in screen coordinates, with the
         // initial offset already subtracted). Elements outside of this are culled, and
         // scrollports narrow this rectangle further for their descendants.
-        let viewport_clip_rect = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        let viewport_clip_rect = Rect::new(
+            0.0,
+            -self.margin,
+            self.width as f64,
+            self.height as f64 + self.margin,
+        );
 
         let root_transform = if self.visual_zoom == 1.0 {
             Affine::translate(Vec2 {
@@ -331,10 +414,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         };
         let transform = self.node_transform(root, root_transform);
-        let visible = Rect::from_origin_size(
-            (self.initial_x, self.initial_y),
-            (self.width as f64, self.height as f64),
-        );
+        let visible = self.painted_rect();
         let place = self.element_cx(root, *root.final_layout(), transform, None);
         let mut canvas = self.element_cx(node, *node.final_layout(), transform, None);
         canvas.frame = place.frame;
@@ -384,12 +464,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             BlendMode::default(),
             1.0 - f32::EPSILON,
             Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            &self.painted_rect(),
             None,
             None,
             |scene| {
@@ -421,13 +496,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         if clips_both_axes {
             return BlitzPoint { x: true, y: true };
         }
+        let overflow = node.used_overflow();
         // Any axis whose overflow is not `visible` clips, which covers scroll containers
         // (hidden, scroll, auto) as well as `clip`. Scroll containers always clip both axes,
         // because those values force a `visible` partner axis to compute to `auto`. So only
         // `overflow: clip` can leave one axis clipped and the other visible.
         BlitzPoint {
-            x: !matches!(box_style.overflow_x, Overflow::Visible),
-            y: !matches!(box_style.overflow_y, Overflow::Visible),
+            x: !matches!(overflow.x, Overflow::Visible),
+            y: !matches!(overflow.y, Overflow::Visible),
         }
     }
 
@@ -686,12 +762,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             blend,
             if isolate { 1.0 - f32::EPSILON } else { 1.0 },
             Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            &self.painted_rect(),
             None,
             None,
         );
@@ -813,6 +884,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         {
                             cx.transform = unscrolled_transform;
                             cx.draw_scrollbars(scene);
+                        }
+                        if should_clip && node.takes_wheel() {
+                            self.note_wheel(child_clip_rect);
                         }
                     },
                 );
@@ -1308,6 +1382,22 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    fn render_child(
+        &self,
+        scene: &mut impl PaintScene,
+        child_id: NodeId,
+        transform: Affine,
+        clip_rect: Rect,
+    ) {
+        if self.context.apart.is_some() && self.context.is_still(child_id) {
+            self.context.paint_still(scene, |scene| {
+                self.render_node(scene, child_id, transform, clip_rect);
+            });
+        } else {
+            self.render_node(scene, child_id, transform, clip_rect);
+        }
+    }
+
     fn draw_children(
         &self,
         scene: &mut impl PaintScene,
@@ -1323,7 +1413,7 @@ impl ElementCx<'_, '_> {
                     x: position.x as f64 * self.scale,
                     y: position.y as f64 * self.scale,
                 };
-                self.render_node(
+                self.render_child(
                     scene,
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
@@ -1356,7 +1446,7 @@ impl ElementCx<'_, '_> {
                 } else {
                     parent_style_transform
                 };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
+                self.render_child(scene, *child_id, child_transform, clip_rect);
             }
         }
 
@@ -1368,7 +1458,7 @@ impl ElementCx<'_, '_> {
                     x: position.x as f64 * self.scale,
                     y: position.y as f64 * self.scale,
                 };
-                self.render_node(
+                self.render_child(
                     scene,
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
@@ -1571,7 +1661,13 @@ impl ElementCx<'_, '_> {
         if let Some(picture) = self.element.sub_doc_data().and_then(|doc| doc.picture()) {
             let origin = self.transform * self.frame.content_box().origin();
             let place = Affine::translate(origin.to_vec2()) * Affine::scale(self.visual_zoom);
-            picture.replay(scene, place);
+            // Its picture can be larger than its place.
+            let area = self.frame.content_box();
+            scene.push_clip_layer(Fill::NonZero, self.transform, &area);
+            for (part, moved) in picture {
+                part.replay(scene, Affine::translate(moved) * place);
+            }
+            scene.pop_layer();
             return;
         }
         if let Some(sub_doc) = self.element.sub_doc_data().map(|doc| doc.inner()) {

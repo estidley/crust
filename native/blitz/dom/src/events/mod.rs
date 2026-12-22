@@ -17,6 +17,7 @@ use pointer::{
     handle_aux_click, handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
 };
 pub(crate) use queue::EventQueue;
+pub use wheel::WHEEL_LINE_PX;
 pub(crate) use wheel::WheelGesture;
 
 use wheel::handle_wheel;
@@ -238,6 +239,13 @@ pub(crate) fn handle_dom_event(
             sub_doc.handle_ui_event(ui_event);
         }
 
+        let pressed = match &event.data {
+            DomEventData::PointerDown(event) => Some(event.id),
+            _ => None,
+        };
+        if let Some(pointer) = pressed.filter(|_| sub_doc.keeps_pointer()) {
+            doc.set_pointer_capture(target_node_id, pointer);
+        }
         if set_focus {
             doc.set_focus_to_at(target_node_id, event.timestamp);
         }

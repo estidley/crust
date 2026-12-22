@@ -7,18 +7,25 @@
 use crate::canvas;
 use crate::media::Com;
 use crate::page::{self, Facts, Loaded, Page, Picker, Start, Surroundings};
+use crate::scroll::{BAR, Bar, Glide, Hold, Look, Picture, Place, Spot, Step};
 use anyrender::Scene;
-use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, FontContext};
+use blitz_dom::node::ScrollbarColor;
+use blitz_dom::{
+    BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, FontContext, WHEEL_LINE_PX,
+};
 use blitz_traits::events::{
     BlitzDataTransfer, BlitzDragDataStoreMode, BlitzDragOperation, BlitzKeyEvent,
-    DataTransferItemKind, KeyState, UiEvent, UiEventData,
+    BlitzPointerEvent, DataTransferItemKind, KeyState, MouseEventButton, PointerCoords, UiEvent,
+    UiEventData,
 };
 use blitz_traits::net::{Request, Url};
 use blitz_traits::shell::{ClipboardError, ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
+use blitz_vibey_script::Slice;
 use dioxus_native::SubDocumentAttr;
 use dioxus_native::prelude::{Code, Key, Location, Modifiers};
 use dioxus_native::winit::cursor::CursorIcon;
+use kurbo::{Point, Vec2};
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -44,9 +51,21 @@ const KEPT: Duration = Duration::from_secs(20);
 /// How long a new page may wait for its style sheets before it's shown without them.
 const PATIENCE: Duration = Duration::from_secs(2);
 
+/// How long scripts may run before the page handles input and is painted again. Pages that take long
+/// to paint get longer, so that painting takes no more than a fifth of the time.
+const SLICE: Duration = Duration::from_millis(16);
+const LONGEST_SLICE: Duration = Duration::from_millis(250);
+/// How long a page stays at the place its address names while things above it still load.
+const LOADING: Duration = Duration::from_secs(5);
+/// How long a page keeps its scrollbar at least when its content only fits with it.
+const SETTLED: Duration = Duration::from_secs(1);
+
 /// What the window tells a page.
 enum ToPage {
-    Input(UiEvent, Instant),
+    /// An event, when it happened, and the scroll step that the window has already shown for it.
+    Input(UiEvent, Instant, Option<u64>),
+    /// Someone uses the scrollbar.
+    Scroll(Step, u64),
     /// The page has another size, scale or zoom now.
     View(Viewport),
     /// Whether anybody can see the page.
@@ -94,7 +113,9 @@ impl Remote {
 /// What a page's thread and the window's both use.
 pub struct Shared {
     window: Arc<dyn ShellProvider>,
-    picture: Mutex<Arc<Scene>>,
+    picture: Mutex<Arc<Picture>>,
+    /// Someone clicked or typed, so scripts should make way.
+    hurry: Arc<AtomicBool>,
     /// The window hasn't shown the last picture yet, so there is no use for another one.
     waiting: AtomicBool,
     /// Something changed since the last picture.
@@ -122,6 +143,7 @@ impl Shared {
         Arc::new(Self {
             window,
             picture: Mutex::default(),
+            hurry: Arc::default(),
             waiting: AtomicBool::new(false),
             dirty: AtomicBool::new(true),
             over: AtomicBool::new(false),
@@ -139,8 +161,8 @@ impl Shared {
         }
     }
 
-    fn show(&self, scene: Scene) {
-        *lock(&self.picture) = Arc::new(scene);
+    fn show(&self, picture: Picture) {
+        *lock(&self.picture) = Arc::new(picture);
         self.waiting.store(true, Ordering::SeqCst);
         self.window.request_redraw();
     }
@@ -200,6 +222,11 @@ struct PageView {
     sent: RefCell<Option<Viewport>>,
     shown: Cell<Option<bool>>,
     picking: bool,
+    glide: RefCell<Glide>,
+    /// Where the pointer is, in pixels of the screen.
+    pointer: Cell<Option<Point>>,
+    /// What the pointer does with the scrollbar.
+    hold: Cell<Option<Hold>>,
 }
 
 impl PageView {
@@ -224,6 +251,9 @@ impl PageView {
             sent: RefCell::default(),
             shown: Cell::new(None),
             picking: false,
+            glide: RefCell::default(),
+            pointer: Cell::new(None),
+            hold: Cell::new(None),
         }
     }
 
@@ -231,6 +261,116 @@ impl PageView {
         // This only fails when the page is gone, and then there's nobody to tell.
         let _ = self.line.send(message);
         self.shared.wake();
+    }
+
+    fn picture_now(&self) -> Arc<Picture> {
+        let picture = Arc::clone(&lock(&self.shared.picture));
+        self.glide.borrow_mut().heard(picture.heard);
+        picture
+    }
+
+    /// Moves the picture at once, and says which step that was.
+    fn go(&self, step: Step, place: &Place) -> u64 {
+        let number = self.glide.borrow_mut().go(step, place, Instant::now());
+        self.shared.window.request_redraw();
+        number
+    }
+
+    fn scroll(&self, step: Step, place: &Place) {
+        let number = self.go(step, place);
+        self.tell(ToPage::Scroll(step, number));
+    }
+
+    fn bar(&self, picture: &Picture) -> Option<Bar> {
+        picture.bar?;
+        let view = self.inner.viewport();
+        let (width, height) = view.window_size;
+        let shown = self
+            .glide
+            .borrow_mut()
+            .shown(&picture.place, Instant::now());
+        Some(Bar::new(
+            width.into(),
+            height.into(),
+            view.hidpi_scale.into(),
+            &picture.place,
+            shown,
+        ))
+    }
+
+    /// Whether the wheel scrolls the page itself here.
+    fn scrolls_page(&self, picture: &Picture, at: Point) -> bool {
+        let shown = self
+            .glide
+            .borrow_mut()
+            .shown(&picture.place, Instant::now());
+        let moved = (picture.place.at - shown) * picture.place.scale;
+        !picture.wheels.iter().any(|(place, still)| {
+            let moved = if *still { 0.0 } else { moved };
+            place.contains(at - Vec2::new(0.0, moved))
+        })
+    }
+
+    /// Where that is, in pixels of the screen from the page's corner.
+    fn on_screen(&self, at: &PointerCoords) -> Point {
+        let scale = f64::from(self.inner.viewport().hidpi_scale);
+        Point::new(
+            f64::from(at.client_x) * scale,
+            f64::from(at.client_y) * scale,
+        )
+    }
+
+    /// Whether the scrollbar uses this event, so that the page doesn't hear of it.
+    fn use_bar(&self, event: &UiEventData) -> bool {
+        let point = |event: &BlitzPointerEvent| self.on_screen(&event.coords);
+        match event {
+            UiEventData::PointerMove(event) => {
+                let at = point(event);
+                let before = self.pointer.replace(Some(at));
+                let picture = self.picture_now();
+                let Some(bar) = self.bar(&picture) else {
+                    self.hold.set(None);
+                    return false;
+                };
+                let is_over = bar.contains(at);
+                if is_over || before.is_some_and(|before| bar.contains(before)) {
+                    self.shared.window.request_redraw();
+                }
+                if let Some(Hold::Thumb(below)) = self.hold.get() {
+                    let to = bar.place_for(at.y - below, &picture.place);
+                    self.scroll(Step::To(to), &picture.place);
+                }
+                self.hold.get().is_some() || (is_over && event.buttons.is_empty())
+            }
+            UiEventData::PointerDown(event) => {
+                let at = point(event);
+                self.pointer.set(Some(at));
+                let picture = self.picture_now();
+                let bar = self.bar(&picture).filter(|bar| bar.contains(at));
+                let Some(bar) = bar else {
+                    return false;
+                };
+                if event.button == MouseEventButton::Main {
+                    let spot = bar.spot(at.y, &picture.place);
+                    self.hold.set(Some(Hold::new(spot, Instant::now())));
+                    if let Spot::Rest(step) = spot {
+                        self.scroll(Step::By(step), &picture.place);
+                    }
+                    self.shared.window.request_redraw();
+                }
+                true
+            }
+            UiEventData::PointerUp(_) | UiEventData::PointerCancel(_) => {
+                self.shared.window.request_redraw();
+                self.hold.take().is_some()
+            }
+            UiEventData::PointerLeave(_) => {
+                self.pointer.set(None);
+                self.shared.window.request_redraw();
+                false
+            }
+            _ => false,
+        }
     }
 
     /// Tells the page if it is shown in another way than it knows.
@@ -272,8 +412,36 @@ impl Document for PageView {
             UiEventData::PointerLeave(_) => self.shared.hovered.store(false, Ordering::SeqCst),
             _ => {}
         }
+        if self.use_bar(&event.data) {
+            return;
+        }
+        let mut step = None;
+        if let UiEventData::Wheel(wheel) = &event.data {
+            let at = self.on_screen(&wheel.coords);
+            let picture = self.picture_now();
+            let (_, y) = wheel.delta.to_pixels(WHEEL_LINE_PX);
+            if y != 0.0 && !wheel.mods.contains(Modifiers::SHIFT) && self.scrolls_page(&picture, at)
+            {
+                step = Some(self.go(Step::By(-y), &picture.place));
+            }
+        }
+        let is_urgent = matches!(
+            event.data,
+            UiEventData::PointerDown(_) | UiEventData::PointerUp(_) | UiEventData::KeyDown(_)
+        );
+        if is_urgent {
+            self.shared.hurry.store(true, Ordering::Relaxed);
+        }
         let event = detach(event, &self.shared);
-        self.tell(ToPage::Input(event, Instant::now()));
+        self.tell(ToPage::Input(event, Instant::now(), step));
+    }
+
+    fn keeps_pointer(&self) -> bool {
+        true
+    }
+
+    fn takes_keys(&self) -> bool {
+        true
     }
 
     fn poll(&mut self, _: Option<Context>) -> bool {
@@ -287,16 +455,50 @@ impl Document for PageView {
         false
     }
 
-    fn picture(&self) -> Option<Arc<Scene>> {
+    fn picture(&self) -> Option<Vec<(Arc<Scene>, (f64, f64))>> {
         self.sync();
-        let picture = Arc::clone(&lock(&self.shared.picture));
+        let picture = self.picture_now();
         if self.shared.waiting.swap(false, Ordering::SeqCst) {
             self.shared.wake();
         }
-        Some(picture)
+        if let Some(mut hold) = self.hold.get() {
+            if let Some(step) = hold.repeat(Instant::now()) {
+                self.scroll(Step::By(step), &picture.place);
+            }
+            self.hold.set(Some(hold));
+            if matches!(hold, Hold::Rest { .. }) {
+                self.shared.window.request_redraw();
+            }
+        }
+        let shown = {
+            let mut glide = self.glide.borrow_mut();
+            let shown = glide.shown(&picture.place, Instant::now());
+            if glide.is_moving() {
+                self.shared.window.request_redraw();
+            }
+            shown
+        };
+        let moved = ((picture.place.at - shown) * picture.place.scale).round();
+        let parts = picture.parts.iter().map(|(part, still)| {
+            let moved = if *still { 0.0 } else { moved };
+            (Arc::clone(part), (0.0, moved))
+        });
+        let mut parts: Vec<_> = parts.collect();
+        if let (Some(bar), Some(look)) = (self.bar(&picture), &picture.bar) {
+            let pointer = self.pointer.get().filter(|at| bar.contains(*at));
+            let is_held = matches!(self.hold.get(), Some(Hold::Thumb(_)));
+            let scene = bar.draw(look, pointer.map(|at| at.y), is_held);
+            parts.push((Arc::new(scene), (0.0, 0.0)));
+        }
+        Some(parts)
     }
 
     fn cursor(&self) -> Option<Option<CursorIcon>> {
+        let bar = self.bar(&self.picture_now());
+        let on_bar = |bar: Bar| self.pointer.get().is_some_and(|at| bar.contains(at));
+        if self.hold.get().is_some() || bar.is_some_and(on_bar) {
+            return Some(Some(CursorIcon::Default));
+        }
         Some(*lock(&self.shared.cursor))
     }
 }
@@ -392,16 +594,26 @@ struct Runner {
     started: Instant,
     painted: bool,
     resolved: Instant,
+    /// The last scroll step of the window that the page has done.
+    heard: u64,
+    /// How long making the last picture took.
+    cost: Duration,
+    /// Where the page's address made it scroll to. Its place can move while the page loads.
+    named: Option<f64>,
+    /// Until when the page keeps its scrollbar, whatever its content does.
+    keeps_bar: Option<Instant>,
 }
 
 impl Runner {
     /// Says whether there was anything to do.
     fn turn(&mut self) -> bool {
+        self.shared.hurry.store(false, Ordering::Relaxed);
+        self.set_slice(false);
         let mut heard: Vec<ToPage> = Vec::new();
         for message in self.ears.try_iter() {
             // A busy page doesn't have to catch up with every single step of the pointer.
-            if let ToPage::Input(new, _) = &message
-                && let Some(ToPage::Input(old, _)) = heard.last()
+            if let ToPage::Input(new, ..) = &message
+                && let Some(ToPage::Input(old, ..)) = heard.last()
                 && let (UiEventData::PointerMove(new), UiEventData::PointerMove(old)) =
                     (&new.data, &old.data)
                 && new.id == old.id
@@ -421,9 +633,33 @@ impl Runner {
         busy | self.paint()
     }
 
+    fn set_slice(&mut self, is_paused: bool) {
+        let time = (self.cost * 4).clamp(SLICE, LONGEST_SLICE);
+        self.page.set_slice(Slice {
+            until: Instant::now() + time,
+            hurry: Arc::clone(&self.shared.hurry),
+            is_paused,
+        });
+    }
+
     fn hear(&mut self, message: ToPage) {
         match message {
-            ToPage::Input(mut event, at) => {
+            ToPage::Scroll(step, number) => {
+                self.heard = number;
+                let mut document = self.page.inner_mut();
+                let by = match step {
+                    Step::By(by) => by,
+                    Step::To(to) => to - document.viewport_scroll().y,
+                };
+                document.scroll_viewport_by(0.0, -by);
+                self.shared.dirty.store(true, Ordering::SeqCst);
+            }
+            ToPage::Input(mut event, at, step) => {
+                if let Some(step) = step {
+                    self.heard = step;
+                    // Even if the page doesn't move. The window waits for the answer.
+                    self.shared.dirty.store(true, Ordering::SeqCst);
+                }
                 // The window has another clock.
                 let now = self.page.now().since_origin();
                 event.timestamp = Timestamp::from_duration(now.saturating_sub(at.elapsed()));
@@ -466,8 +702,10 @@ impl Runner {
             ToPage::View(view) => {
                 {
                     let mut document = self.page.inner_mut();
+                    let space = document.scrollbar_space;
                     let mut current = document.viewport_mut();
-                    current.window_size = view.window_size;
+                    let (width, height) = view.window_size;
+                    current.window_size = (width.saturating_sub(space), height);
                     current.hidpi_scale = view.hidpi_scale;
                     current.zoom = view.zoom;
                     current.color_scheme = view.color_scheme;
@@ -527,7 +765,10 @@ impl Runner {
         if self.hidden_since.is_some_and(|at| at.elapsed() > KEPT) {
             // All images it shows are part of it.
             self.hidden_since = None;
-            *lock(&self.shared.picture) = Arc::default();
+            *lock(&self.shared.picture) = Arc::new(Picture {
+                heard: self.heard,
+                ..Picture::default()
+            });
         }
         let is_animating = self.shown && self.page.inner().is_animating();
         if !is_animating && !self.shared.dirty.load(Ordering::SeqCst) {
@@ -544,9 +785,17 @@ impl Runner {
         if std::mem::take(&mut self.resized) {
             self.page.resized();
         }
-        self.resolved = Instant::now();
+        let begun = Instant::now();
+        self.resolved = begun;
+        // Scripts have had their turn. Events still reach them.
+        self.set_slice(true);
         let now = self.page.now();
         self.page.resolve_and_settle(now, Some(&self.waker));
+        let look = self.fit_bar(now);
+        if self.started.elapsed() > LOADING {
+            self.named = None;
+        }
+        self.named = self.named.and_then(|at| self.page.go_to_named_place(at));
         if !self.shown {
             return true;
         }
@@ -557,20 +806,56 @@ impl Runner {
             // Without its styles it would only be ugly for a moment.
             return true;
         }
-        let mut scene = Scene::new();
-        let (width, height) = self.view.window_size;
-        blitz_paint::paint_scene(
-            &mut scene,
-            &mut self.page.inner_mut(),
-            1.0,
-            width,
-            height,
-            0,
-            0,
-        );
+        let scale = self.view.scale_f64();
+        let picture = {
+            let mut document = self.page.inner_mut();
+            let (width, height) = document.viewport().window_size;
+            let visible = f64::from(height) / scale;
+            let (at, from, to) = document.viewport_scroll_room();
+            // Enough to go on scrolling while the page is busy.
+            let margin = if to > from { f64::from(height) } else { 0.0 };
+            let layers = blitz_paint::paint_layers(&mut document, width, height, margin);
+            let parts = layers.parts.into_iter();
+            Picture {
+                parts: parts.map(|(part, still)| (Arc::new(part), still)).collect(),
+                wheels: layers.wheels,
+                place: Place {
+                    at,
+                    from,
+                    to,
+                    visible,
+                    scale,
+                },
+                heard: self.heard,
+                bar: look.map(|look| Look::new(&look, layers.back)),
+            }
+        };
         self.painted = true;
-        self.shared.show(scene);
+        self.shared.show(picture);
+        self.cost = begun.elapsed();
         true
+    }
+
+    /// Gives the page a scrollbar if it needs one, or takes it away.
+    fn fit_bar(&mut self, now: Timestamp) -> Option<ScrollbarColor> {
+        let space = (BAR * f64::from(self.view.hidpi_scale)).round() as u32;
+        loop {
+            let (look, had) = {
+                let document = self.page.inner();
+                (document.viewport_scrollbar(), document.scrollbar_space)
+            };
+            let wanted = if look.is_some() { space } else { 0 };
+            let keeps = self.keeps_bar.is_some_and(|until| Instant::now() < until);
+            if wanted == had || (wanted == 0 && keeps && self.page.inner().fullscreen.is_none()) {
+                return look;
+            }
+            if wanted > 0 {
+                // Content that only fits next to a scrollbar would make it come and go.
+                self.keeps_bar = Some(Instant::now() + SETTLED);
+            }
+            self.page.inner_mut().set_scrollbar_space(wanted);
+            self.page.resolve_and_settle(now, Some(&self.waker));
+        }
     }
 
     fn rest(&self) {
@@ -691,6 +976,10 @@ fn live(
             started: Instant::now(),
             painted: false,
             resolved: Instant::now(),
+            heard: 0,
+            cost: Duration::ZERO,
+            named: Some(0.0),
+            keeps_bar: None,
         };
         // The page before it stays until there is something to show.
         while !runner.painted && !shared.over.load(Ordering::SeqCst) {
@@ -720,5 +1009,5 @@ fn live(
 /// Pictures go from the page's thread to the window's.
 const _: fn() = || {
     fn crosses_threads<T: Send + Sync>() {}
-    crosses_threads::<Scene>();
+    crosses_threads::<Picture>();
 };

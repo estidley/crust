@@ -17,6 +17,7 @@ mod text_decorations;
 
 use std::collections::HashMap;
 
+use anyrender::recording::RenderCommand;
 use anyrender::{PaintScene, Scene};
 use blitz_dom::{BaseDocument, NodeId, util::Color};
 use render::BlitzDomPainter;
@@ -171,4 +172,79 @@ fn process_custom_widget_node(
         .paint(&mut render_ctx, &style, width, height, scale);
 
     Some(widget_scene)
+}
+
+/// A page in parts, so that it can scroll without being painted again.
+#[derive(Default)]
+pub struct Layers {
+    /// From the back to the front, and whether each stays where it is when the page scrolls.
+    pub parts: Vec<(Scene, bool)>,
+    /// Where the wheel scrolls something else than the page, and whether that place stays.
+    pub wheels: Vec<(kurbo::Rect, bool)>,
+    /// The color behind everything.
+    pub back: Option<Color>,
+}
+
+/// Paints a page with `margin` more pixels above and below what is visible.
+pub fn paint_layers(doc: &mut BaseDocument, width: u32, height: u32, margin: f64) -> Layers {
+    let mut scene = Scene::new();
+    #[allow(unused_mut)]
+    let mut widgets: CustomWidgetSceneMap = HashMap::new();
+    #[cfg(feature = "custom-widget")]
+    build_custom_widget_scenes(&mut widgets, doc, &mut scene);
+
+    let mut painter = BlitzDomPainter::new(doc, 1.0, width, height, 0.0, 0.0, &widgets);
+    painter.margin = margin;
+    painter.apart = Some(render::Apart::default());
+    painter.paint_scene(&mut scene);
+    let apart = painter.apart.take().unwrap_or_default();
+    blitz_dom::node::frame_painted();
+    Layers {
+        parts: split(scene),
+        wheels: apart.wheels.into_inner(),
+        back: apart.back.get(),
+    }
+}
+
+/// Splits a scene at the marks for parts that stay. What is inside of a layer can't leave it, so
+/// there the marks don't count.
+fn split(scene: Scene) -> Vec<(Scene, bool)> {
+    let (begins, ends) = (render::mark(true), render::mark(false));
+    let mut parts = Vec::new();
+    let mut part = Scene::with_tolerance(scene.tolerance);
+    let (mut layers, mut still) = (0_u32, 0_u32);
+    for command in scene.commands {
+        let turn = match &command {
+            RenderCommand::PushLayer(_)
+            | RenderCommand::PushClipLayer(_)
+            | RenderCommand::PushMaskLayer(_) => {
+                layers += 1;
+                None
+            }
+            RenderCommand::PopLayer => {
+                layers = layers.saturating_sub(1);
+                None
+            }
+            RenderCommand::Fill(fill) if fill.transform == begins => Some(true),
+            RenderCommand::Fill(fill) if fill.transform == ends => Some(false),
+            _ => None,
+        };
+        let Some(begins) = turn else {
+            part.commands.push(command);
+            continue;
+        };
+        if layers > 0 {
+            continue;
+        }
+        let was_still = still > 0;
+        still = if begins { still + 1 } else { still - 1 };
+        if (still > 0) != was_still && !part.commands.is_empty() {
+            let next = Scene::with_tolerance(part.tolerance);
+            parts.push((std::mem::replace(&mut part, next), was_still));
+        }
+    }
+    if !part.commands.is_empty() {
+        parts.push((part, still > 0));
+    }
+    parts
 }

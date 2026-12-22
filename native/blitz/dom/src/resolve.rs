@@ -6,6 +6,7 @@ use std::cell::RefCell;
 
 use debug_timer::debug_timer;
 use kurbo::{Affine, Rect};
+use markup5ever::local_name;
 use parley::LayoutContext;
 
 #[cfg(feature = "parallel-construct")]
@@ -117,6 +118,7 @@ impl BaseDocument {
 
         // we need to resolve stylist first since it will need to drive our layout bits
         self.resolve_stylist(current_time_for_animations);
+        self.find_body_for_page();
         timer.record_time("style");
 
         // Non-incremental mode is "every node is damaged every frame": mark the
@@ -196,6 +198,27 @@ impl BaseDocument {
         }
 
         timer.print_times(&format!("Resolve({}): ", self.id()));
+    }
+
+    /// Styles of the root element can decide whether `<body>` scrolls, without any change to the
+    /// styles of `<body>`.
+    fn find_body_for_page(&mut self) {
+        let root = self.root_element();
+        let body = root.children.iter().copied().find(|id| {
+            let node = &self.nodes[*id];
+            node.data.is_element_with_tag_name(&local_name!("body"))
+                && node.gives_overflow_to_page()
+        });
+        let before = std::mem::replace(&mut self.body_for_page, body);
+        if before == body {
+            return;
+        }
+        for id in [before, body].into_iter().flatten() {
+            if let Some(node) = self.get_node_mut(id) {
+                node.clear_layout_cache();
+                node.insert_damage(ALL_DAMAGE);
+            }
+        }
     }
 
     /// Whether styles and layout are up to date: nothing they depend on changed since they were
@@ -519,12 +542,7 @@ impl BaseDocument {
     /// TODO: update taffy to use an associated type instead of slab key
     /// TODO: update taffy to support traited styles so we don't even need to rely on taffy for storage
     pub fn resolve_layout(&mut self) {
-        let size = self.stylist.device().au_viewport_size();
-
-        let available_space = taffy::Size {
-            width: AvailableSpace::Definite(size.width.to_f32_px()),
-            height: AvailableSpace::Definite(size.height.to_f32_px()),
-        };
+        let available_space = self.initial_block_size().map(AvailableSpace::Definite);
 
         let root_element_id = crate::taffy_node_id(self.root_element().id);
 

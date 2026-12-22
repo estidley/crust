@@ -8,6 +8,7 @@ use boa_engine::object::builtins::{JsArray, JsArrayBuffer, JsUint8Array};
 use boa_engine::{Context, JsArgs, JsData, JsResult, JsValue};
 use boa_gc::{Finalize, Trace};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{E_NOTIMPL, S_OK};
 use windows::Win32::Media::MediaFoundation as mf;
@@ -151,8 +152,11 @@ fn new_source(ear: Opened) -> Result<mf::IMFMediaSourceExtension> {
     unsafe {
         let maker: mf::IMFMediaEngineClassFactoryEx = maker()?.cast()?;
         let mut wishes = None;
-        mf::MFCreateAttributes(&raw mut wishes, 1)?;
+        mf::MFCreateAttributes(&raw mut wishes, 2)?;
         let wishes = wishes.ok_or_else(windows_core::Error::empty)?;
+        if let Some(painter) = &*super::PAINTER {
+            wishes.SetUnknown(&mf::MF_MEDIA_ENGINE_DXGI_MANAGER, &painter.manager)?;
+        }
         wishes.SetUnknown(&mf::MF_MSE_CALLBACK, &ear)?;
         maker.CreateMediaSourceExtension(0, &wishes)
     }
@@ -160,6 +164,8 @@ fn new_source(ear: Opened) -> Result<mf::IMFMediaSourceExtension> {
 
 /// takes(kind): whether pages may hand over pieces of this kind.
 pub fn takes(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    /// What Windows said before. It asks the graphics card each time, and `YouTube` asks 57 times.
+    static KNOWN: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
     thread_local! {
         static JUDGE: Option<mf::IMFMediaSourceExtension> = new_source(Opened {
             player: 0,
@@ -171,14 +177,48 @@ pub fn takes(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsRes
     if kind.trim().is_empty() {
         return Ok(false.into());
     }
-    let kind = BSTR::from(kind);
+    let kind = essence(&kind);
+    let known = || KNOWN.lock().expect("no panics while held");
+    if let Some(good) = known().get(&kind) {
+        return Ok((*good).into());
+    }
+    let question = BSTR::from(&kind);
     let judge = |judge: &Option<mf::IMFMediaSourceExtension>| {
         // SAFETY: a plain question.
         judge
             .as_ref()
-            .is_some_and(|judge| unsafe { judge.IsTypeSupported(&kind).as_bool() })
+            .is_some_and(|judge| unsafe { judge.IsTypeSupported(&question).as_bool() })
     };
-    Ok(JUDGE.with(judge).into())
+    let good = JUDGE.with(judge);
+    known().insert(kind, good);
+    Ok(good.into())
+}
+
+/// The parts of a kind that decide whether it can play. Browsers ignore parameters they don't
+/// know, such as `width`.
+fn essence(kind: &str) -> String {
+    let mut parts = pieces(kind);
+    let mut essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+    for part in parts {
+        let (name, value) = part.split_once('=').unwrap_or((part, ""));
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().trim_matches('"');
+        // This is how light is stored unless a kind says otherwise.
+        let usual = name == "eotf" && value == "bt709";
+        if matches!(name.as_str(), "codecs" | "eotf") && !usual {
+            essence += &format!("; {name}=\"{value}\"");
+        }
+    }
+    essence
+}
+
+/// Splits at the semicolons that aren't in quotes.
+fn pieces(kind: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    kind.split(move |letter| {
+        quoted ^= letter == '"';
+        letter == ';' && !quoted
+    })
 }
 
 /// source(player): makes a source and gives it to the player. Null if that didn't work.

@@ -11,7 +11,7 @@ use stylo_taffy::CopyStyleGetters;
 
 use crate::events::{DragMode, WheelGesture};
 use crate::util::Point;
-use crate::{BaseDocument, Node};
+use crate::{BaseDocument, Node, local_name};
 
 fn node_scroll_range(node: &Node, include_hidden: bool) -> (Point<f64>, Point<f64>) {
     let scrollable = |overflow| match overflow {
@@ -19,15 +19,8 @@ fn node_scroll_range(node: &Node, include_hidden: bool) -> (Point<f64>, Point<f6
         Overflow::Hidden => include_hidden,
         _ => false,
     };
-    let (can_x_scroll, can_y_scroll) = node
-        .primary_styles()
-        .map(|styles| {
-            (
-                scrollable(styles.clone_overflow_x()),
-                scrollable(styles.clone_overflow_y()),
-            )
-        })
-        .unwrap_or((false, false));
+    let overflow = node.used_overflow();
+    let (can_x_scroll, can_y_scroll) = (scrollable(overflow.x), scrollable(overflow.y));
     let (min, max) = node.scroll_range();
     (
         Point {
@@ -210,6 +203,58 @@ impl BaseDocument {
         }
     }
 
+    /// The `overflow` that counts for the whole page: the root element's, or the body's.
+    fn viewport_overflow(&self) -> Option<Point<Overflow>> {
+        let root = self.try_root_element()?;
+        let overflow = |node: &Node| {
+            let style = node.primary_styles()?;
+            Some(Point {
+                x: style.clone_overflow_x(),
+                y: style.clone_overflow_y(),
+            })
+        };
+        let mut children = root.children.iter().filter_map(|id| self.get_node(*id));
+        let body = children.find(|node| {
+            node.data.is_element_with_tag_name(&local_name!("body"))
+                && node.gives_overflow_to_page()
+        });
+        body.and_then(overflow).or_else(|| overflow(root))
+    }
+
+    /// The axes in which people can't scroll the page, only scripts.
+    fn locked_viewport_axes(&self) -> Point<bool> {
+        let locks = |overflow| matches!(overflow, Overflow::Hidden | Overflow::Clip);
+        let overflow = self.viewport_overflow();
+        overflow.map_or(Point { x: false, y: false }, |overflow| Point {
+            x: locks(overflow.x),
+            y: locks(overflow.y),
+        })
+    }
+
+    /// How far the page is scrolled down, and the first and last places people can scroll to.
+    pub fn viewport_scroll_room(&self) -> (f64, f64, f64) {
+        let (current, min, max) = self.scroll_state(ScrollTarget::Viewport, false);
+        if self.fullscreen.is_some() || self.locked_viewport_axes().y {
+            return (current.y, current.y, current.y);
+        }
+        (current.y, min.y, max.y)
+    }
+
+    /// How the scrollbar next to the page looks, if it has one.
+    #[cfg(feature = "scrollbars")]
+    pub fn viewport_scrollbar(&self) -> Option<crate::node::ScrollbarColor> {
+        let root = self.try_root_element()?;
+        let (_, _, max) = self.scroll_state(ScrollTarget::Viewport, false);
+        let always = self
+            .viewport_overflow()
+            .is_some_and(|overflow| overflow.y == Overflow::Scroll);
+        let hidden = self.fullscreen.is_some()
+            || self.locked_viewport_axes().y
+            || root.has_no_scrollbar()
+            || (max.y < 0.5 && !always);
+        (!hidden).then(|| root.scrollbar_color())
+    }
+
     pub(crate) fn clamp_viewport_scroll(&mut self) {
         let (current, min, max) = self.scroll_state(ScrollTarget::Viewport, false);
         let clamped = Point {
@@ -272,7 +317,17 @@ impl BaseDocument {
         }
 
         let include_hidden = request.source == ScrollSource::Programmatic;
-        let (current, min, max) = self.scroll_state(target, include_hidden);
+        let (current, mut min, mut max) = self.scroll_state(target, include_hidden);
+        if !include_hidden && target == ScrollTarget::Viewport {
+            // Pages do this while they show a dialog.
+            let locked = self.locked_viewport_axes();
+            if locked.x {
+                (min.x, max.x) = (current.x, current.x);
+            }
+            if locked.y {
+                (min.y, max.y) = (current.y, current.y);
+            }
+        }
         let unclamped = match request.amount {
             ScrollAmount::To(to) => to,
             ScrollAmount::By(by) => Point {
@@ -469,10 +524,16 @@ impl BaseDocument {
     fn queue_scroll_event(&mut self, target: ScrollTarget, timestamp: Timestamp) {
         match target {
             ScrollTarget::Viewport => {
-                if let Some(root_id) = self.try_root_element().map(|root| root.id)
-                    && let Some(event) = self.viewport_scroll_event_data()
-                {
-                    self.queue_ua_event(root_id, DomEventData::Scroll(event), timestamp);
+                // A viewport `scroll` targets the document and bubbles to the window
+                if let Some(event) = self.viewport_scroll_event_data() {
+                    let mut event = DomEvent::new(
+                        self.root_node().id,
+                        DomEventData::Scroll(event),
+                        EventDispatchSource::UserAgent,
+                        timestamp,
+                    );
+                    event.bubbles = true;
+                    self.queue_event(event);
                 }
             }
             ScrollTarget::Node(node_id) => {
@@ -661,8 +722,9 @@ impl BaseDocument {
                     Some(root) => {
                         let layout = root.final_layout();
                         (
-                            layout.size.width.max(root.scroll_width()) as f64,
-                            layout.size.height.max(root.scroll_height()) as f64,
+                            (layout.location.x + layout.size.width.max(root.scroll_width())) as f64,
+                            (layout.location.y + layout.size.height.max(root.scroll_height()))
+                                as f64,
                         )
                     }
                     None => (0.0, 0.0),

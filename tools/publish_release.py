@@ -150,14 +150,42 @@ def audit_git_history() -> list[str]:
     return findings
 
 
+def build_environment() -> dict:
+    """The environment to build in. Without this the program would contain the names of the
+    folders it was built in, and with them often the name of a person."""
+    target = Path(os.environ.get("CARGO_TARGET_DIR", REPO_ROOT / "native/target"))
+    cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    rustup = Path(os.environ.get("RUSTUP_HOME", Path.home() / ".rustup"))
+    folders = [(REPO_ROOT, "crust"), (target, "target"), (cargo, "cargo"), (rustup, "rustup")]
+    flags = [f"--remap-path-prefix={folder}={name}" for folder, name in folders]
+    return {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
+
+
+def audit_program(exe: Path) -> list[str]:
+    """The folders of people that are named in the program."""
+    folders = re.findall(rb"[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+", exe.read_bytes())
+    return sorted({folder.decode() for folder in folders})
+
+
+def changes_text(tag: str) -> str:
+    """What CHANGELOG.md says about a version."""
+    changes = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    parts = re.split(r"^## (.+)$", changes, flags=re.MULTILINE)
+    texts = dict(zip(parts[1::2], parts[2::2]))
+    if tag not in texts:
+        sys.exit(f"CHANGELOG.md says nothing about {tag}")
+    return texts[tag].strip()
+
+
 def build_all(run_tests: bool):
     native = REPO_ROOT / "native"
+    env = build_environment()
     if run_tests:
         print("\n[1/2] Running Clippy and unit tests...")
-        run(["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"], cwd=native)
-        run(["cargo", "test", "--release", "--locked"], cwd=native)
+        run(["cargo", "clippy", "--all-targets", "--locked", "--", "-D", "warnings"], cwd=native, env=env)
+        run(["cargo", "test", "--release", "--locked"], cwd=native, env=env)
     print("\n[2/2] Building the release program...")
-    run(["cargo", "build", "--release", "--locked"], cwd=native)
+    run(["cargo", "build", "--release", "--locked"], cwd=native, env=env)
 
 
 def release_notes_text(tag: str, sums_text: str) -> str:
@@ -167,6 +195,10 @@ A web browser for Windows in which every part is Rust, the page engine included.
 
 It's experimental. Pages share one process with the window, so don't sign in to
 anything important with it.
+
+## What changed
+
+{changes_text(tag)}
 
 ## Downloads
 
@@ -225,6 +257,8 @@ def main():
 
     if not args.exe.is_file():
         sys.exit(f"Missing release artifact: {args.exe}")
+    if folders := audit_program(args.exe):
+        sys.exit(f"The program names folders of this computer: {folders}. Build it with this tool.")
 
     # 2. Stage release artifacts and generate SHA256SUMS.txt
     with tempfile.TemporaryDirectory(prefix="crust-release-") as stage_str:

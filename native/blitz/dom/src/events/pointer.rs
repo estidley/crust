@@ -802,7 +802,17 @@ pub(crate) fn handle_click(
                                 .map(NavigationTarget::from_attr)
                                 .unwrap_or_default()
                         };
+                        let name = el.attrs().iter().find(|attr| &*attr.name.local == "download");
+                        let name = name.map(|attr| attr.value.to_string());
                         if let Some(url) = doc.url.resolve_relative(&href) {
+                            // Only a site itself can say that its pages are files.
+                            if let Some(name) = name
+                                && (matches!(url.scheme(), "data" | "blob")
+                                    || url.origin() == doc.url.origin())
+                            {
+                                doc.wanted_files.push((url, name));
+                                break 'matched;
+                            }
                             // If the link only differs from the current document URL by its
                             // fragment (this includes links whose href is just `#fragment`),
                             // perform in-page fragment navigation (scrolling) instead of a

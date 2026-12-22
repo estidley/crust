@@ -32,6 +32,8 @@ pub enum Wish {
         /// A filled in form to send along.
         form: Option<String>,
     },
+    /// Save a file that the page made.
+    Keep { name: String, url: Url },
     /// Go back or forward.
     Step { by: isize },
     /// The page shows something else now, without loading.

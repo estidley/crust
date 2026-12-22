@@ -205,15 +205,19 @@ signed in after a restart.
 
 Done when: a week of normal browsing never needs another browser, video aside.
 
-- [ ] Downloads: save files, show progress, pause, resume, and warn about programs.
-      Nothing gets downloaded today.
+- [x] Downloads: save files, show progress, cancel, ask where, and mark files so that Windows
+      checks programs (Claude, `native/src/downloads.rs`).
+- [ ] Downloads: pause, resume, and go on after a restart.
 - [ ] Choosing files to upload, and dropping files on a page.
-- [ ] Right-click menus for pages, links, pictures, text and tabs. There are none yet.
+- [x] Right-click menus for pages, links, pictures, text and fields (Claude, `menu_parts` in
+      `native/src/window.rs`).
+- [ ] Right-click menus for tabs, and "Copy image".
 - [ ] Find on the page, with a count and marks. The bar is there and doesn't search.
 - [ ] Writing in rich text fields (`contenteditable`), and selections that scripts can
       read and change (`Selection`, `Range`). Mail, chat and document sites need them.
 - [ ] Fullscreen for pages. The window itself can do it already.
-- [ ] Zoom without loading the page again, remembered for each site.
+- [x] Zoom without loading the page again (Claude).
+- [ ] Remember the zoom for each site.
 - [ ] A cache on disk for pages, scripts and pictures.
 - [ ] Printing, saving a page for real, viewing its source, and PDF files.
 - [ ] Dark mode: pages always hear "light" now (`native/src/web/browser.js`,

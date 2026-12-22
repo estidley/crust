@@ -10,14 +10,14 @@ use crate::page::{self, Facts, Loaded, Page, Picker, Start, Surroundings};
 use anyrender::Scene;
 use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, FontContext};
 use blitz_traits::events::{
-    BlitzDataTransfer, BlitzDragDataStoreMode, BlitzDragOperation, DataTransferItemKind, UiEvent,
-    UiEventData,
+    BlitzDataTransfer, BlitzDragDataStoreMode, BlitzDragOperation, BlitzKeyEvent,
+    DataTransferItemKind, KeyState, UiEvent, UiEventData,
 };
 use blitz_traits::net::{Request, Url};
 use blitz_traits::shell::{ClipboardError, ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
 use dioxus_native::SubDocumentAttr;
-use dioxus_native::prelude::Modifiers;
+use dioxus_native::prelude::{Code, Key, Location, Modifiers};
 use dioxus_native::winit::cursor::CursorIcon;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -51,6 +51,31 @@ enum ToPage {
     View(Viewport),
     /// Whether anybody can see the page.
     Shown(bool),
+    Edit(Edit),
+}
+
+/// What the window's menus can do with a text on a page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Lets the window's menus reach a page.
+#[derive(Clone)]
+pub struct Remote {
+    line: Sender<ToPage>,
+    shared: Arc<Shared>,
+}
+
+impl Remote {
+    pub fn edit(&self, what: Edit) {
+        // This only fails when the page is gone.
+        let _ = self.line.send(ToPage::Edit(what));
+        self.shared.wake();
+    }
 }
 
 /// What a page's thread and the window's both use.
@@ -433,9 +458,32 @@ impl Runner {
                     current.color_scheme = view.color_scheme;
                 }
                 *lock(&self.shared.view) = Some(view.clone());
+                self.page.zoom = view.zoom;
                 self.view = view;
                 self.page.attached();
                 self.shared.dirty.store(true, Ordering::SeqCst);
+            }
+            ToPage::Edit(edit) => {
+                let (key, code) = match edit {
+                    Edit::Cut => ("x", Code::KeyX),
+                    Edit::Copy => ("c", Code::KeyC),
+                    Edit::Paste => ("v", Code::KeyV),
+                    Edit::SelectAll => ("a", Code::KeyA),
+                };
+                // The same as the shortcut, so that scripts hear of it as well.
+                let press = BlitzKeyEvent {
+                    key: Key::Character(key.into()),
+                    code,
+                    modifiers: Modifiers::CONTROL,
+                    location: Location::Standard,
+                    is_auto_repeating: false,
+                    is_composing: false,
+                    state: KeyState::Pressed,
+                    text: None,
+                };
+                let timestamp = self.page.now();
+                let data = UiEventData::KeyDown(press);
+                self.page.handle_ui_event(UiEvent { data, timestamp });
             }
             ToPage::Shown(shown) => {
                 self.page.attached();
@@ -530,6 +578,10 @@ pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> 
         around.tab,
         around.fonts.clone(),
     );
+    let remote = Remote {
+        line: view.line.clone(),
+        shared: Arc::clone(&view.shared),
+    };
     let (tell, told) = oneshot::channel();
     run_apart(
         Start::Visit(Box::new(request), from),
@@ -539,12 +591,15 @@ pub async fn load(request: Request, from: Option<Url>, around: Surroundings) -> 
         Some(tell),
     );
     let facts = told.await.unwrap_or_else(|_| Facts {
+        saving: false,
         title: "Windows can't start another thread".to_owned(),
         icon: None,
         url,
         worked: false,
     });
     Loaded {
+        saving: facts.saving,
+        remote,
         document: SubDocumentAttr::new(view),
         title: facts.title,
         icon: facts.icon,

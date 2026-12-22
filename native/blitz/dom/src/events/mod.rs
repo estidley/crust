@@ -359,8 +359,8 @@ pub(crate) fn handle_dom_event(
         | DomEventData::CompositionEnd(_) => {
             // Do nothing (no default action)
         }
-        DomEventData::ContextMenu(_) => {
-            // TODO: Open context menu
+        DomEventData::ContextMenu(event) => {
+            doc.right_click = Some((target_node_id, event.client_x(), event.client_y()));
         }
         DomEventData::AuxClick(event) => handle_aux_click(doc, target_node_id, event),
         DomEventData::DoubleClick(_) => {

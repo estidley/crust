@@ -61,6 +61,7 @@
             if (message.media !== undefined) return heardFilm(message);
             if (message.layout !== undefined) return lookAround();
             if (message.shown !== undefined) return changeShown(message.shown);
+            if (message.keep !== undefined) return keepBlob(message.keep, message.name);
             const more = answers.get(message.id)?.(message);
             if (!more) answers.delete(message.id);
         },

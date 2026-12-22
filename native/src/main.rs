@@ -10,6 +10,7 @@ mod cookies;
 mod crypto;
 mod database;
 mod dialogs;
+mod downloads;
 mod favicon;
 mod internal;
 mod media;
@@ -29,6 +30,7 @@ mod wasm;
 mod window;
 mod worker;
 
+use crate::downloads::Downloads;
 use app::{App, Painter};
 use blitz_dom::{BULLET_FONT, DocumentConfig, FontContext, StyleThreading};
 use blitz_html::HtmlProvider;
@@ -120,6 +122,7 @@ fn main() {
         runtime.handle().clone(),
         Arc::new(proxy.clone()),
         Arc::clone(&shields),
+        Arc::new(Downloads::new(Arc::clone(&store), !incognito)),
         folder.as_deref().filter(|_| !incognito),
     );
     let kept = Arc::clone(&net);

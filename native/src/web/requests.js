@@ -45,7 +45,18 @@
         blobs.set(address, blob);
         return address;
     };
-    URL.revokeObjectURL = (address) => { blobs.delete(address); };
+    // Pages often take an address back right after a click on it, but still want the file.
+    const leaving = new Map();
+    URL.revokeObjectURL = (address) => {
+        if (!blobs.has(address)) return;
+        leaving.set(address, blobs.get(address));
+        blobs.delete(address);
+        setTimeout(() => leaving.delete(address), 3000);
+    };
+    const keepBlob = (address, name) => {
+        const blob = blobs.get(address) ?? leaving.get(address);
+        if (blob instanceof Blob) tell("keep", { name, url: dataUrl(blob) });
+    };
     const dataUrl = (blob) => `data:${blob.type || "application/octet-stream"};base64,${btoa(contents.get(blob))}`;
     const blobContent = (address) => (blobs.get(address) instanceof Blob ? dataUrl(blobs.get(address)) : address);
     add("FileReader", class FileReader extends EventTarget {

@@ -397,6 +397,11 @@ pub struct BaseDocument {
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
+    /// A right click that the page left to the browser, until somebody takes it: what was hit,
+    /// and where in the window.
+    pub right_click: Option<(NodeId, f32, f32)>,
+    /// Files that links asked to save, with the names the links gave them.
+    pub wanted_files: Vec<(url::Url, String)>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -678,6 +683,8 @@ impl BaseDocument {
             resize_observers: HashMap::new(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
+            right_click: None,
+            wanted_files: Vec::new(),
             scratch: DocumentScratch::default(),
         };
 

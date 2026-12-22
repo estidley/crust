@@ -487,8 +487,16 @@ async fn apply_action(
                 if !location.is_empty() {
                     s.downloads.location = location;
                 }
+                s.downloads.ask_where_to_save = is_on("ask_where_to_save");
             });
             store.set_notice("Download settings saved.");
+        }
+        "download_show" => {
+            changed = false;
+            let at = get("at").parse::<usize>().ok();
+            if let Some(one) = at.and_then(|at| store.settings().downloads_log.get(at).cloned()) {
+                crate::downloads::show(std::path::Path::new(&one.saved_path));
+            }
         }
         "downloads_clear" => {
             store.update_settings(|s| s.downloads_log.clear());
@@ -1373,8 +1381,8 @@ fn render_settings(
             <input type="text" name="location" value="{dl_loc}" style="min-width:320px">
           </div>
           <div class="row">
-            <div><strong>Ask where to save each file before downloading</strong> <span class="pill">Not working yet</span></div>
-            <input type="checkbox" name="ask_where_to_save" disabled value="1" {dl_ask}>
+            <div><strong>Ask where to save each file before downloading</strong></div>
+            <input type="checkbox" name="ask_where_to_save" value="1" {dl_ask}>
           </div>
           <div class="row">
             <div><strong>Show downloads when they're done</strong> <span class="pill">Not working yet</span></div>
@@ -1711,11 +1719,11 @@ fn render_downloads(store: &Store, theme: &ThemePalette) -> String {
     let s = store.settings();
     let mut rows = String::new();
     if s.downloads_log.is_empty() {
-        rows.push_str("<p class='muted'>Crust can't download files yet.</p>");
+        rows.push_str("<p class='muted'>Files you download appear here.</p>");
     } else {
-        for dl in s.downloads_log.iter().rev() {
+        for (at, dl) in s.downloads_log.iter().enumerate().rev() {
             rows.push_str(&format!(
-                "<div class='row'><div><strong>{}</strong><div class='muted'>{}</div><div class='muted'>Saved to: {}</div></div></div>",
+                "<div class='row'><div><strong>{}</strong><div class='muted'>{}</div><div class='muted'>Saved to: {}</div></div><a class='btn' href='crust:action?op=download_show&at={at}&ret=crust:downloads&csrf={csrf}'>Show in folder</a></div>",
                 escape(&dl.filename),
                 escape(&dl.url),
                 escape(&dl.saved_path),

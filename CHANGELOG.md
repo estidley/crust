@@ -1,13 +1,29 @@
 # Changes
 
-## Unreleased
+## v0.1.3
 
 - You stay signed in after closing Crust: cookies and what sites save with `localStorage` are kept,
   encrypted with your Windows account. Incognito windows keep nothing. "Delete browsing data" now
   deletes both.
 - Crust can be made the default browser in Windows' settings, once it is installed under
   `%LOCALAPPDATA%\Programs`. It opens files and several addresses from the command line, too.
+- Downloads work. A button shows how far they are, they can be canceled, and Windows checks
+  programs from the internet before it opens them. Settings can ask where each file goes.
+- Right-click menus on pages, links, pictures, selected text and text fields.
+- Zooming doesn't load the page again. Ctrl+wheel works too.
 - Middle-click and Ctrl+click open links in a background tab.
+- More of Chrome's shortcuts: Ctrl+1 to Ctrl+9, Ctrl+Page Up and Page Down, Ctrl+K, Alt+D, F6,
+  Alt+Home, Ctrl+Shift+R, and the side buttons of a mouse.
+- The window opens where it was, in the size it had.
+- Mail and phone links open the program for them.
+
+Known problems:
+
+- Heavy pages such as YouTube take 10 to 20 seconds until everything is there.
+- Protected video (DRM) doesn't play yet.
+- There is no sandbox around pages yet, so think twice before signing in anywhere.
+- Downloads can't be paused. Printing, uploading files, finding text on a page and extensions
+  are missing.
 
 ## v0.1.2
 

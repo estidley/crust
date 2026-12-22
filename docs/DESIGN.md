@@ -99,8 +99,8 @@ each time.
 ## What it can't do yet
 
 - Video that scripts put together (MediaSource).
-- Downloads, file uploads, extensions, printing, finding text on a page, and
-  right-click menus. Some of these have a button or a page already, with nothing
+- Pause downloads.
+- File uploads, extensions, printing, and finding text on a page. Some of these have a button or a page already, with nothing
   behind it. [The overhaul plan](HANDOFF.md#the-overhaul-plan) lists them.
 - Remember databases (`IndexedDB`) after it closes.
 - Keep pages apart. They run in the same process as the window, so a page that

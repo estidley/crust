@@ -276,6 +276,16 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 .menu.pop-more { top: 118px; width: 280px; max-height: calc(100vh - 129px); }
 .menu.pop-more .bookmark { justify-content: flex-start; }
 .menu.pop-more .name { color: var(--text); font-size: 12px; }
+.tool.busy { color: var(--accent); }
+.menu.pop-dl { right: 48px; width: 320px; }
+.dl { padding: 7px 14px; }
+.dl-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dl-top .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font-size: 13px; }
+.dl-news { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.dl-bar { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--border); }
+.dl-done { height: 4px; border-radius: 2px; background: var(--accent); }
+.menu.pop-page { right: auto; width: 280px; }
+.menu.pop-page .item { height: 32px; padding: 0 14px; }
 .menu.pop-bookmark { right: auto; width: 200px; }
 
 .menu .item, .menu .note {

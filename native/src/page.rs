@@ -4,6 +4,7 @@ use crate::bridge::{Mail, Mailbox, Wish};
 use crate::internal;
 use crate::net::{Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web, same_site};
 use crate::pane::PageShell;
+use crate::pane::Remote;
 use crate::settings::Store;
 use crate::shelf::Shelves;
 use crate::shields;
@@ -113,6 +114,21 @@ pub enum Order {
         label: String,
     },
     RefreshChrome,
+    /// Somebody clicked with the right button.
+    Menu(Box<Menu>),
+}
+
+/// What a right click was on.
+#[derive(Clone)]
+pub struct Menu {
+    /// In the window's pixels, from the page's corner.
+    pub at: (f32, f32),
+    pub page: Url,
+    pub link: Option<Url>,
+    pub image: Option<Url>,
+    /// The selected text.
+    pub text: Option<String>,
+    pub editable: bool,
 }
 
 /// Shared state for the Shields "Block element" interactive picker.
@@ -196,6 +212,8 @@ impl NavigationProvider for Links {
 }
 
 pub struct Loaded {
+    pub remote: Remote,
+    pub saving: bool,
     pub document: SubDocumentAttr,
     pub title: String,
     pub icon: Option<Url>,
@@ -206,6 +224,8 @@ pub struct Loaded {
 
 /// What the window has to know about a new page.
 pub struct Facts {
+    /// It turned out to be a file to save, so the tab should go on as before.
+    pub saving: bool,
     pub title: String,
     pub icon: Option<Url>,
     pub url: Url,
@@ -280,14 +300,16 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
     match around.net.visit(request, from).await {
         Ok(reply) => build(reply.url.clone(), &as_html(&reply), true, around, shell).await,
         Err(error) => {
-            build(
-                asked.clone(),
-                &problem(&asked, &error),
-                false,
-                around,
-                shell,
-            )
-            .await
+            let (text, saving) = match error {
+                Failure::Saving => {
+                    let name = asked.path().rsplit('/').next().unwrap_or_default();
+                    (message("Crust is saving this file", name), true)
+                }
+                error => (problem(&asked, &error), false),
+            };
+            let (page, mut facts) = build(asked, &text, false, around, shell).await;
+            facts.saving = saving;
+            (page, facts)
         }
     }
 }
@@ -424,6 +446,7 @@ async fn build(
 
     let mut page = Page {
         script,
+        zoom: 1.0,
         behind,
         net,
         picker,
@@ -446,6 +469,7 @@ async fn build(
     page.report_errors();
     let icon = page.inner().favicon_url();
     let facts = Facts {
+        saving: false,
         title: page.title.clone(),
         // Some pages have an empty icon, so that browsers don't ask for one.
         icon: icon
@@ -556,6 +580,8 @@ fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
 /// A page with its scripts, and Crust listening to what they do.
 pub struct Page {
     script: ScriptDocument,
+    /// How much larger the page is shown than the window around it.
+    pub zoom: f32,
     /// Whether links open in tabs in the background, because of how they were clicked.
     behind: Arc<AtomicBool>,
     net: Arc<Net>,
@@ -618,6 +644,61 @@ impl Page {
         words.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
+    fn save_wanted_files(&mut self) {
+        let files = std::mem::take(&mut self.script.inner_mut().wanted_files);
+        for (url, name) in files {
+            if url.scheme() == "blob" {
+                // Only the page's scripts know what is in it.
+                let token = json_for_js(&Value::String(self.deliver_token.clone()));
+                let what = json_for_js(&json!({ "keep": url.as_str(), "name": name }));
+                self.script
+                    .eval(&format!("__crust_deliver({token},{what})"));
+                self.grant_wishes();
+            } else {
+                let name = Some(name).filter(|name| !name.is_empty());
+                self.net.save_file(url, self.url.clone(), name, false);
+            }
+        }
+    }
+
+    /// What a right click on something can be about.
+    fn menu_for(&self, node: NodeId, x: f32, y: f32) -> Menu {
+        let document = self.script.inner();
+        let mut menu = Menu {
+            at: (x * self.zoom, y * self.zoom),
+            page: self.url.clone(),
+            link: None,
+            image: None,
+            text: document.get_selected_text(),
+            editable: false,
+        };
+        let mut next = Some(node);
+        while let Some(node) = next.and_then(|id| document.get_node(id)) {
+            next = node.parent;
+            let Some(element) = node.element_data() else {
+                continue;
+            };
+            let address = |name: &str| {
+                let found = element
+                    .attrs()
+                    .iter()
+                    .find(|attr| &*attr.name.local == name);
+                self.url.join(&found?.value).ok()
+            };
+            match &*element.name.local {
+                "a" if menu.link.is_none() => menu.link = address("href"),
+                "img" if menu.image.is_none() => menu.image = address("src"),
+                _ => {}
+            }
+            if let Some(input) = element.text_input_data() {
+                menu.editable = true;
+                menu.text = input.editor.selected_text().map(str::to_owned);
+            }
+        }
+        menu.text = menu.text.filter(|text| !text.trim().is_empty());
+        menu
+    }
+
     /// Does what the page's scripts asked for.
     fn grant_wishes(&mut self) {
         for message in self.script.take_messages() {
@@ -672,6 +753,15 @@ impl Page {
                     behind: false,
                 }
             }
+            Wish::Keep { name, url } => {
+                let name = if name.is_empty() {
+                    "download".to_owned()
+                } else {
+                    name
+                };
+                self.net.save_file(url, self.url.clone(), Some(name), false);
+                return;
+            }
             Wish::Step { by } => Order::Step(by),
             Wish::Moved { url, push } => {
                 // Otherwise a page could pass for another site.
@@ -713,6 +803,7 @@ impl Page {
 
     fn after_scripts(&mut self) {
         self.grant_wishes();
+        self.save_wanted_files();
         self.report_errors();
         let title = self.current_title();
         if title != self.title {
@@ -812,6 +903,11 @@ impl Document for Page {
         }
         self.script.handle_ui_event(event);
         self.after_scripts();
+        let right_click = self.script.inner_mut().right_click.take();
+        if let Some((node, x, y)) = right_click {
+            let menu = self.menu_for(node, x, y);
+            self.send(Order::Menu(Box::new(menu)));
+        }
     }
 
     fn poll(&mut self, context: Option<Context>) -> bool {
@@ -1160,6 +1256,35 @@ mod tests {
         let thread = std::thread::Builder::new().stack_size(64 << 20);
         let said = thread.spawn(work).unwrap().join().unwrap();
         assert!(said.contains("RangeError,RangeError,RangeError"), "{said}");
+    }
+
+    #[test]
+    fn links_can_save_what_the_page_made() {
+        let markup = "<body style='margin:0'>
+            <a id='l' style='display:block;height:100px' download='a b.txt'>l</a>";
+        let code = "
+            const url = URL.createObjectURL(new Blob(['hello'], { type: 'text/plain' }));
+            const l = document.getElementById('l');
+            l.href = url;
+            l.addEventListener('click', () => URL.revokeObjectURL(url));";
+        let mut script = page_with(markup, code);
+        click(&mut script, 50.0, 50.0);
+        let files = std::mem::take(&mut script.inner_mut().wanted_files);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].1, "a b.txt");
+        let address = files[0].0.as_str();
+        // `new URL` doesn't take the address of this empty page as a base.
+        script.take_js_errors();
+        script.eval(&format!(
+            "__crust_deliver('x', {{ keep: '{address}', name: 'a b.txt' }})"
+        ));
+        let errors = script.take_js_errors();
+        assert!(errors.is_empty(), "{errors:?}");
+        let wishes: Vec<String> = script.take_messages();
+        assert!(
+            wishes.iter().any(|wish| wish.contains("aGVsbG8=")),
+            "{wishes:?}"
+        );
     }
 
     #[test]

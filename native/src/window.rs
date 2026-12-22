@@ -6,14 +6,15 @@ use crate::address::{
 };
 use crate::app::Events;
 use crate::canvas::letters::{self, Font};
+use crate::downloads::{self, State};
 use crate::favicon;
 use crate::internal::LOGO;
 use crate::net::Net;
-use crate::page::{Order, Orders, Picker, Surroundings};
-use crate::pane;
+use crate::page::{Menu, Order, Orders, Picker, Surroundings};
+use crate::pane::{self, Edit, Remote};
 use crate::place;
 use crate::qr;
-use crate::settings::{self, StartupMode, Store};
+use crate::settings::{self, SearchSettings, StartupMode, Store};
 use crate::shelf::{Entry, Shelves};
 use crate::shields::{self, AdBlockLevel, CookieBlockLevel, Shields};
 use crate::{First, Incognito};
@@ -101,6 +102,9 @@ enum Popout {
     MoreBookmarks,
     /// What a right click on a bookmark offers.
     Bookmark,
+    Downloads,
+    /// What a right click on a page offers.
+    Page,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,6 +127,11 @@ struct Tab {
     icon: Option<Url>,
     group: Option<String>,
     document: Option<SubDocumentAttr>,
+    /// The load that brought what it shows now.
+    shown: u64,
+    remote: Option<Remote>,
+    /// Where it was before it went on, in case that turns out to be a file to save.
+    before: Option<(Vec<Url>, usize)>,
 }
 
 impl Tab {
@@ -186,6 +195,7 @@ pub fn Window() -> Element {
         let n = store.settings().window_name.unwrap_or_default();
         move || n
     });
+    let mut right_clicked = use_signal(|| None::<Menu>);
     // The bookmark whose menu is open, and where that menu goes.
     let mut chosen = use_signal(|| None::<(Entry, f64, f64)>);
     let mut bookmark_name = use_signal(String::new);
@@ -279,6 +289,19 @@ pub fn Window() -> Element {
                 let Some(tab) = tab.filter(|tab| tab.turn == turn) else {
                     return;
                 };
+                let before = tab.before.take();
+                if loaded.saving {
+                    tab.loading = false;
+                    popout.set(Popout::Downloads);
+                    if tab.document.is_some() {
+                        if let Some((visits, at)) = before {
+                            (tab.visits, tab.at) = (visits, at);
+                        }
+                        return;
+                    }
+                }
+                tab.shown = turn;
+                tab.remote = Some(loaded.remote);
                 let at = tab.at;
                 tab.icon = loaded.icon.filter(|icon| may_show(icon, &loaded.url));
                 tab.visits[at] = loaded.url;
@@ -354,6 +377,9 @@ pub fn Window() -> Element {
             icon: None,
             group: None,
             document: None,
+            shown: 0,
+            remote: None,
+            before: None,
         };
         let end = tabs.peek().len();
         let place = place.filter(|_| from.is_some()).map_or(end, |at| at + 1);
@@ -373,6 +399,7 @@ pub fn Window() -> Element {
 
     let go = use_callback(move |(id, request, from): (u64, Request, Option<Url>)| {
         if let Some(tab) = tabs.write().iter_mut().find(|tab| tab.id == id) {
+            tab.before = Some((tab.visits.clone(), tab.at));
             tab.visits.truncate(tab.at + 1);
             tab.visits.push(request.url.clone());
             tab.at += 1;
@@ -643,6 +670,7 @@ pub fn Window() -> Element {
             let store_ref = Arc::clone(&store);
             spawn(async move {
                 let Some(mut inbox) = inbox else { return };
+                let mut usual_zoom = *zoom.peek();
                 while let Some((id, order)) = inbox.recv().await {
                     match order {
                         Order::Open {
@@ -674,7 +702,8 @@ pub fn Window() -> Element {
                         Order::Moved { turn, url, push } => {
                             let mut tabs = tabs.write();
                             let tab = tabs.iter_mut().find(|tab| tab.id == id);
-                            let Some(tab) = tab.filter(|tab| tab.turn == turn) else {
+                            let Some(tab) = tab.filter(|tab| tab.shown == turn && !tab.loading)
+                            else {
                                 continue;
                             };
                             let at = tab.at;
@@ -689,7 +718,7 @@ pub fn Window() -> Element {
                         Order::Rename { turn, title } => {
                             let mut tabs = tabs.write();
                             let tab = tabs.iter_mut().find(|tab| tab.id == id);
-                            if let Some(tab) = tab.filter(|tab| tab.turn == turn) {
+                            if let Some(tab) = tab.filter(|tab| tab.shown == turn && !tab.loading) {
                                 tab.title = title;
                             }
                         }
@@ -705,10 +734,18 @@ pub fn Window() -> Element {
                             picker_hover.set(None);
                             picker_confirm.set(Some((host, selector, label)));
                         }
+                        Order::Menu(menu) => {
+                            if id == *active.peek() {
+                                right_clicked.set(Some(*menu));
+                                popout.set(Popout::Page);
+                            }
+                        }
                         Order::RefreshChrome => {
                             let new = store_ref.settings().appearance.default_zoom;
-                            zoom.set(new);
-                            pane::set_zoom(new);
+                            if std::mem::replace(&mut usual_zoom, new) != new {
+                                zoom.set(new);
+                                pane::set_zoom(new);
+                            }
                             rev += 1;
                         }
                     }
@@ -884,6 +921,11 @@ pub fn Window() -> Element {
     };
 
     rev();
+    let (frame_menu, shell_menu, net_menu) =
+        (Arc::clone(&frame), Arc::clone(&shell), Arc::clone(&net));
+    let downloads = net.downloads.all();
+    let is_saving = downloads.iter().any(|one| one.state == State::Running);
+    let downloads_look = if is_saving { "opener busy" } else { "opener" };
     let open_tabs = tabs.read();
     let Some(now) = open_tabs.iter().find(|tab| tab.id == active()) else {
         return rsx! {};
@@ -1138,6 +1180,15 @@ pub fn Window() -> Element {
                 class: "opener",
                 early: true,
                 onpress: move |()| toggle_popout(Popout::Extensions),
+            }
+            // Like Chrome's, it's there once something was downloaded.
+            if !downloads.is_empty() {
+                Tool {
+                    icon: icon!("downloads"),
+                    class: downloads_look,
+                    early: true,
+                    onpress: move |()| toggle_popout(Popout::Downloads),
+                }
             }
             // Local Profile avatar button (uses pack `profile.svg` in Incognito)
             div {
@@ -1725,6 +1776,75 @@ pub fn Window() -> Element {
             }
         }
 
+        if popout() == Popout::Page {
+            if let Some(menu) = right_clicked() {
+                PageMenu {
+                    parts: menu_parts(&menu, can_go_back, can_go_forward, &cur_settings.search),
+                    left: f64::from(menu.at.0),
+                    top: f64::from(menu.at.1) + TOP + if cur_settings.appearance.show_bookmarks_bar { BOOKMARKS_BAR } else { 0.0 },
+                    room: (width(), f64::from(frame_menu.surface_size().height) / frame_menu.scale_factor()),
+                    onchoose: move |what: Choice| {
+                        popout.set(Popout::None);
+                        let remote = {
+                            let tabs = tabs.peek();
+                            let tab = tabs.iter().find(|tab| tab.id == *active.peek());
+                            tab.and_then(|tab| tab.remote.clone())
+                        };
+                        match what {
+                            Choice::Step(by) => step(by),
+                            Choice::OpenBeside(url) => {
+                                add_tab((Request::get(url), Some(menu.page.clone())));
+                            }
+                            Choice::Search(url) => new_tab((Request::get(url), None)),
+                            Choice::Put(text) => {
+                                let _ = shell_menu.set_clipboard_text(text);
+                            }
+                            Choice::Save(url) => {
+                                net_menu.save_file(url, menu.page.clone(), None, true);
+                                popout.set(Popout::Downloads);
+                            }
+                            Choice::Edit(edit) => {
+                                if let Some(remote) = remote {
+                                    remote.edit(edit);
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+
+        if popout() == Popout::Downloads {
+            div { class: "menu pop-dl",
+                div { class: "subhead", "Downloads" }
+                for one in downloads.iter().rev().take(8).cloned() {
+                    DownloadRow {
+                        key: "{one.id}",
+                        name: one.name(),
+                        news: one.news(),
+                        progress: one.progress().filter(|_| one.state == State::Running),
+                        running: one.state == State::Running,
+                        onshow: {
+                            let path = one.path.clone();
+                            move |()| {
+                                popout.set(Popout::None);
+                                downloads::show(&path);
+                            }
+                        },
+                        onstop: {
+                            let net = Arc::clone(&net);
+                            move |()| {
+                                net.downloads.stop(one.id);
+                                rev += 1;
+                            }
+                        },
+                    }
+                }
+                div { class: "line" }
+                div { class: "item", onclick: move |_| open_own(DOWNLOADS), "Show all downloads" }
+            }
+        }
+
         // Local Profile Switcher Pop-out
         if popout() == Popout::Profile {
             div { class: "menu pop-prof",
@@ -2125,6 +2245,155 @@ fn Bookmark(
                 span { class: "favicon", dangerous_inner_html: icon!("globe") }
             }
             span { class: "name", "{title}" }
+        }
+    }
+}
+
+/// What somebody can choose after a right click.
+#[derive(Clone, PartialEq)]
+enum Choice {
+    Step(isize),
+    OpenBeside(Url),
+    Search(Url),
+    /// Puts a text on the clipboard.
+    Put(String),
+    Save(Url),
+    Edit(Edit),
+}
+
+/// Lines of the menu for a right click, with the shortcut and what they do. Lines that do nothing
+/// now are gray, and nothing at all is a line between groups.
+type Part = Option<(String, &'static str, Option<Choice>)>;
+
+fn menu_parts(menu: &Menu, back: bool, forward: bool, search: &SearchSettings) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut add = |text: &str, keys, what| parts.push(Some((text.to_owned(), keys, what)));
+    let web = |url: &Url| matches!(url.scheme(), "http" | "https");
+    if let Some(link) = &menu.link {
+        let open = address::may_open(&menu.page, link).then(|| Choice::OpenBeside(link.clone()));
+        add("Open link in new tab", "", open);
+        add(
+            "Save link as…",
+            "",
+            web(link).then(|| Choice::Save(link.clone())),
+        );
+        add("Copy link address", "", Some(Choice::Put(link.to_string())));
+    }
+    if let Some(image) = &menu.image {
+        let open = address::may_open(&menu.page, image).then(|| Choice::OpenBeside(image.clone()));
+        add("Open image in new tab", "", open);
+        let data = image.scheme() == "data";
+        add(
+            "Save image as…",
+            "",
+            (web(image) || data).then(|| Choice::Save(image.clone())),
+        );
+        add(
+            "Copy image address",
+            "",
+            Some(Choice::Put(image.to_string())),
+        );
+    }
+    let edit = |what, can: bool| can.then_some(Choice::Edit(what));
+    let has_text = menu.text.is_some();
+    if menu.editable {
+        add("Cut", "Ctrl+X", edit(Edit::Cut, has_text));
+        add("Copy", "Ctrl+C", edit(Edit::Copy, has_text));
+        add("Paste", "Ctrl+V", edit(Edit::Paste, true));
+        add("Select all", "Ctrl+A", edit(Edit::SelectAll, true));
+    } else if let Some(text) = &menu.text {
+        add("Copy", "Ctrl+C", edit(Edit::Copy, true));
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut short: String = text.chars().take(24).collect();
+        if short.len() < text.len() {
+            short.push('…');
+        }
+        let found = Url::parse(&search.search_url_for(&text)).ok();
+        add(
+            &format!("Search the web for “{short}”"),
+            "",
+            found.map(Choice::Search),
+        );
+    }
+    if parts.is_empty() {
+        let mut add = |text: &str, keys, what| parts.push(Some((text.to_owned(), keys, what)));
+        add("Back", "Alt+Left", back.then_some(Choice::Step(-1)));
+        add("Forward", "Alt+Right", forward.then_some(Choice::Step(1)));
+        add("Reload", "Ctrl+R", Some(Choice::Step(0)));
+        parts.push(None);
+        let page = web(&menu.page).then(|| Choice::Save(menu.page.clone()));
+        parts.push(Some(("Save page as…".to_owned(), "", page)));
+        let address = Choice::Put(menu.page.to_string());
+        parts.push(Some(("Copy page address".to_owned(), "", Some(address))));
+    }
+    parts
+}
+
+#[component]
+fn PageMenu(
+    parts: Vec<Part>,
+    left: f64,
+    top: f64,
+    room: (f64, f64),
+    onchoose: Callback<Choice>,
+) -> Element {
+    // As tall as `window.css` makes it.
+    let tall = parts
+        .iter()
+        .map(|part| if part.is_some() { 32.0 } else { 11.0 });
+    let tall = tall.sum::<f64>() + 14.0;
+    let left = left.min(room.0 - 288.0).max(0.0);
+    let top = if top + tall > room.1 {
+        (top - tall).max(0.0)
+    } else {
+        top
+    };
+    rsx! {
+        div { class: "menu pop-page", style: "left:{left}px;top:{top}px",
+            for part in parts {
+                if let Some((text, keys, what)) = part {
+                    div {
+                        class: if what.is_some() { "item" } else { "item off" },
+                        onclick: move |_| {
+                            if let Some(what) = &what {
+                                onchoose.call(what.clone());
+                            }
+                        },
+                        "{text}"
+                        span { "{keys}" }
+                    }
+                } else {
+                    div { class: "line" }
+                }
+            }
+        }
+    }
+}
+
+/// A file in the list of downloads.
+#[component]
+fn DownloadRow(
+    name: String,
+    news: String,
+    progress: Option<u64>,
+    running: bool,
+    onshow: Callback,
+    onstop: Callback,
+) -> Element {
+    rsx! {
+        div { class: "dl",
+            div { class: "dl-top",
+                span { class: "name", "{name}" }
+                if running {
+                    div { class: "mbtn", onclick: move |_| onstop.call(()), "Cancel" }
+                } else {
+                    div { class: "mbtn", onclick: move |_| onshow.call(()), "Show" }
+                }
+            }
+            if let Some(progress) = progress {
+                div { class: "dl-bar", div { class: "dl-done", style: "width:{progress}%" } }
+            }
+            div { class: "dl-news", "{news}" }
         }
     }
 }

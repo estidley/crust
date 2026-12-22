@@ -4,6 +4,7 @@ use crate::asks::latin1;
 use crate::bridge::Postman;
 use crate::cookies::Cookies;
 use crate::database;
+use crate::downloads::{self, Downloads};
 use crate::page::{Order, Orders};
 use crate::shields::Shields;
 use crate::storage::Storage;
@@ -21,7 +22,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use std::{fmt, fs, io};
 use tokio::runtime::Handle;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
 /// Sites that don't know a browser send it a version for old ones, which is bigger and slower.
@@ -86,6 +87,8 @@ impl Reply {
 pub enum Failure {
     Blocked,
     NotAllowed,
+    /// It is a file, which is being saved. Or it was, and nobody wants it any more.
+    Saving,
     Status(u16),
     Other(String),
 }
@@ -101,6 +104,7 @@ impl fmt::Display for Failure {
         match self {
             Self::Blocked => f.write_str("Crust's ad blocker stopped this"),
             Self::NotAllowed => f.write_str("this page isn't allowed to load that"),
+            Self::Saving => f.write_str("it is a file, which Crust saves"),
             Self::Status(404) => f.write_str("the page doesn't exist (error 404)"),
             Self::Status(code) => write!(f, "the site answered with error {code}"),
             Self::Other(reason) => f.write_str(reason),
@@ -125,6 +129,7 @@ pub struct Net {
     pub line: Client,
     pub cookies: Arc<Cookies>,
     pub shields: Arc<Shields>,
+    pub downloads: Arc<Downloads>,
     runtime: Handle,
     waker: Arc<dyn NetWaker>,
     orders: Mutex<Option<Orders>>,
@@ -150,6 +155,7 @@ impl Net {
         runtime: Handle,
         waker: Arc<dyn NetWaker>,
         shields: Arc<Shields>,
+        downloads: Arc<Downloads>,
         folder: Option<&Path>,
     ) -> Arc<Self> {
         let client = || {
@@ -204,6 +210,7 @@ impl Net {
                 .expect("TLS is set up"),
             cookies,
             shields,
+            downloads,
             runtime,
             waker,
             orders: Mutex::default(),
@@ -217,6 +224,11 @@ impl Net {
     /// Registers the window's order channel so live blocked-count updates wake the chrome.
     pub fn set_orders(&self, orders: Orders) {
         *self.orders.lock().expect("no panics while held") = Some(orders);
+    }
+
+    /// Tells the window that something it shows has changed.
+    pub fn refresh(&self) {
+        self.notify_blocked();
     }
 
     pub fn notify_blocked(&self) {
@@ -260,7 +272,11 @@ impl Net {
     /// Starts loading a page that will be opened in a moment.
     pub fn visit_early(self: &Arc<Self>, url: &Url) {
         let (net, request) = (Arc::clone(self), Request::get(url.clone()));
-        let task = async move { net.send(&net.open, request, None).await?.worth_showing() };
+        let task = async move {
+            net.send_page(&net.open, request, None)
+                .await?
+                .worth_showing()
+        };
         let mut early = self.early.lock().expect("no panics while held");
         *early = is_web(url).then(|| (url.clone(), self.runtime.spawn(task)));
     }
@@ -306,7 +322,11 @@ impl Net {
                     upgraded_req.headers = request.headers.clone();
                     upgraded_req.content_type = request.content_type.clone();
                     if matches!(request.body, Body::Empty) {
-                        if let Ok(reply) = net.send(client, upgraded_req, origin.clone()).await {
+                        let reply = net.send_page(client, upgraded_req, origin.clone()).await;
+                        if matches!(reply, Err(Failure::Saving)) {
+                            return reply;
+                        }
+                        if let Ok(reply) = reply {
                             if let Some(k) = &host_key {
                                 net.no_upgrade_hosts
                                     .lock()
@@ -326,7 +346,7 @@ impl Net {
                 }
             }
 
-            let reply = net.send(client, request, origin).await?;
+            let reply = net.send_page(client, request, origin).await?;
             if is_web(&reply.url) {
                 net.shields.begin_page(&reply.url);
             }
@@ -470,6 +490,59 @@ impl Net {
         request: Request,
         origin: Option<String>,
     ) -> Result<Reply, Failure> {
+        match self.begin(client, request, origin).await? {
+            Begun::Here(reply) => Ok(reply),
+            Begun::Coming(reply, _turn) => whole(reply).await,
+        }
+    }
+
+    /// Like `send`, but files that Crust can't show are saved instead.
+    async fn send_page(
+        self: &Arc<Self>,
+        client: &Client,
+        request: Request,
+        origin: Option<String>,
+    ) -> Result<Reply, Failure> {
+        match self.begin(client, request, origin).await? {
+            Begun::Here(reply) => Ok(reply),
+            Begun::Coming(reply, _) if downloads::is_file(&reply) => {
+                self.downloads.start(self, reply, None, false);
+                Err(Failure::Saving)
+            }
+            Begun::Coming(reply, _turn) => whole(reply).await,
+        }
+    }
+
+    /// Saves something that a page mentions.
+    pub fn save_file(self: &Arc<Self>, url: Url, page: Url, name: Option<String>, asks: bool) {
+        let net = Arc::clone(self);
+        self.start(async move {
+            let own = same_site(&page, &url);
+            let client = if own { &net.open } else { &net.guest };
+            let reply = match net.begin(client, Request::get(url), None).await {
+                Ok(Begun::Here(reply)) => {
+                    let mut answer = http::Response::new(reply.body);
+                    if let Some(Ok(kind)) = reply.kind.map(|kind| kind.parse()) {
+                        answer.headers_mut().insert(CONTENT_TYPE, kind);
+                    }
+                    Response::from(answer)
+                }
+                Ok(Begun::Coming(reply, _)) => reply,
+                Err(error) => {
+                    eprintln!("Couldn't save a file: {error}");
+                    return;
+                }
+            };
+            net.downloads.start(&net, reply, name, asks);
+        });
+    }
+
+    async fn begin(
+        &self,
+        client: &Client,
+        request: Request,
+        origin: Option<String>,
+    ) -> Result<Begun, Failure> {
         match request.url.scheme() {
             "data" => {
                 let data = DataUrl::process(request.url.as_str());
@@ -477,13 +550,13 @@ impl Net {
                 let body = data.decode_to_vec();
                 let (body, _) = body.map_err(|error| Failure::Other(format!("{error:?}")))?;
                 let kind = data.mime_type().to_string();
-                return Ok(Reply::local(request.url, Some(kind), body));
+                return Ok(Begun::Here(Reply::local(request.url, Some(kind), body)));
             }
             "file" => {
                 let path = request.url.to_file_path();
                 let path = path.map_err(|()| Failure::other("that isn't a file"))?;
                 let body = fs::read(path).map_err(Failure::other)?;
-                return Ok(Reply::local(request.url, None, body));
+                return Ok(Begun::Here(Reply::local(request.url, None, body)));
             }
             "http" | "https" => {}
             scheme => {
@@ -497,7 +570,7 @@ impl Net {
             let turns = sites.entry(site);
             Arc::clone(turns.or_insert_with(|| Arc::new(Semaphore::new(PER_SITE))))
         };
-        let _turn = turns.acquire().await.map_err(Failure::other)?;
+        let turn = turns.acquire_owned().await.map_err(Failure::other)?;
         let mut call = client
             .request(request.method, request.url)
             .headers(request.headers);
@@ -514,19 +587,30 @@ impl Net {
             (Body::Form(form), _) => call.form(&form),
         };
         let reply = call.send().await.map_err(|error| describe(&error))?;
-        let (status, url) = (reply.status(), reply.url().clone());
-        let headers = reply.headers().clone();
-        let kind = headers.get(CONTENT_TYPE);
-        let kind = kind.and_then(|kind| kind.to_str().ok()).map(str::to_owned);
-        let body = reply.bytes().await.map_err(|error| describe(&error))?;
-        Ok(Reply {
-            url,
-            kind,
-            body,
-            status,
-            headers,
-        })
+        Ok(Begun::Coming(reply, turn))
     }
+}
+
+/// The start of an answer.
+enum Begun {
+    Here(Reply),
+    /// What it says is still on its way. The site gets fewer requests at once until it is there.
+    Coming(Response, OwnedSemaphorePermit),
+}
+
+async fn whole(reply: Response) -> Result<Reply, Failure> {
+    let (status, url) = (reply.status(), reply.url().clone());
+    let headers = reply.headers().clone();
+    let kind = headers.get(CONTENT_TYPE);
+    let kind = kind.and_then(|kind| kind.to_str().ok()).map(str::to_owned);
+    let body = reply.bytes().await.map_err(|error| describe(&error))?;
+    Ok(Reply {
+        url,
+        kind,
+        body,
+        status,
+        headers,
+    })
 }
 
 /// The innermost reason, which is the one that says what went wrong.

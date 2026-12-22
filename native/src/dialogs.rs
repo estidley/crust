@@ -75,7 +75,7 @@ pub fn set_owner(window: isize) {
     OWNER.store(window, Ordering::Relaxed);
 }
 
-fn owner() -> Hwnd {
+pub fn owner() -> Hwnd {
     OWNER.load(Ordering::Relaxed) as Hwnd
 }
 

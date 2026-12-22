@@ -216,6 +216,11 @@ Done when: a week of normal browsing never needs another browser, video aside.
 - [ ] Writing in rich text fields (`contenteditable`), and selections that scripts can
       read and change (`Selection`, `Range`). Mail, chat and document sites need them.
 - [x] Fullscreen for pages and videos (Claude, `set_fullscreen` in `native/src/window.rs`).
+- [ ] YouTube in fullscreen: the page fills the screen, the video keeps its size. Its player
+      stays in the placeholder that the page starts with (`#player.skeleton > #player-api`),
+      and never moves into `ytd-player`. Find out what that move waits for.
+- [ ] GitHub's file list never gets its commit messages: "Private element does not exist on
+      object" in `code-view-*.js`. Most likely a gap in how Boa handles private members.
 - [x] Zoom without loading the page again (Claude).
 - [ ] Remember the zoom for each site.
 - [ ] A cache on disk for pages, scripts and pictures.

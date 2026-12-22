@@ -269,7 +269,7 @@
         width: () => innerWidth, height: () => innerHeight, resolution: () => devicePixelRatio,
         orientation: () => (innerWidth > innerHeight ? "landscape" : "portrait"),
         "prefers-color-scheme": () => "light", "prefers-reduced-motion": () => "no-preference", "prefers-contrast": () => "no-preference",
-        hover: () => "hover", "any-hover": () => "hover", pointer: () => "fine", "any-pointer": () => "fine", "display-mode": () => "browser",
+        hover: () => "hover", "any-hover": () => "hover", pointer: () => "fine", "any-pointer": () => "fine", "display-mode": () => (document.fullscreenElement ? "fullscreen" : "browser"),
     };
     const holds = (text) => {
         const condition = text.trim().replace(/^\(|\)$/g, "").trim();

@@ -15,7 +15,10 @@
 
 Known problems:
 
-- Heavy pages such as YouTube take 10 to 20 seconds until everything is there, and use about 1 GB.
+- YouTube videos stop after about 35 to 50 seconds with "Something went wrong". This was so in
+  0.1.3 already, whose notes didn't say it. The reason isn't known yet.
+- Heavy pages such as YouTube take 10 to 20 seconds until everything is there, and use about
+  1.2 GB. Going fullscreen there takes 7 to 12 seconds until the video fills the screen.
 - Protected video (DRM) doesn't play yet.
 - There is no sandbox around pages yet, so think twice before signing in anywhere.
 - Downloads can't be paused. Printing, uploading files and extensions are missing.

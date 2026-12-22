@@ -75,9 +75,20 @@
     const trackChanges = () => {
         if (tracking) return;
         tracking = true;
-        for (const proto of new Set([nodeProto, elementProto, documentProto])) {
+        const rawText = Object.getOwnPropertyDescriptor(nodeProto, "textContent").set;
+        for (const proto of parentProtos) {
             for (const name of ["appendChild", "insertBefore", "replaceChild", "removeChild", "append", "prepend", "replaceChildren", "innerHTML", "textContent"]) track(proto, name, inside);
             for (const name of ["before", "after", "remove", "replaceWith"]) track(proto, name, beside);
+        }
+        // Text has no children. Frameworks change one to be told about it a moment later.
+        for (const [proto, name, write] of [[characterProto, "data"], [nodeProto, "nodeValue"], [nodeProto, "textContent", rawText]]) {
+            const own = Object.getOwnPropertyDescriptor(proto, name);
+            Object.defineProperty(proto, name, { ...own, set(value) {
+                if (this.nodeType !== 3 && this.nodeType !== 8) return own.set.call(this, value);
+                const oldValue = this.nodeValue;
+                (write ?? own.set).call(this, value);
+                report({ type: "characterData", target: this, oldValue, addedNodes: [], removedNodes: [], attributeName: null, previousSibling: null, nextSibling: null });
+            } });
         }
     };
     /** `elements.js`, `canvas.js` and `media.js` only care about a handful of attributes. */
@@ -123,7 +134,12 @@
         consider(record) {
             for (const [target, options] of this.#targets) {
                 if (target !== record.target && !(options.subtree && target.contains(record.target))) continue;
-                if (record.type === "childList" ? !options.childList : !(options.attributes ?? Boolean(options.attributeFilter))) continue;
+                const wanted = {
+                    childList: options.childList,
+                    attributes: options.attributes ?? Boolean(options.attributeFilter || options.attributeOldValue),
+                    characterData: options.characterData ?? options.characterDataOldValue,
+                };
+                if (!wanted[record.type]) continue;
                 if (record.type === "attributes" && options.attributeFilter && !options.attributeFilter.includes(record.attributeName)) continue;
                 this.#records.push(record);
                 if (this.#records.length === 1) queueMicrotask(() => {
@@ -152,7 +168,8 @@
             trees.define(element);
             return Object.setPrototypeOf(element, type.prototype);
         };
-        HTMLElement.prototype = elementProto;
+        HTMLElement.prototype = htmlProto;
+        Object.defineProperty(htmlProto, "constructor", { value: HTMLElement, writable: true, configurable: true });
         add("HTMLElement", HTMLElement);
         add("customElements", {
             define(name, type) {

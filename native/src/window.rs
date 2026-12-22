@@ -5,6 +5,7 @@ use crate::address::{
     self, BOOKMARKS, DOWNLOADS, EXTENSIONS, HISTORY, NEW_TAB, SETTINGS, TASK_MANAGER,
 };
 use crate::app::Events;
+use crate::internal::LOGO;
 use crate::net::Net;
 use crate::page::{self, Order, Orders, Picker, Surroundings};
 use crate::qr;
@@ -51,12 +52,6 @@ const EDGES: [(&str, ResizeDirection); 8] = [
 macro_rules! icon {
     ($name:literal) => {
         include_str!(concat!("../../assets/toolbar/", $name, ".svg"))
-    };
-}
-
-macro_rules! brand {
-    ($name:literal) => {
-        include_str!(concat!("../../assets/brand/", $name, ".svg"))
     };
 }
 
@@ -784,13 +779,6 @@ pub fn Window() -> Element {
     } else {
         "tool shields-btn"
     };
-    let shields_toast_svg = if current_host.is_some() && !site_shields.enabled {
-        brand!("crust-burnt")
-    } else if tab_blocked > 0 {
-        brand!("crust-toasted")
-    } else {
-        brand!("crust")
-    };
     let bookmarks = shelves.bookmarks();
     let pinned_exts: Vec<_> = cur_settings
         .extensions
@@ -935,7 +923,7 @@ pub fn Window() -> Element {
                     e.stop_propagation();
                     popout.set(if popout() == Popout::Shields { Popout::None } else { Popout::Shields });
                 },
-                span { class: "shields-icon", dangerous_inner_html: shields_toast_svg }
+                img { class: "shields-icon", src: "{*LOGO}" }
                 if tab_blocked > 0 {
                     span { class: "shields-badge", "{badge_text}" }
                 }
@@ -1132,7 +1120,7 @@ pub fn Window() -> Element {
                     div { class: "menu pop-shields",
                         div { class: "sh-head",
                             div { class: "sh-site",
-                                span { class: "sh-toast", dangerous_inner_html: shields_toast_svg }
+                                img { class: "sh-toast", src: "{*LOGO}" }
                                 div {
                                     div { class: "sh-host", "{host_label}" }
                                     div { class: "sh-sub",
@@ -1664,7 +1652,7 @@ pub fn Window() -> Element {
                     div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: icon!("settings") } "Settings" }
                 }
                 div { class: "item", onclick: move |_| open_own("crust:settings#about"),
-                    div { class: "item-l", span { class: "menu-ic", dangerous_inner_html: brand!("crust") } "About Crust" }
+                    div { class: "item-l", img { class: "menu-ic", src: "{*LOGO}" } "About Crust" }
                 }
                 div {
                     class: "item",
@@ -1807,5 +1795,33 @@ fn Tool(
             },
             dangerous_inner_html: icon,
         }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::STYLE;
+    use blitz_dom::{Document, DocumentConfig};
+    use blitz_traits::shell::{ColorScheme, Viewport};
+    use blitz_vibey_script::ScriptDocument;
+
+    /// Dioxus puts the window's elements into a `<main id="main">`. Pages were once
+    /// given no height because of it, so every page was blank.
+    #[test]
+    fn pages_fill_the_window() {
+        let html = format!(
+            "<style>{STYLE}</style><body><main id=main><div class=strip></div>\
+             <div class=workspace><div class=page-col><web-view class=page></web-view></div></div></main>"
+        );
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(1280, 860, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        };
+        let mut window = ScriptDocument::from_markup(&html, config);
+        window.inner_mut().resolve_at_frame_time();
+        let window = window.inner();
+        let page = window.query_selector(".page").unwrap().unwrap();
+        let size = window.get_node(page).unwrap().final_layout().size;
+        assert_eq!((size.width, size.height), (1280.0, 860.0 - 42.0));
     }
 }

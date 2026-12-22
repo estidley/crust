@@ -119,7 +119,7 @@ A **Search settings** input sits at the top of `crust://settings` and filters se
 
 Implemented in `native/` on top of `crates/blocker` (`adblock-rust`) engine:
 
-- **Toolbar toast icon & live badge:** Official Crust brand toast SVGs (`assets/brand/crust.svg`, `assets/brand/crust-toasted.svg`, `assets/brand/crust-burnt.svg`) placed next to the address bar with a live per-tab blocked-request badge (toggleable via click or `Alt+Shift+S`).
+- **Toolbar toast icon & live badge:** The slice of toast (`assets/brand/crust-64.png`), dimmed while Shields is off, placed next to the address bar with a live per-tab blocked-request badge (toggleable via click or `Alt+Shift+S`).
 - **Shields pop-down panel:**
   - Per-site **Shields UP / DOWN** toggle (persisted in `Shields.json`, reloads page).
   - Live blocked-request count with an expandable details list (URL, resource kind, reason).

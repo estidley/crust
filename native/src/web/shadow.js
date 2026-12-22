@@ -42,7 +42,7 @@
         roots: () => [...shadowRoots.keys()].filter((root) => root.isConnected),
     };
 
-    const shadowProto = Object.create(elementProto);
+    const shadowProto = Object.create(fragmentProto);
     const own = (root) => {
         if (!shadowRoots.has(root)) throw new TypeError("This is not a shadow root");
         return shadowRoots.get(root);
@@ -69,7 +69,9 @@
         get slotAssignment() { return own(this).slotAssignment; },
         get clonable() { return own(this).clonable; },
         get serializable() { return own(this).serializable; },
-        get shadowRoot() { return undefined; },
+        // Looked up every time, because following changes replaces it.
+        get innerHTML() { return Reflect.get(elementProto, "innerHTML", this); },
+        set innerHTML(html) { Reflect.set(elementProto, "innerHTML", html, this); },
         get activeElement() {
             const element = focused.get.call(document);
             const found = element && seenFrom(this, element);

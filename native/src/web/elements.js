@@ -1,44 +1,116 @@
-    // --- Kinds of elements ---------------------------------------------------
-    // The engine gives all elements one prototype, so these go by name.
+    // --- Kinds of nodes ------------------------------------------------------
     const interfaces = {
         Anchor: "a", Area: "area", Audio: "audio", Base: "base", Body: "body", BR: "br", Button: "button", Canvas: "canvas",
-        Dialog: "dialog", Details: "details", Div: "div", DList: "dl", FieldSet: "fieldset", Form: "form", Head: "head",
-        Heading: "h1 h2 h3 h4 h5 h6", HR: "hr", Html: "html", IFrame: "iframe", Image: "img", Input: "input", Label: "label",
-        LI: "li", Link: "link", Media: "audio video", Meta: "meta", OList: "ol", Option: "option", Paragraph: "p",
-        Picture: "picture", Pre: "pre", Progress: "progress", Script: "script", Select: "select", Slot: "slot",
-        Source: "source", Span: "span", Style: "style", Table: "table", TableCell: "td th", TableRow: "tr",
-        TableSection: "tbody thead tfoot", Template: "template", TextArea: "textarea", Title: "title", UList: "ul", Video: "video",
+        Data: "data", DataList: "datalist", Details: "details", Dialog: "dialog", Div: "div", DList: "dl", Embed: "embed",
+        FieldSet: "fieldset", Form: "form", Head: "head", Heading: "h1 h2 h3 h4 h5 h6", HR: "hr", Html: "html", IFrame: "iframe",
+        Image: "img", Input: "input", Label: "label", Legend: "legend", LI: "li", Link: "link", Map: "map", Marquee: "marquee",
+        Menu: "menu", Meta: "meta", Meter: "meter", Mod: "ins del", OList: "ol", Object: "object", OptGroup: "optgroup",
+        Option: "option", Output: "output", Paragraph: "p", Param: "param", Picture: "picture", Pre: "pre listing xmp",
+        Progress: "progress", Quote: "q blockquote", Script: "script", Select: "select", Slot: "slot", Source: "source", Span: "span",
+        Style: "style", Table: "table", TableCaption: "caption", TableCell: "td th", TableCol: "col colgroup", TableRow: "tr",
+        TableSection: "tbody thead tfoot", Template: "template", TextArea: "textarea", Time: "time", Title: "title", Track: "track",
+        UList: "ul", Unknown: "", Video: "video",
     };
-    const makeInterface = (name, proto, test) => {
-        const made = { [name]: function () { throw new TypeError("Illegal constructor"); } }[name];
+    const makeInterface = (name, proto, make = () => { throw new TypeError("Illegal constructor"); }) => {
+        const made = { [name]: function (...values) { return make(...values); } }[name];
         made.prototype = proto;
-        Object.defineProperty(made, Symbol.hasInstance, { value: (thing) => Boolean(thing && typeof thing === "object" && test(thing)) });
+        Object.defineProperty(proto, "constructor", { value: made, writable: true, configurable: true });
+        Object.defineProperty(proto, Symbol.toStringTag, { value: name, configurable: true });
+        add(name, made);
+        return proto;
+    };
+    /** The prototype of every kind of node, by its tag. The engine asks for these. */
+    const kinds = { "#html": htmlProto, "#svg": svgProto, "#fragment": fragmentProto };
+    Object.defineProperty(htmlProto, Symbol.toStringTag, { value: "HTMLElement", configurable: true });
+    const mediaProto = makeInterface("HTMLMediaElement", Object.create(htmlProto));
+    for (const [name, tags] of Object.entries(interfaces)) {
+        const proto = makeInterface(`HTML${name}Element`, Object.create(name === "Audio" || name === "Video" ? mediaProto : htmlProto));
+        for (const tag of tags.split(" ")) kinds[tag || "#unknown"] = proto;
+    }
+    for (const tag of [
+        "abbr", "acronym", "address", "article", "aside", "b", "basefont", "bdi", "bdo", "big", "center", "cite", "code", "dd", "dfn", "dt",
+        "em", "figcaption", "figure", "footer", "header", "hgroup", "i", "kbd", "main", "mark", "nav", "nobr", "noembed", "noframes",
+        "noscript", "plaintext", "rb", "rp", "rt", "rtc", "ruby", "s", "samp", "search", "section", "small", "strike", "strong", "sub",
+        "summary", "sup", "tt", "u", "var", "wbr",
+    ]) kinds[tag] = htmlProto;
+    makeInterface("SVGElement", svgProto);
+    const shapeProto = makeInterface("SVGGraphicsElement", Object.create(svgProto));
+    kinds["svg:svg"] = makeInterface("SVGSVGElement", Object.create(shapeProto));
+    for (const tag of [
+        "a", "circle", "clipPath", "defs", "ellipse", "foreignObject", "g", "image", "line", "path", "polygon", "polyline", "rect", "switch",
+        "text", "textPath", "tspan", "use",
+    ]) kinds[`svg:${tag}`] = shapeProto;
+    makeInterface("CharacterData", characterProto);
+    kinds["#text"] = makeInterface("Text", Object.create(characterProto), (text = "") => document.createTextNode(text));
+    kinds["#comment"] = makeInterface("Comment", Object.create(characterProto), (text = "") => document.createComment(text));
+    makeInterface("DocumentFragment", fragmentProto, () => document.createDocumentFragment());
+    // The engine has none of these, but pages ask whether things are one, and add to them.
+    makeInterface("CDATASection", Object.create(kinds["#text"]));
+    makeInterface("ProcessingInstruction", Object.create(characterProto));
+    for (const name of ["DocumentType", "Attr", "DOMTokenList"]) if (missing(name)) makeInterface(name, {});
+    extend(characterProto, {
+        get length() { return this.data.length; },
+        substringData(from, count) { return this.data.slice(from, from + count); },
+        appendData(text) { this.data += text; },
+        insertData(at, text) { this.replaceData(at, 0, text); },
+        deleteData(from, count) { this.replaceData(from, count, ""); },
+        replaceData(from, count, text) {
+            const { data } = this;
+            if (from > data.length) throw new DOMException("There is less text than that", "IndexSizeError");
+            this.data = data.slice(0, from) + text + data.slice(from + count);
+        },
+    });
+    for (const name of ["nextElementSibling", "previousElementSibling"]) {
+        Object.defineProperty(characterProto, name, Object.getOwnPropertyDescriptor(elementProto, name));
+    }
+    extend(kinds["#text"], {
+        splitText(at) {
+            const rest = document.createTextNode(this.data.slice(at));
+            this.deleteData(at, this.data.length - at);
+            this.parentNode?.insertBefore(rest, this.nextSibling);
+            return rest;
+        },
+        get wholeText() {
+            let first = this;
+            while (first.previousSibling?.nodeType === 3) first = first.previousSibling;
+            let text = "";
+            for (let node = first; node?.nodeType === 3; node = node.nextSibling) text += node.data;
+            return text;
+        },
+    });
+    extend(fragmentProto, {
+        getElementById(id) { return this.querySelector(`#${CSS.escape(String(id))}`); },
+    });
+    const makeList = (name) => {
+        const made = { [name]: function () { throw new TypeError("Illegal constructor"); } }[name];
+        made.prototype = Array.prototype;
+        Object.defineProperty(made, Symbol.hasInstance, { value: Array.isArray });
         add(name, made);
     };
-    for (const [name, tags] of Object.entries(interfaces)) {
-        const list = tags.split(" ");
-        makeInterface(`HTML${name}Element`, elementProto, (thing) => list.includes(thing.localName));
-    }
-    makeInterface("SVGElement", elementProto, (thing) => thing.namespaceURI === "http://www.w3.org/2000/svg");
-    // The engine has none of these, but pages ask whether things are one.
-    for (const name of ["DocumentType", "ProcessingInstruction", "Attr", "NamedNodeMap", "DOMTokenList", "HTMLObjectElement", "HTMLEmbedElement", "HTMLMapElement"]) {
-        if (missing(name)) makeInterface(name, {}, () => false);
-    }
-    for (const name of ["SVGSVGElement", "SVGGraphicsElement"]) makeInterface(name, elementProto, (thing) => thing instanceof SVGElement);
-    makeInterface("CharacterData", nodeProto, (thing) => [3, 4, 8].includes(thing.nodeType));
-    makeInterface("DocumentFragment", nodeProto, (thing) => thing.nodeType === 11);
-    makeInterface("NodeList", Array.prototype, Array.isArray);
-    makeInterface("HTMLCollection", Array.prototype, Array.isArray);
+    makeList("NodeList");
+    makeList("HTMLCollection");
     extend(Array.prototype, {
         item(index) { return this[index] ?? null; },
     });
-    for (const [name, type] of [["Text", 3], ["Comment", 8]]) {
-        const make = name === "Text" ? "createTextNode" : "createComment";
-        const made = { [name]: function (text = "") { return document[make](text); } }[name];
-        made.prototype = nodeProto;
-        Object.defineProperty(made, Symbol.hasInstance, { value: (thing) => thing?.nodeType === type });
-        add(name, made);
-    }
+    // The engine lists attributes in an array. This is what it has on top of that.
+    const listed = new WeakMap();
+    const mapProto = makeInterface("NamedNodeMap", Object.create(Array.prototype));
+    extend(mapProto, {
+        getNamedItem(name) { return listed.get(this).getAttributeNode(name); },
+        getNamedItemNS(_, name) { return this.getNamedItem(name); },
+        setNamedItem(attribute) { return listed.get(this).setAttributeNode(attribute); },
+        removeNamedItem(name) {
+            const attribute = this.getNamedItem(name);
+            if (!attribute) throw new DOMException(`There is no attribute ${name}`, "NotFoundError");
+            return listed.get(this).removeAttributeNode(attribute);
+        },
+    });
+    const attributes = Object.getOwnPropertyDescriptor(elementProto, "attributes");
+    Object.defineProperty(elementProto, "attributes", { ...attributes, get() {
+        const list = Object.setPrototypeOf(attributes.get.call(this), mapProto);
+        listed.set(list, this);
+        return list;
+    } });
 
     // --- Attributes as properties --------------------------------------------
     hasBaseElement = hasBaseElement || Boolean((document.head ?? document).querySelector("base[href]") || document.querySelector("base[href]"));
@@ -57,7 +129,7 @@
     for (const name of [
         "name", "alt", "rel", "target", "title", "lang", "dir", "media", "charset", "placeholder", "accept", "autocomplete", "min", "max",
         "step", "pattern", "sizes", "srcset", "srcdoc", "integrity", "loading", "decoding", "role", "slot", "scope", "wrap", "kind",
-        "label", "srclang", "accessKey", "enctype", "nonce", "as", "referrerPolicy", "autocapitalize", "inputMode", "download", "allow",
+        "label", "srclang", "accessKey", "enctype", "nonce", "as", "referrerPolicy", "autocapitalize", "inputMode", "enterKeyHint", "download", "allow",
     ]) mirror(name);
     mirror("htmlFor", { attribute: "for" });
     mirror("httpEquiv", { attribute: "http-equiv" });
@@ -105,6 +177,22 @@
         for (; node; node = node.parentNode) list.unshift(node);
         return list;
     };
+    const places = { DISCONNECTED: 1, PRECEDING: 2, FOLLOWING: 4, CONTAINS: 8, CONTAINED_BY: 16, IMPLEMENTATION_SPECIFIC: 32 };
+    for (const [name, value] of Object.entries(places)) {
+        for (const holder of [nodeProto, Node]) Object.defineProperty(holder, `DOCUMENT_POSITION_${name}`, { value, enumerable: true });
+    }
+    extend(documentProto, {
+        getElementsByTagNameNS(_, name) { return this.getElementsByTagName(name); },
+        createAttribute(name) { return { nodeType: 2, name: String(name).toLowerCase(), value: "" }; },
+        get fullscreenEnabled() { return false; },
+        get fullscreenElement() { return null; },
+        exitFullscreen() { return Promise.reject(new TypeError("Nothing is in fullscreen")); },
+        get pictureInPictureEnabled() { return false; },
+        get pictureInPictureElement() { return null; },
+        get pointerLockElement() { return null; },
+        get prerendering() { return false; },
+        get wasDiscarded() { return false; },
+    });
     extend(nodeProto, {
         isSameNode(other) { return this === other; },
         isEqualNode(other) { return this === other || (this.nodeType === other?.nodeType && (this.outerHTML ?? this.textContent) === (other.outerHTML ?? other.textContent)); },
@@ -151,6 +239,20 @@
         setAttributeNS(_, name, value) { this.setAttribute(name, value); },
         removeAttributeNS(_, name) { this.removeAttribute(name); },
         hasAttributeNS(_, name) { return this.hasAttribute(name); },
+        hasAttributes() { return this.getAttributeNames().length > 0; },
+        getAttributeNode(name) { return [...this.attributes].find((one) => one.name === String(name).toLowerCase()) ?? null; },
+        getAttributeNodeNS(_, name) { return this.getAttributeNode(name); },
+        setAttributeNode(attribute) {
+            const old = this.getAttributeNode(attribute.name);
+            this.setAttribute(attribute.name, attribute.value);
+            return old;
+        },
+        removeAttributeNode(attribute) { this.removeAttribute(attribute.name); return attribute; },
+        getElementsByTagNameNS(_, name) { return this.getElementsByTagName(name); },
+        get prefix() { return null; },
+        scrollIntoViewIfNeeded() { this.scrollIntoView(); },
+        requestFullscreen() { return Promise.reject(new TypeError("Crust can't show pages in fullscreen yet")); },
+        get isContentEditable() { return Boolean(this.closest("[contenteditable]")) && this.closest("[contenteditable]").contentEditable !== "false"; },
         checkVisibility() { return this.isConnected && this.getClientRects().length > 0; },
         setPointerCapture() {},
         releasePointerCapture() {},
@@ -257,7 +359,7 @@
         }
     };
     for (const name of ["appendChild", "insertBefore", "replaceChild", "append", "prepend", "replaceChildren", "before", "after", "replaceWith"]) {
-        for (const proto of new Set([nodeProto, elementProto, documentProto])) {
+        for (const proto of parentProtos) {
             const own = Object.getOwnPropertyDescriptor(proto, name);
             if (typeof own?.value !== "function") continue;
             // The most used ones take one new node, which is rarely a script or has one inside.
@@ -350,7 +452,7 @@
         if (height !== undefined) image.setAttribute("height", height);
         return image;
     };
-    Image.prototype = elementProto;
+    Image.prototype = kinds.img;
     add("Image", Image);
     // Pages switch these on once they've loaded, which the engine doesn't do.
     for (const link of (document.head ?? document).querySelectorAll("link[rel=preload][onload]")) later(() => fire(link, "load"));
@@ -467,13 +569,15 @@
         },
         add(option, before = null) { this.insertBefore(option, typeof before === "number" ? optionsOf(this)[before] ?? null : before); },
     });
-    add("Option", function (text = "", name, _, selected) {
+    const Option = function (text = "", name, _, selected) {
         const option = document.createElement("option");
         option.textContent = text;
         if (name !== undefined) option.setAttribute("value", name);
         if (selected) option.setAttribute("selected", "");
         return option;
-    });
+    };
+    Option.prototype = kinds.option;
+    add("Option", Option);
     globalThis.addEventListener("click", ({ target }) => {
         const list = target?.closest?.("select");
         for (const open of document.querySelectorAll("select[crust-open]")) if (open !== list) open.removeAttribute("crust-open");

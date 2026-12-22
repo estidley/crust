@@ -22,6 +22,18 @@
     const documentProto = worker ? null : Object.getPrototypeOf(document);
     const nodeProto = worker ? null : Object.getPrototypeOf(documentProto);
     const elementProto = worker ? null : Object.getPrototypeOf(document.documentElement ?? document.createElement("html"));
+    // The engine has one prototype for all elements. `kinds.js` gives each kind its own.
+    const characterProto = worker ? null : Object.getPrototypeOf(document.createTextNode(""));
+    const htmlProto = worker ? null : Object.create(elementProto);
+    const svgProto = worker ? null : Object.create(elementProto);
+    const fragmentProto = worker ? null : Object.create(nodeProto);
+    /** Those that can have children. */
+    const parentProtos = [nodeProto, elementProto, documentProto, fragmentProto];
+    if (!worker) {
+        for (const name of ["children", "childElementCount", "firstElementChild", "lastElementChild", "append", "prepend", "replaceChildren", "querySelector", "querySelectorAll"]) {
+            Object.defineProperty(fragmentProto, name, Object.getOwnPropertyDescriptor(elementProto, name));
+        }
+    }
 
     // --- Talking to Crust ----------------------------------------------------
     const tell = (wish, fields) => send(JSON.stringify({ do: wish, ...fields }));

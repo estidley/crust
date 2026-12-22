@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use blitz_dom::{BaseDocument, NodeId};
+use blitz_dom::node::NodeData;
+use blitz_dom::{BaseDocument, NodeId, ns};
 use boa_engine::object::JsObject;
 use boa_engine::{Finalize, JsData, Trace};
 use url::Url;
@@ -23,6 +24,36 @@ pub(crate) struct DomProtos {
     pub event: JsObject,
     pub style: JsObject,
     pub computed_style: JsObject,
+}
+
+/// Prototypes for each kind of node, which the page's scripts are given by the
+/// embedder's own (see `__blitz_shadow.kinds`). The names are tag names, `svg:` and
+/// a tag name, or one of `#html`, `#unknown`, `#svg`, `#fragment`, `#text` and `#comment`.
+#[derive(Default)]
+pub(crate) struct NodeKinds(pub HashMap<String, JsObject>);
+
+impl NodeKinds {
+    pub fn proto_of(&self, data: &NodeData) -> Option<&JsObject> {
+        let get = |name: &str| self.0.get(name);
+        match data {
+            NodeData::Text(_) => get("#text"),
+            NodeData::Comment { .. } => get("#comment"),
+            NodeData::Element(element) => {
+                let tag = &*element.name.local;
+                if tag == "#document-fragment" {
+                    get("#fragment")
+                } else if element.name.ns == ns!(svg) {
+                    get(&format!("svg:{tag}")).or_else(|| get("#svg"))
+                } else if element.name.ns == ns!(html) {
+                    let other = if tag.contains('-') { "#html" } else { "#unknown" };
+                    get(tag).or_else(|| get(other))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The document's `readyState`
@@ -62,6 +93,8 @@ pub(crate) type ListenerMap = HashMap<String, Vec<Listener>>;
 /// heap act as roots (they keep their referents alive).
 #[derive(Default)]
 pub(crate) struct RuntimeState {
+    /// What the embedder wants instead of `protos`, for each kind of node.
+    pub kinds: NodeKinds,
     /// Prototypes for DOM wrapper objects. Set once during runtime initialisation.
     pub protos: Option<DomProtos>,
     /// Cache of JS wrapper objects, keyed by node id.

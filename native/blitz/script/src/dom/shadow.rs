@@ -9,6 +9,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, js_string};
 
 use super::event::EventRef;
+use crate::state::NodeKinds;
 use super::{NativeFnPtr, dom_ctx, node_id_of_value, node_or_null, node_wrapper};
 
 pub(crate) fn register(context: &mut Context) {
@@ -22,6 +23,7 @@ pub(crate) fn register(context: &mut Context) {
         ("sheet", 1, sheet),
         ("adopt", 2, adopt),
         ("origin", 1, origin),
+        ("kinds", 1, kinds),
     ];
     let mut object = ObjectInitializer::new(context);
     for (name, length, body) in functions {
@@ -120,6 +122,31 @@ fn origin(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
     let node_id = event.and_then(|event| event.origin.get());
     let ctx = dom_ctx(context)?;
     Ok(node_or_null(&ctx, node_id, context))
+}
+
+/// Gives every kind of node a prototype of its own, including those that scripts already have.
+fn kinds(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let Some(given) = args.first().and_then(JsValue::as_object) else {
+        return Ok(JsValue::undefined());
+    };
+    let mut kinds = NodeKinds::default();
+    for key in given.own_property_keys(context)? {
+        let proto = given.get(key.clone(), context)?;
+        if let Some(proto) = proto.as_object() {
+            kinds.0.insert(key.to_string(), proto.clone());
+        }
+    }
+    let ctx = dom_ctx(context)?;
+    let doc = ctx.doc.borrow();
+    let mut state = ctx.state.borrow_mut();
+    for (node_id, wrapper) in &state.node_wrappers {
+        let data = doc.get_node(*node_id).map(|node| &node.data);
+        if let Some(proto) = data.and_then(|data| kinds.proto_of(data)) {
+            wrapper.set_prototype(Some(proto.clone()));
+        }
+    }
+    state.kinds = kinds;
+    Ok(JsValue::undefined())
 }
 
 /// A script said what this custom element is, so `:defined` matches it.

@@ -30,7 +30,8 @@ use blitz_html::HtmlProvider;
 use blitz_shell::{BlitzShellProxy, WindowConfig, create_default_event_loop};
 use blitz_traits::net::{NetProvider, Url};
 use dioxus_native::prelude::VirtualDom;
-use dioxus_native::winit::icon::{Icon, RgbaIcon};
+use dioxus_native::winit::icon::Icon;
+use dioxus_native::winit::platform::windows::{WinIcon, WindowAttributesWindows};
 use dioxus_native::winit::window::Theme;
 use dioxus_native::{DioxusDocument, LogicalSize, WindowAttributes};
 use linebender_resource_handle::Blob;
@@ -46,7 +47,8 @@ use tokio::runtime::Runtime;
 #[global_allocator]
 static MEMORY: memory::Memory = memory::Memory;
 
-const ICON: &[u8] = include_bytes!("../../assets/brand/crust/256.png");
+/// The number `build.rs` gives the icon inside the program.
+const ICON: u16 = 1;
 
 /// Trying every kind of graphics makes Crust start later and use more memory.
 /// This picks one, such as `vulkan`, `dx12` or `gl`.
@@ -146,9 +148,11 @@ fn main() {
     } else {
         "Crust"
     };
+    let taskbar = WindowAttributesWindows::default().with_taskbar_icon(icon());
     let looks = WindowAttributes::default()
         .with_title(title)
         .with_window_icon(icon())
+        .with_platform_attributes(Box::new(taskbar))
         .with_surface_size(LogicalSize::new(1280, 860))
         .with_min_surface_size(LogicalSize::new(480, 320))
         // In dark mode the engine makes pages dark, but leaves their text black.
@@ -177,8 +181,5 @@ fn profile() -> Option<PathBuf> {
 }
 
 fn icon() -> Option<Icon> {
-    let image = image::load_from_memory(ICON).ok()?.into_rgba8();
-    let (width, height) = image.dimensions();
-    let icon = RgbaIcon::new(image.into_raw(), width, height).ok()?;
-    Some(icon.into())
+    WinIcon::from_resource(ICON, None).ok().map(Icon::from)
 }

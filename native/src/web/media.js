@@ -264,7 +264,7 @@
             if (address !== undefined) sound.src = address;
             return sound;
         };
-        Audio.prototype = elementProto;
+        Audio.prototype = kinds.audio;
         add("Audio", Audio);
     }
 

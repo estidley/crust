@@ -1,8 +1,9 @@
 /* Crust window chrome, driven by the active profile's 3-tone color theme. */
 * { box-sizing: border-box; }
-html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 
-body {
+/* Dioxus puts everything in here. */
+#main {
     display: flex;
     flex-direction: column;
     background: var(--strip);
@@ -316,9 +317,8 @@ body {
 
 /* Crust Shields toast button & badge */
 .tool.shields-btn { position: relative; color: var(--accent); }
-.shields-icon { display: flex; align-items: center; justify-content: center; pointer-events: none; }
-.shields-icon svg { width: 20px; height: 20px; display: block; }
-.tool.shields-btn.shields-down { color: var(--muted); opacity: 0.8; }
+.shields-icon { width: 20px; height: 20px; display: block; pointer-events: none; }
+.tool.shields-btn.shields-down { color: var(--muted); opacity: 0.45; }
 .shields-badge {
     position: absolute;
     right: 1px;
@@ -340,7 +340,7 @@ body {
 .menu.pop-shields { right: 122px; width: 332px; padding: 10px 0 6px 0; }
 .sh-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 14px 10px 14px; }
 .sh-site { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.sh-site .sh-toast, .sh-site svg { width: 24px; height: 24px; flex: 0 0 24px; display: inline-flex; align-items: center; justify-content: center; }
+.sh-toast { width: 24px; height: 24px; flex: 0 0 24px; }
 .sh-host { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sh-sub { font-size: 11px; color: var(--muted); }
 .sh-toggle {

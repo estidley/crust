@@ -6,7 +6,7 @@ exclude = ["blitz", "boa"]
 [package]
 name = "crust-native"
 description = "Crust, a web browser in which every part is Rust"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 
@@ -20,6 +20,7 @@ blitz-vibey-script = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb0
 addr = "0.15"
 anyrender = "0.16"
 anyrender_vello = "0.17"
+base64 = "0.22"
 boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["intl_bundled"] }
 boa_gc = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
 bytes = "1"
@@ -71,6 +72,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+embed-resource = "3"
 
 # The script engine with a compiler and faster text, number and list handling.
 [patch."https://github.com/DioxusLabs/boa"]

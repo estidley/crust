@@ -187,11 +187,9 @@
     };
     // The engine keeps its own list for real clicks and keys. The one above is
     // for events that scripts send.
-    const follow = (object) => {
-        const { addEventListener, removeEventListener } = object;
-        object.addEventListener = function (type, callback, options) {
-            const target = this ?? globalThis;
-            const entry = remember(target, String(type), callback, options);
+    const follow = ({ addEventListener, removeEventListener }) => ({
+        add(target, type, callback, options) {
+            const entry = remember(target, type, callback, options);
             if (!entry) return;
             // The engine only takes functions, and the window ignores `once`.
             if (typeof callback !== "function" || (entry.once && target === globalThis)) {
@@ -201,20 +199,43 @@
                     else callback.handleEvent(event);
                 };
             }
-            addEventListener.call(this, type, entry.native, options);
-        };
-        object.removeEventListener = function (type, callback, options) {
-            const entry = forget(this ?? globalThis, String(type), callback, options);
-            if (entry) removeEventListener.call(this, type, entry.native, options);
-        };
-        object.dispatchEvent = function (event) { return dispatch(this ?? globalThis, event); };
+            addEventListener.call(target, type, entry.native, options);
+        },
+        remove(target, type, callback, options) {
+            const entry = forget(target, type, callback, options);
+            if (entry) removeEventListener.call(target, type, entry.native, options);
+        },
+    });
+    const forNodes = worker ? null : follow(nodeProto);
+    const forWindow = follow(globalThis);
+    const { isPrototypeOf } = Object.prototype;
+    const engineFor = (target) => {
+        if (target === globalThis) return forWindow;
+        return forNodes && isPrototypeOf.call(nodeProto, target) ? forNodes : null;
     };
-    if (!worker) follow(nodeProto);
-    follow(globalThis);
     class EventTarget {
-        addEventListener(type, callback, options) { remember(this, String(type), callback, options); }
-        removeEventListener(type, callback, options) { forget(this, String(type), callback, options); }
-        dispatchEvent(event) { return dispatch(this, event); }
+        addEventListener(type, callback, options) {
+            const target = this ?? globalThis;
+            const engine = engineFor(target);
+            if (engine) engine.add(target, String(type), callback, options);
+            else remember(target, String(type), callback, options);
+        }
+        removeEventListener(type, callback, options) {
+            const target = this ?? globalThis;
+            const engine = engineFor(target);
+            if (engine) engine.remove(target, String(type), callback, options);
+            else forget(target, String(type), callback, options);
+        }
+        dispatchEvent(event) { return dispatch(this ?? globalThis, event); }
+    }
+    // Pages look for these functions on `EventTarget`, and some replace them there.
+    for (const name of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+        if (!worker) delete nodeProto[name];
+        if (worker || !Reflect.deleteProperty(globalThis, name)) globalThis[name] = EventTarget.prototype[name];
+    }
+    if (!worker) {
+        Object.setPrototypeOf(nodeProto, EventTarget.prototype);
+        Object.setPrototypeOf(Window.prototype, EventTarget.prototype);
     }
     add("EventTarget", EventTarget);
     if (!worker) {

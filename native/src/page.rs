@@ -42,6 +42,7 @@ const WEB: &str = concat!(
     include_str!("web/worker.js"),
     include_str!("web/lazy_apis.js"),
     include_str!("web/media.js"),
+    include_str!("web/kinds.js"),
     "})();",
 );
 
@@ -59,6 +60,11 @@ const WORKER_WEB: &str = concat!(
 );
 /// Pages run in Crust's own window, so a script that never ends has to be cut off.
 const MOST_LOOPS: u64 = 50_000_000;
+/// How deeply calls can nest, about the same as in Chrome. All of them together need
+/// up to 21 MB of the stack, which `build.rs` and `worker.rs` make big enough.
+const MOST_CALLS: usize = 10_000;
+/// How many values those calls can keep on the script engine's own stack.
+const MOST_VALUES: usize = 1 << 20;
 /// What one site may save, in bytes.
 const MOST_SAVED: usize = 10_000_000;
 /// How much a page may allocate before it collects its garbage when it has nothing to do.
@@ -440,9 +446,10 @@ pub fn prepare_worker(script: &mut ScriptDocument, about: &Value, most_loops: u6
 }
 
 fn prepare_with(script: &mut ScriptDocument, about: &Value, most_loops: u64, shim: &str) {
-    script
-        .runtime_limits_mut()
-        .set_loop_iteration_limit(most_loops);
+    let limits = script.runtime_limits_mut();
+    limits.set_loop_iteration_limit(most_loops);
+    limits.set_recursion_limit(MOST_CALLS);
+    limits.set_stack_size_limit(MOST_VALUES);
     let about_js = json_for_js(about);
     script.eval(&format!(
         "globalThis.__crust = {{ ...{about_js}, agent: '{USER_AGENT}' }};\
@@ -913,5 +920,72 @@ mod tests {
         let title = "<script>".to_owned();
         let page = message(&title, &url);
         assert!(!page.contains("<script>") && !page.contains("?'>"));
+    }
+
+    /// An empty page, set up like those that people open.
+    fn empty_page() -> ScriptDocument {
+        static TOOLS: std::sync::Once = std::sync::Once::new();
+        TOOLS.call_once(crate::tools::give_to_pages);
+        let config = DocumentConfig::default();
+        let mut script = ScriptDocument::from_markup("<body></body>", config);
+        let about = json!({ "saved": {}, "web": true, "deliverToken": "" });
+        prepare(&mut script, &about, MOST_LOOPS);
+        let errors = script.take_js_errors();
+        assert!(errors.is_empty(), "{errors:?}");
+        script
+    }
+
+    #[test]
+    fn calls_can_nest_deeply() {
+        let work = || {
+            let mut script = empty_page();
+            // Each level counts as four calls, because `map` is one too.
+            script.eval("const deep = (n) => n && [n].map((n) => deep(n - 1))[0]; deep(2000);");
+            script.eval("const f = () => f(); f();");
+            let errors = script.take_js_errors();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+        };
+        let thread = std::thread::Builder::new().stack_size(256 << 20);
+        thread.spawn(work).unwrap().join().unwrap();
+    }
+
+    /// What a script on an empty page gives for `code`.
+    fn answer(code: &str) -> String {
+        let mut script = empty_page();
+        script.eval(&format!("throw String({code})"));
+        let errors = script.take_js_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        errors[0].to_string()
+    }
+
+    #[test]
+    fn elements_only_have_the_members_of_their_kind() {
+        for code in [
+            "document.createElement('script') instanceof HTMLScriptElement",
+            "document.createElement('x-y').constructor === HTMLElement",
+            "'async' in document.createElement('script')",
+            "!('async' in document.createElement('p'))",
+            "Object.hasOwn(EventTarget.prototype, 'addEventListener')",
+            "!Object.hasOwn(Node.prototype, 'addEventListener')",
+            "document.createTextNode('') instanceof CharacterData",
+            "document.createDocumentFragment() instanceof DocumentFragment",
+            "document.body.hasAttributes() === false",
+            "(document.body.id = 'b', document.body.attributes.getNamedItem('id').value) === 'b'",
+        ] {
+            let answer = answer(code);
+            assert!(answer.contains("true"), "{code}: {answer}");
+        }
+    }
+
+    #[test]
+    fn observers_hear_about_changed_text() {
+        let code = "(() => {
+            const text = document.createTextNode('a');
+            const observer = new MutationObserver(() => {});
+            observer.observe(text, { characterData: true });
+            text.data = 'b';
+            return observer.takeRecords().length === 1;
+        })()";
+        assert!(answer(code).contains("true"));
     }
 }

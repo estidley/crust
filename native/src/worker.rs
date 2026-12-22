@@ -16,7 +16,7 @@ use std::thread::{self, Thread};
 use tokio::runtime::Handle;
 
 /// Scripts may call each other deeply.
-const STACK: usize = 32 << 20;
+const STACK: usize = 64 << 20;
 /// Workers are there for long work, so they get far more than a page.
 const MOST_LOOPS: u64 = 1 << 40;
 /// How much a worker may allocate before it collects its garbage when it has nothing to do.

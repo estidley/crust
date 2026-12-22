@@ -10,13 +10,22 @@ use crate::settings::{
 };
 use crate::shelf::{Entry, Shelves};
 use crate::shields::{AdBlockLevel, CookieBlockLevel, Shields};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use blitz_traits::net::Url;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 const HOME: &str = include_str!("home.html");
-const LOGO: &str = include_str!("../../assets/brand/crust.svg");
+/// The slice of toast, as an address that images can use.
+pub static LOGO: LazyLock<String> =
+    LazyLock::new(|| picture(include_bytes!("../../assets/brand/crust-64.png")));
+static BIG_LOGO: LazyLock<String> =
+    LazyLock::new(|| picture(include_bytes!("../../assets/brand/crust-180.png")));
 const HOME_BOOKMARKS: usize = 8;
+
+fn picture(png: &[u8]) -> String {
+    format!("data:image/png;base64,{}", BASE64_STANDARD.encode(png))
+}
 
 /// Per-launch cryptographic CSRF token protecting all `crust:action` mutations.
 static ACTION_CSRF: LazyLock<String> = LazyLock::new(|| {
@@ -666,7 +675,7 @@ fn render_page(
                 .next()
                 .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
                 .unwrap_or("https://html.duckduckgo.com/html/");
-            HOME.replace("{logo}", LOGO)
+            HOME.replace("{logo}", &BIG_LOGO)
                 .replace("{bookmarks}", &links.collect::<String>())
                 .replace("https://html.duckduckgo.com/html/", &escape(action))
         }
@@ -696,13 +705,13 @@ fn base_css(t: &ThemePalette) -> String {
         .sidebar {{ width: 250px; flex: 0 0 250px; padding: 18px 12px; background: {surface}; border-right: 1px solid {border}; position: sticky; top: 0; height: 100vh; overflow-y: auto; }}
         .sidebar h1 {{ margin: 0 12px 14px; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 8px; }}
         .sidebar h1 .brand-ic {{ width: 24px; height: 24px; flex: 0 0 24px; display: inline-flex; }}
-        .sidebar h1 .brand-ic svg {{ width: 24px; height: 24px; display: block; }}
+        .sidebar h1 .brand-ic img {{ width: 24px; height: 24px; display: block; }}
         .nav a {{ display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px; color: {text}; font-size: 13px; margin-bottom: 2px; }}
         .nav a .ic {{ width: 16px; height: 16px; flex: 0 0 16px; display: inline-flex; align-items: center; justify-content: center; }}
-        .nav a .ic svg {{ width: 16px; height: 16px; display: block; }}
+        .nav a .ic svg, .nav a .ic img {{ width: 16px; height: 16px; display: block; }}
         .nav a:hover {{ background: {toolbar}; text-decoration: none; }}
         .section h2 .ic {{ width: 18px; height: 18px; display: inline-flex; vertical-align: -3px; margin-right: 7px; }}
-        .section h2 .ic svg {{ width: 18px; height: 18px; display: block; }}
+        .section h2 .ic svg, .section h2 .ic img {{ width: 18px; height: 18px; display: block; }}
         .main {{ flex: 1 1 auto; padding: 20px 36px 64px; max-width: 920px; }}
         .topbar {{ display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }}
         .searchbox {{ width: 100%; max-width: 560px; height: 38px; padding: 0 16px; border-radius: 19px; border: 1px solid {border}; background: {surface}; color: {text}; font: 14px "Segoe UI", sans-serif; }}
@@ -1549,7 +1558,7 @@ box.addEventListener("input", () => {{
 </script>
 "##,
         css = base_css(theme),
-        logo = LOGO,
+        logo = format_args!("<img src='{}' alt=''>", *LOGO),
         ic_profile = icon!("profile"),
         ic_lock = icon!("lock"),
         ic_clear = icon!("clear-browsing-data"),
@@ -1742,7 +1751,7 @@ fn render_extensions(store: &Store, theme: &ThemePalette) -> String {
   </main>
 </div>"##,
         css = base_css(theme),
-        logo = LOGO,
+        logo = format_args!("<img src='{}' alt=''>", *LOGO),
         ic_extensions = icon!("extensions"),
         ic_settings = icon!("settings"),
         ic_back = icon!("back"),

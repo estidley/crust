@@ -546,14 +546,18 @@ pub fn force_collect() {
 }
 
 /// Collects garbage if more than `grown` bytes were allocated since the last collection, and
-/// says whether it did.
+/// more than a quarter of what that collection kept. Says whether it did.
 ///
 /// For threads that have nothing to do. Collections otherwise wait until enough was allocated,
 /// which may never happen once a thread is idle, so its garbage would stay.
+///
+/// A collection looks at everything that is alive. On a big page that takes longer than the
+/// work between two timers, so a fixed amount would leave time for nothing else.
 pub fn collect_when_idle(grown: usize) -> bool {
     BOA_GC.with(|current| {
         let mut gc = current.borrow_mut();
-        let due = gc.runtime.bytes_allocated > gc.runtime.kept.saturating_add(grown);
+        let kept = gc.runtime.kept;
+        let due = gc.runtime.bytes_allocated > kept.saturating_add(grown.max(kept / 4));
         if due {
             Collector::collect(&mut gc);
         }

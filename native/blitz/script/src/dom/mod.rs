@@ -101,7 +101,8 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         let state = ctx.state.borrow();
         let protos = state.protos();
         let node_data = doc.get_node(node_id).map(|node| &node.data);
-        let proto = match node_data {
+        let kind = node_data.and_then(|data| state.kinds.proto_of(data));
+        let proto = kind.cloned().unwrap_or_else(|| match node_data {
             Some(NodeData::Document(_)) => protos.document.clone(),
             Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => {
                 protos.element.clone()
@@ -110,7 +111,7 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
                 protos.character_data.clone()
             }
             None => protos.node.clone(),
-        };
+        });
         let is_body = matches!(
             node_data,
             Some(NodeData::Element(element))

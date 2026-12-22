@@ -105,6 +105,8 @@ The rules, for every agent:
       reopening closed tabs, ad blocking, forms and links. *Claude*
 - [x] WebAssembly, workers, IndexedDB, canvas, WebGL 1 and 2, shadow DOM, and video
       that Windows can play. *Claude*
+- [x] Every kind of element has the members it has in Chrome, and only those, which
+      the libraries that YouTube uses count on. *Claude*
 - [x] Questions that pages ask in a pop-up window (`alert`, `confirm`, `prompt`),
       and asking before a site may use permissions (`navigator.permissions`,
       `Notification.requestPermission`) via native Win32 dialogs
@@ -132,6 +134,9 @@ The rules, for every agent:
       of pages and pictures on disk.
 - [ ] Downloads, file uploads, printing, find in page, zoom, PDF files and
       viewing a page's source.
+- [ ] Parse big scripts faster. Crust needs 1 to 2 seconds for each megabyte, and the
+      window hangs meanwhile. YouTube has a script of 9.7 MB, so it takes about a
+      minute to show up. *Claude, working on it*
 - [ ] Video that scripts put together (MediaSource), which YouTube needs.
 - [ ] Protected video. Widevine is licensed by Google, so this may not be possible.
 - [ ] Sound from scripts (Web Audio), which games and music sites need.

@@ -64,3 +64,22 @@ mod miri {
         });
     }
 }
+
+#[test]
+fn idle_collections_wait_for_enough_garbage() {
+    use crate::{Gc, collect_when_idle, force_collect};
+
+    super::run_test(|| {
+        let kept: Vec<_> = (0..64).map(|_| Gc::new([0_u8; 1024])).collect();
+        force_collect();
+        let garbage = |count| (0..count).for_each(|_| drop(Gc::new([0_u8; 1024])));
+
+        garbage(8);
+        assert!(!collect_when_idle(0), "an eighth of what is alive is too little");
+        garbage(16);
+        assert!(!collect_when_idle(1 << 20), "it is less than what was asked for");
+        assert!(collect_when_idle(0));
+        assert!(!collect_when_idle(0));
+        drop(kept);
+    });
+}

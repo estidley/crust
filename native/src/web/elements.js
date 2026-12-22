@@ -441,6 +441,13 @@
     // --- Pictures and styles that have arrived -------------------------------
     const sizes = new Map();
     const loose = new Set();
+    // Which address an element has heard about, as others can load the same one later.
+    const heard = new WeakMap();
+    const tellOnce = (element, address, message) => {
+        if (heard.get(element) === address) return;
+        heard.set(element, address);
+        fire(element, message.ok ? "load" : "error");
+    };
     let news = [];
     const addressOf = (element) => resolve(element.getAttribute(element.localName === "link" ? "href" : "src") ?? "");
     // Pictures that ask other sites for permission are loaded on their own.
@@ -469,7 +476,8 @@
             const message = (asks && fresh.get(`asks ${address}`)) || (asks && !element.isConnected ? undefined : fresh.get(address));
             if (!message) continue;
             loose.delete(element);
-            fire(element, message.ok ? "load" : "error");
+            if (element.localName === "link") tellOnce(element, address, message);
+            else fire(element, message.ok ? "load" : "error");
         }
     };
     arrived = (message) => {

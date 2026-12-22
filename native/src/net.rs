@@ -765,6 +765,11 @@ impl NetProvider for Parts {
                 }
                 if first && let Some((postman, msg)) = news {
                     postman.say(msg);
+                } else if kind == "stylesheet"
+                    && let Some(postman) = &postman
+                {
+                    // Another link to the same styles wants to hear about them too.
+                    postman.say(Postman::styles(&address, cached.is_ok()));
                 }
                 return;
             }

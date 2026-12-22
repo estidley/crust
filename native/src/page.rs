@@ -1908,4 +1908,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_link_hears_once_that_its_styles_are_here() {
+        let news = crate::bridge::Postman::styles("https://example.com/a.css", true);
+        let step = |name: &str| {
+            format!(
+                "{{ const link = document.createElement('link'); \
+                 link.onload = () => log.push('{name}'); link.rel = 'stylesheet'; \
+                 link.href = 'https://example.com/a.css'; document.head.appendChild(link); \
+                 __crust_deliver('x', {news}); }}"
+            )
+        };
+        let said = after_frames(
+            "<head></head><body></body>",
+            &[&step("first"), &step("second")],
+        );
+        assert!(said[0].contains("\"first\""), "{said:?}");
+        assert!(said[1].contains("\"second\""), "{said:?}");
+    }
 }

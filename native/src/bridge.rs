@@ -130,6 +130,11 @@ impl Postman {
         json!({ "arrived": address, "ok": ok, "width": width, "height": height })
     }
 
+    /// What `news` says about styles that were here already.
+    pub fn styles(address: &str, ok: bool) -> Value {
+        json!({ "arrived": address, "ok": ok, "width": 0, "height": 0 })
+    }
+
     pub fn send(&self, mail: Mail) {
         // This only fails if the page is gone.
         let _ = self.letters.send(mail);

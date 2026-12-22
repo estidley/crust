@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## v0.1.4
 
 - Ctrl+F finds words on a page, counts them and marks them.
 - The address bar offers bookmarks and pages you know while you type. What you type stays on your
@@ -10,6 +10,15 @@
 - Pages hear when the window gets another size.
 - GitHub shows the commit messages and dates in its file lists. Scripts got the wrong `this` in
   arrow functions inside other arrow functions, which many sites use.
+- YouTube's player is complete: it fills the screen in fullscreen and has its autoplay switch.
+  Links to style sheets that were loaded before never got their `load` event.
+
+Known problems:
+
+- Heavy pages such as YouTube take 10 to 20 seconds until everything is there, and use about 1 GB.
+- Protected video (DRM) doesn't play yet.
+- There is no sandbox around pages yet, so think twice before signing in anywhere.
+- Downloads can't be paused. Printing, uploading files and extensions are missing.
 
 ## v0.1.3
 

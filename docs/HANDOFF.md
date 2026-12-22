@@ -4,7 +4,7 @@ Start here to pick up work on Crust. It says where things stand, how to work on
 them, and what comes next. [The design notes](DESIGN.md) explain why things are
 the way they are.
 
-*Last updated 21 December 2026.*
+*Last updated 22 December 2026.*
 
 ## Where things stand
 
@@ -78,6 +78,8 @@ The rules, for every agent:
 
 ### What's finished
 
+What's left is in [the overhaul plan](#the-overhaul-plan).
+
 - [x] One browser instead of two: the Chromium version, its installer and its tools
       are out of the repository, and the test tools compare with Google Chrome. *Claude*
 - [x] Script speed even with Chromium on the small speed test: 55 ms against 62. *Claude & Antigravity*
@@ -99,8 +101,6 @@ The rules, for every agent:
       / `BlitzModuleLoader::drop_unlinked()` + `boa_gc::force_collect()`, plus shared worker
       `FontContext` from PR #5 `share-source-text`, cherry-picked in `cc9eb5e`). *Grok & Antigravity*
 - [ ] A GitHub page with as little memory as Chromium: 229 MB against 224 MB (down from 271 MB). *Claude & Antigravity*
-- [ ] Faster scripts that use objects: calling methods and making objects take
-      100 to 200 times longer than in Chromium. See [below](#2-make-more-kinds-of-scripts-fast).
 
 ### Browser features that work
 
@@ -128,49 +128,167 @@ The rules, for every agent:
 - [x] `import.meta.url` and `import.meta.resolve` in ES modules
       (`native/blitz/script/src/runtime/modules.rs`, 7/7 parity with Chromium on
       `tools/compare/pages/import_meta.html` + unit test). *Antigravity, PR #13*
-- [x] Settings (`crust://settings`), `crust://extensions`, 3-dot menu, local profiles, themes, avatars, search engines, QR modal, keyboard shortcuts, and `docs/SETTINGS_SPEC.md` (verified with unit tests across `settings`, `qr`, `address`, and `internal` plus `compare.py` parity checks). *Grok & Antigravity, PR #3*
+- [x] Settings (`crust://settings`), `crust://extensions`, 3-dot menu, local profiles, themes, avatars, search engines, QR modal, keyboard shortcuts, and `docs/SETTINGS_SPEC.md`. Some of its settings and menu items have nothing behind them yet: see [phase 1](#phase-1-say-only-whats-true-and-get-youtube-to-show-its-pages) (verified with unit tests across `settings`, `qr`, `address`, and `internal` plus `compare.py` parity checks). *Grok & Antigravity, PR #3*
 - [x] A Shields-style panel and settings for the ad blocker (toast SVG toolbar button + badge, Shields pop-down, per-site UP/DOWN, host-level HTTPS upgrade with HTTP fallback, script/cookie/fingerprinting controls with localhost default exemption, Rust-side DOM element picker, global Shields settings in `crust://settings#shields`, verified with unit tests and `compare.py` parity checks). *Grok & Antigravity, PR #4*
 
-### Still needed for a complete browser, most important first
+### The overhaul plan
 
-- [ ] Each page in a process of its own, so that a crash or a hang only takes its
-      tab. Needed before anyone signs in to anything with Crust.
-- [ ] Follow each site's content security policy, and keep pages in a sandbox.
-- [ ] Keep cookies, `localStorage` and IndexedDB after closing, and keep a cache
-      of pages and pictures on disk.
-- [ ] Downloads, file uploads, printing, find in page, zoom, PDF files and
-      viewing a page's source.
-- [ ] Make YouTube's search page usable. Its scripts ask for the computed style of one
-      element after another, and every question makes Crust work out styles and layout
-      again, so the window hangs for a minute or more. The home page answers after
-      about 14 seconds. *Claude, working on it*
-- [ ] Read big scripts faster still. YouTube's main script of 9.7 MB takes about
-      4 seconds, and the window hangs meanwhile. No single cause is left: the parser
-      and the passes that check and analyze its result share the time.
-- [ ] Video that scripts put together (MediaSource), which YouTube needs.
-- [ ] Protected video. Widevine is licensed by Google, so this may not be possible.
-- [ ] Sound from scripts (Web Audio), which games and music sites need.
-- [ ] Service workers, working offline, and notifications.
-- [ ] Shared memory, message channels, `BroadcastChannel` and shared workers.
+Written on 22 December 2026, after going through the code and comparing Crust with
+Chrome member by member. It replaces the list "Still needed for a complete browser".
+Work goes from the top down, because later phases build on earlier ones. A phase is
+finished when its "Done when" line is true, not when its boxes look full.
+
+**What the check found**
+
+- Pages in Crust find 38,221 of the 107,625 names that Chrome's objects have
+  (35.5%). The number sounds worse than it is: a member that every element lacks counts
+  once for every kind of element. SVG, events, sound and video calls are the
+  largest groups after the elements.
+- Several menu items and settings only look finished. They are listed in phase 1,
+  because a browser that says it did something it didn't do is worse than one that
+  can't do it.
+- Pages, their scripts and the window share one process and mostly one thread. That
+  is behind three problems at once: a busy page freezes the window, a crash takes
+  every tab, and a page isn't kept away from the others.
+
+#### Phase 1: Say only what's true, and get YouTube to show its pages
+
+Done when: no control in Crust pretends, and YouTube's home, search and video pages
+show their content.
+
+- [ ] YouTube's search results show, and the page answers within 15 seconds.
+      *Claude, branch `chrome-look`*
+- [ ] YouTube's video pages show everything around the video. *Claude, branch `chrome-look`*
+- [ ] Saved passwords are encrypted with the Windows account (DPAPI).
+      *Claude, branch `chrome-look`*
+- [ ] Menu items that do nothing yet are gray and say so: Print, Save page as,
+      Reading mode, Find, Cast, Developer tools. *Claude, branch `chrome-look`*
+- [ ] Settings that nothing reads are gray and say so: third-party cookies, Do Not
+      Track, HTTPS-First and the blocker switch under Privacy (Shields has the working
+      ones), Memory Saver, preloading, worker threads, font size, "ask where to save",
+      all of Accessibility, background apps, graphics acceleration and
+      notifications. *Claude, branch `chrome-look`*
+- [ ] The extensions page says that extensions don't run yet. It keeps a list, and
+      nothing loads them. *Claude, branch `chrome-look`*
+- [ ] "Delete browsing data" also clears cookies and what sites saved.
+- [ ] The task manager shows real memory and processor use for each tab.
+
+#### Phase 2: Safe enough to sign in
+
+Done when: a page that crashes or hangs loses only its own tab, and you are still
+signed in after a restart.
+
+- [ ] **A process for each site.** This is the largest change, and everything after it
+      gets easier. Try first, before building it out: a page process that draws into a
+      child window of its own, so that nothing has to be copied between processes. Only
+      visible tabs should keep a graphics device, because each one costs about 60 MB.
+      Measure memory with 1, 5 and 20 tabs against Chrome before deciding.
+- [ ] The window never waits for a page: opening, closing and switching tabs stay
+      instant while a page reads 10 MB of script. (Follows from the item above.)
+- [ ] Page processes run in a sandbox (AppContainer) without access to files.
+- [ ] Cookies, `localStorage` and IndexedDB stay after closing. Cookies are encrypted
+      with the Windows account, and incognito windows keep nothing.
+- [ ] Content security policy, `X-Frame-Options`, and `sandbox` on frames.
+- [ ] Requests to another site that ask for cookies (`credentials: "include"`) follow
+      the same rules as in Chrome. `behave.html` shows today's difference.
+- [ ] A clear page for certificate errors, sites that can't be reached and crashes.
+- [ ] Try real sign-ins: GitHub, Google, Discord, Reddit. Google turns away browsers it
+      doesn't know, so find out early whether Crust is one of them.
+
+#### Phase 3: What people do every day
+
+Done when: a week of normal browsing never needs another browser, video aside.
+
+- [ ] Downloads: save files, show progress, pause, resume, and warn about programs.
+      Nothing gets downloaded today.
+- [ ] Choosing files to upload, and dropping files on a page.
+- [ ] Right-click menus for pages, links, pictures, text and tabs. There are none yet.
+- [ ] Find on the page, with a count and marks. The bar is there and doesn't search.
+- [ ] Writing in rich text fields (`contenteditable`), and selections that scripts can
+      read and change (`Selection`, `Range`). Mail, chat and document sites need them.
+- [ ] Fullscreen for pages. The window itself can do it already.
+- [ ] Zoom without loading the page again, remembered for each site.
+- [ ] A cache on disk for pages, scripts and pictures.
+- [ ] Printing, saving a page for real, viewing its source, and PDF files.
+- [ ] Dark mode: pages always hear "light" now (`native/src/web/browser.js`,
+      `native/src/window.rs`).
+- [ ] Dragging tabs to reorder them and into windows of their own. Real tab groups with
+      names and colors. Today a group is only a dot.
+- [ ] Passwords and autofill that fill in forms and offer to save.
+
+#### Phase 4: Video and sound
+
+Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in step.
+
+- [ ] Video that scripts put together (`MediaSource`), decoded by Windows on the
+      graphics card. YouTube needs it for every video.
+- [ ] Quality that changes while playing, seeking, captions, and the keyboard's media keys.
+- [ ] Sound from scripts (Web Audio), for games and music sites.
+- [ ] Picture-in-picture.
+- [ ] Protected video. Widevine is licensed by Google. Without a license, Netflix and
+      similar sites won't play, and Crust says so.
+
+#### Phase 5: Speed
+
+Done when: heavy scripts take at most three times as long as in Chrome (29 times
+today), and the first page shows as soon as in Chrome (twice as late today).
+
+- [ ] Compile whole functions that use objects. Method calls and new objects take 100 to
+      200 times as long as in Chrome. See [below](#2-make-more-kinds-of-scripts-fast).
+- [ ] Read scripts away from the thread that draws, and keep compiled scripts on disk
+      for the next visit. YouTube's main script of 9.7 MB takes about 4 seconds.
+- [ ] Work out styles only for what changed, not for the whole page.
+- [ ] Load pages in the right order, and start on scripts and styles while the page is
+      still arriving.
+- [ ] Scroll and animate without waiting for scripts.
+- [ ] Put idle tabs to sleep, for real this time ("Memory Saver").
+- [ ] A GitHub page in as little memory as Chrome: 229 MB against 224.
+
+#### Phase 6: What websites expect
+
+Done when: the comparison with Chrome passes 98% of its web standards checks (91.7%
+today, Chrome 99.2%). `python compare.py surface` lists every missing name.
+
+- [ ] `Element.animate()`, `getAnimations()`, and events for CSS animations.
+- [ ] Streams (`ReadableStream` and the rest), compression streams, and `EventSource`.
+- [ ] Message channels, `BroadcastChannel`, shared workers and shared memory.
+- [ ] Service workers, `caches`, working offline, and notifications.
+- [ ] SVG elements with their real members, such as `getBBox`.
+- [ ] Popovers, dialogs, form checks and the newer input types.
+- [ ] Game controllers, pointer lock, and WebGPU.
+- [ ] WebGL compressed textures, and drivers without OpenGL ES 3.
 - [ ] Camera, microphone and video calls (WebRTC).
-- [ ] Fullscreen, picture-in-picture, game controllers and pointer lock.
-- [ ] WebGPU, compressed textures, and WebGL on drivers without OpenGL ES 3.
-- [ ] Extensions, from the Chrome Web Store too. Test 1Password first.
-- [ ] Passwords and autofill.
-- [ ] Developer tools.
-- [ ] Screen readers, and spell checking.
-- [ ] Tell pages when Windows is in dark mode. They always hear "light" now
-      (`native/src/web/browser.js`, `native/src/window.rs`).
-- [ ] Requests to another site that ask for cookies (`credentials: "include"`).
-      Crust leaves the cookies out and hands over the answer. Chrome sends them, and
-      refuses the answer unless the other site allows it. `behave.html` shows both.
-- [ ] Split screen, and putting idle tabs to sleep.
-- [ ] Being the default browser. Starting with Windows works, from the settings.
-- [ ] An installer and updates. The ones for the Chromium version, in Rust, are in
-      `crates/installer` at commit `256cf22` and could be a start. Signed programs
-      need a certificate from the owner.
-- [ ] Keep filter lists up to date. Ask before shipping lists made by others.
+- [ ] Lists of elements have types of their own. They are plain arrays now.
+
+#### Phase 7: A complete product
+
+Done when: someone who has never built Crust can install it, use it and get updates.
+
+- [ ] Extensions. Start with content scripts, storage, tabs and messaging, and test with
+      1Password first.
+- [ ] Split screen, and vertical tabs that match the rest.
+- [ ] Developer tools: console, elements and network come first.
+- [ ] An installer, updates, and being the default browser. The installer of the Chromium
+      version, in Rust, is in `crates/installer` at commit `256cf22` and could be a start.
+- [ ] Menus, pop-ups, hover and settings compared with Chrome side by side. Tabs, the
+      address bar and the toolbar are done.
+- [ ] Browser games that start from a new tab.
+- [ ] Screen readers and spell checking.
+- [ ] Filter lists that stay up to date.
 - [ ] Sync, last, and only if wanted.
+
+**Changes to how Crust is built**, which the phases need:
+
+- [ ] Split `native/src/window.rs` (1,870 lines in one component) into tabs, toolbar,
+      menu and dialogs before phase 3, so that two agents can work on it.
+- [ ] Settings are described in one table that makes the page, saves them and says what
+      reads them. A test fails when nothing reads a setting. That keeps phase 1 true.
+- [ ] A test page for each site that matters (YouTube, GitHub, Wikipedia, Reddit), run
+      before every release: it shows content, answers in time, and has no script errors.
+
+**Only the owner can decide or get these:** a certificate to sign programs, a license
+for Crust itself, permission to ship filter lists made by others, a Widevine license, and
+the billing block that keeps GitHub's automatic checks from running.
 
 ## Find your way around
 

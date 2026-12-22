@@ -11,6 +11,7 @@ use blitz_traits::{
     navigation::{NavigationOptions, NavigationTarget},
     time::Timestamp,
 };
+use keyboard_types::Modifiers;
 use markup5ever::local_name;
 use style::values::computed::{Overflow, TouchAction, UserSelect};
 use style_dom::ElementState;
@@ -626,6 +627,34 @@ pub(crate) fn handle_pointerup(
     }
 }
 
+/// The middle button opens links in a new tab.
+pub(crate) fn handle_aux_click(
+    doc: &mut BaseDocument,
+    target: NodeId,
+    event: &BlitzPointerEvent,
+) {
+    if event.button != MouseEventButton::Auxiliary {
+        return;
+    }
+    let mut next = Some(target);
+    while let Some(node) = next.and_then(|id| doc.get_node(id)) {
+        next = node.parent;
+        let Some(el) = node.element_data() else {
+            continue;
+        };
+        if el.name.local == local_name!("a")
+            && let Some(href) = el.attr(local_name!("href"))
+        {
+            if let Some(url) = doc.url.resolve_relative(href) {
+                let options = NavigationOptions::new(url, None, doc.id());
+                let options = options.with_target(NavigationTarget::Blank);
+                doc.navigation_provider.navigate_to(options);
+            }
+            return;
+        }
+    }
+}
+
 pub(crate) fn handle_click(
     doc: &mut BaseDocument,
     target: NodeId,
@@ -766,10 +795,13 @@ pub(crate) fn handle_click(
                 }
                 local_name!("a") => {
                     if let Some(href) = el.attr(local_name!("href")).map(str::to_string) {
-                        let target = el
-                            .attr(local_name!("target"))
-                            .map(NavigationTarget::from_attr)
-                            .unwrap_or_default();
+                        let target = if event.mods.contains(Modifiers::CONTROL) {
+                            NavigationTarget::Blank
+                        } else {
+                            el.attr(local_name!("target"))
+                                .map(NavigationTarget::from_attr)
+                                .unwrap_or_default()
+                        };
                         if let Some(url) = doc.url.resolve_relative(&href) {
                             // If the link only differs from the current document URL by its
                             // fragment (this includes links whose href is just `#fragment`),

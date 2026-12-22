@@ -2,6 +2,7 @@
 
 use crate::settings::SearchSettings;
 use blitz_traits::net::Url;
+use std::path::Path;
 
 pub const NEW_TAB: &str = "crust:new-tab";
 pub const HISTORY: &str = "crust:history";
@@ -51,6 +52,14 @@ pub fn read_with_search(text: &str, search: &SearchSettings) -> Url {
     Url::parse(&query_url).unwrap_or_else(|_| own(NEW_TAB))
 }
 
+/// Reads what another program wants Crust to open: an address, or a file on this computer.
+pub fn given(text: &str, search: &SearchSettings) -> Url {
+    let path = Path::new(text);
+    let file = path.is_absolute().then(|| Url::from_file_path(path).ok());
+    file.flatten()
+        .unwrap_or_else(|| read_with_search(text, search))
+}
+
 /// Whether a page may send you to `to`. Websites can't open files on this
 /// computer or Crust's own pages.
 pub fn may_open(from: &Url, to: &Url) -> bool {
@@ -70,6 +79,15 @@ fn starts_with(text: &str, start: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_programs_can_open_files() {
+        let search = SearchSettings::default();
+        let file = given(r"C:\some folder\page.html", &search);
+        assert_eq!(file.as_str(), "file:///C:/some%20folder/page.html");
+        let site = given("https://example.com/a?b", &search);
+        assert_eq!(site.as_str(), "https://example.com/a?b");
+    }
 
     #[test]
     fn reads_addresses() {

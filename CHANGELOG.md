@@ -1,5 +1,14 @@
 # Changes
 
+## Unreleased
+
+- You stay signed in after closing Crust: cookies and what sites save with `localStorage` are kept,
+  encrypted with your Windows account. Incognito windows keep nothing. "Delete browsing data" now
+  deletes both.
+- Crust can be made the default browser in Windows' settings, once it is installed under
+  `%LOCALAPPDATA%\Programs`. It opens files and several addresses from the command line, too.
+- Middle-click and Ctrl+click open links in a background tab.
+
 ## v0.1.2
 
 - The window no longer freezes while pages load. Each page runs on a thread of its

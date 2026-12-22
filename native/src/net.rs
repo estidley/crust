@@ -3,8 +3,10 @@
 use crate::asks::latin1;
 use crate::bridge::Postman;
 use crate::cookies::Cookies;
+use crate::database;
 use crate::page::{Order, Orders};
 use crate::shields::Shields;
+use crate::storage::Storage;
 use blitz_traits::net::{Body, Bytes, Method, NetHandler, NetProvider, NetWaker, Request, Url};
 use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ScriptFetcher};
 use data_url::DataUrl;
@@ -14,6 +16,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use std::{fmt, fs, io};
@@ -128,8 +131,7 @@ pub struct Net {
     sites: Mutex<HashMap<String, Arc<Semaphore>>>,
     /// The first page, which starts loading before the window is there.
     early: Mutex<Option<Early>>,
-    /// What sites saved with `localStorage`, until Crust closes.
-    storage: Mutex<HashMap<String, String>>,
+    pub storage: Arc<Storage>,
     /// Hosts (`host` or `host:port`) whose HTTPS upgrade failed and fell back to HTTP.
     no_upgrade_hosts: Mutex<HashSet<String>>,
 }
@@ -143,13 +145,33 @@ fn upgrade_host_key(url: &Url) -> Option<String> {
 }
 
 impl Net {
-    pub fn new(runtime: Handle, waker: Arc<dyn NetWaker>, shields: Arc<Shields>) -> Arc<Self> {
+    /// `folder` is where cookies are kept, unless nothing is.
+    pub fn new(
+        runtime: Handle,
+        waker: Arc<dyn NetWaker>,
+        shields: Arc<Shields>,
+        folder: Option<&Path>,
+    ) -> Arc<Self> {
         let client = || {
             Client::builder()
                 .user_agent(USER_AGENT)
                 .connect_timeout(Duration::from_secs(15))
         };
-        let cookies = Arc::new(Cookies::default());
+        let cookies = Arc::new(Cookies::open(folder));
+        let storage = Arc::new(Storage::open(folder));
+        let kept = (Arc::clone(&cookies), Arc::clone(&storage));
+        if folder.is_some() {
+            // Its own thread, because closing Crust would wait for one of the runtime's.
+            let saving = std::thread::Builder::new().name("saving".to_owned());
+            let saving = saving.spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    kept.0.save();
+                    kept.1.save();
+                }
+            });
+            saving.expect("Windows can start threads");
+        }
         let stay = Policy::custom(|step| {
             let before = step.previous();
             let last = before.last();
@@ -187,7 +209,7 @@ impl Net {
             orders: Mutex::default(),
             sites: Mutex::default(),
             early: Mutex::default(),
-            storage: Mutex::default(),
+            storage,
             no_upgrade_hosts: Mutex::default(),
         })
     }
@@ -213,18 +235,18 @@ impl Net {
         self.shields.total_blocked()
     }
 
-    /// What a site's scripts saved, as JSON.
-    pub fn saved_by(&self, site: &str) -> String {
-        let storage = self.storage.lock().expect("no panics while held");
-        storage
-            .get(site)
-            .cloned()
-            .unwrap_or_else(|| "{}".to_owned())
+    /// Writes down cookies and what sites saved.
+    pub fn save(&self) {
+        self.cookies.save();
+        self.storage.save();
     }
 
-    pub fn save_for(&self, site: &str, items: String) {
-        let mut storage = self.storage.lock().expect("no panics while held");
-        storage.insert(site.to_owned(), items);
+    /// Forgets cookies and everything sites saved.
+    pub fn forget_sites(&self) {
+        self.cookies.clear();
+        self.storage.clear();
+        database::clear();
+        self.save();
     }
 
     /// Style rules that hide what is left of ads on `page`.

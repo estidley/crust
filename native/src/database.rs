@@ -242,6 +242,31 @@ fn visitor(context: &mut Context) -> Rc<Visitor> {
     visitor
 }
 
+/// Empties every database. Pages that have one open can go on with an empty one.
+pub fn clear() {
+    let mut shelf = shelf();
+    let shelf = &mut *shelf;
+    shelf.databases.retain(|_, database| {
+        for table in database.tables.values_mut() {
+            table.records.clear();
+        }
+        for index in database.indexes.values_mut() {
+            index.clear();
+        }
+        database.connections > 0
+    });
+    // Nor may a transaction that fails bring anything back.
+    for change in shelf.running.values_mut().flat_map(|one| &mut one.undo) {
+        match change {
+            Undo::Record(_, _, old) => *old = None,
+            Undo::Table(_, Some(table)) => table.records.clear(),
+            Undo::Index(_, Some(index)) => index.clear(),
+            _ => {}
+        }
+    }
+    shelf.sizes.clear();
+}
+
 fn shelf() -> MutexGuard<'static, Shelf> {
     SHELF.lock().expect("no panics while held")
 }

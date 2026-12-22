@@ -636,7 +636,7 @@ pub struct PasswordEntry {
 }
 
 /// Keeps a text in `settings.json` so that only this Windows account can read it.
-mod sealed {
+pub mod sealed {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use serde::{Deserialize as _, Deserializer, Serializer, ser::Error as _};
 
@@ -666,7 +666,7 @@ mod sealed {
     }
 
     #[cfg(target_os = "windows")]
-    fn turn(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+    pub fn turn(data: &[u8], seal: bool) -> Option<Vec<u8>> {
         use std::ptr::{null, null_mut};
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Cryptography::{
@@ -700,7 +700,7 @@ mod sealed {
     }
 
     #[cfg(not(target_os = "windows"))]
-    fn turn(_: &[u8], _: bool) -> Option<Vec<u8>> {
+    pub fn turn(_: &[u8], _: bool) -> Option<Vec<u8>> {
         None
     }
 }
@@ -1113,7 +1113,7 @@ pub fn open_windows_proxy_settings() {
 /// Opens Windows Default Apps settings (`ms-settings:defaultapps`).
 pub fn open_windows_default_apps() {
     #[cfg(target_os = "windows")]
-    shell_open_uri("ms-settings:defaultapps");
+    shell_open_uri("ms-settings:defaultapps?registeredAppUser=Crust");
 }
 
 /// Checks GitHub Releases for the latest Crust version using pure-Rust TLS.

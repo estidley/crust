@@ -14,7 +14,7 @@ pub(crate) use ime::ImeComposition;
 use keyboard::{KeyboardOrTextInputEvent, handle_before_input_event, handle_key_or_input_event};
 pub(crate) use pointer::DragMode;
 use pointer::{
-    handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
+    handle_aux_click, handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
 };
 pub(crate) use queue::EventQueue;
 pub(crate) use wheel::WheelGesture;
@@ -362,7 +362,8 @@ pub(crate) fn handle_dom_event(
         DomEventData::ContextMenu(_) => {
             // TODO: Open context menu
         }
-        DomEventData::AuxClick(_) | DomEventData::DoubleClick(_) => {
+        DomEventData::AuxClick(event) => handle_aux_click(doc, target_node_id, event),
+        DomEventData::DoubleClick(_) => {
             // Do nothing (no default action)
         }
         DomEventData::GotPointerCapture(_) | DomEventData::LostPointerCapture(_) => {

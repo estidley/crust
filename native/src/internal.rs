@@ -77,6 +77,8 @@ pub struct InternalReply {
     pub html: String,
     pub canonical_url: Option<String>,
     pub chrome_changed: bool,
+    /// Whether cookies and what sites saved have to go.
+    pub forget_sites: bool,
 }
 
 /// Renders an internal `crust:` page or applies a `crust:action` mutation and renders the target page.
@@ -98,6 +100,7 @@ pub async fn handle(
                 html,
                 canonical_url: Some(SETTINGS.to_owned()),
                 chrome_changed: false,
+                forget_sites: false,
             };
         }
         let (target, changed) = apply_action(&params, store, shelves, shields).await;
@@ -110,6 +113,9 @@ pub async fn handle(
             html,
             canonical_url: Some(target_url.to_string()),
             chrome_changed: changed,
+            forget_sites: params
+                .get("op")
+                .is_some_and(|op| op == "clear_browsing_data"),
         };
     }
 
@@ -118,6 +124,7 @@ pub async fn handle(
         html,
         canonical_url: None,
         chrome_changed: false,
+        forget_sites: false,
     }
 }
 
@@ -361,7 +368,7 @@ async fn apply_action(
                 s.downloads_log.clear();
                 s.startup.last_session_urls.clear();
             });
-            store.set_notice("Cleared browsing history and local download log.");
+            store.set_notice("Deleted browsing history, cookies and what sites saved.");
         }
 
         // ---- Appearance ----
@@ -1316,8 +1323,7 @@ fn render_settings(
       <h2>Default browser</h2>
       <div class="card">
         <div class="row">
-          <div><strong>Make Crust your default browser</strong><div class="muted">Opens Windows Default Apps so you can assign HTTP/HTTPS links to Crust</div></div>
-          <a class="btn primary" href="crust:action?op=open_default_apps&ret=crust:settings%23default-browser&csrf={csrf}">Make default</a>
+          {default_browser}
         </div>
       </div>
     </section>
@@ -1561,6 +1567,7 @@ box.addEventListener("input", () => {{
         su_spec = checked(s.startup.mode == StartupMode::SpecificPages),
         specific_pages = escape(&specific_pages),
         su_win = checked(s.startup.launch_on_windows_startup),
+        default_browser = default_browser_row(csrf),
         dl_loc = escape(&s.downloads.location),
         dl_ask = checked(s.downloads.ask_where_to_save),
         dl_show = checked(s.downloads.show_when_done),
@@ -1733,6 +1740,16 @@ fn render_downloads(store: &Store, theme: &ThemePalette) -> String {
         loc = escape(&s.downloads.location),
         rows = rows,
         csrf = csrf,
+    )
+}
+
+fn default_browser_row(csrf: &str) -> String {
+    if crate::os::is_default_browser() {
+        return "<div><strong>Crust is your default browser</strong></div>".to_owned();
+    }
+    format!(
+        r#"<div><strong>Make Crust your default browser</strong><div class="muted">Opens Windows' settings, where you can choose the installed Crust</div></div>
+          <a class="btn primary" href="crust:action?op=open_default_apps&ret=crust:settings%23default-browser&csrf={csrf}">Make default</a>"#
     )
 }
 

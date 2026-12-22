@@ -15,12 +15,14 @@ mod internal;
 mod media;
 mod memory;
 mod net;
+mod os;
 mod page;
 mod pane;
 mod qr;
 mod settings;
 mod shelf;
 mod shields;
+mod storage;
 mod tools;
 mod wasm;
 mod window;
@@ -58,7 +60,7 @@ const GRAPHICS: &str = "WGPU_BACKEND";
 
 /// The page to open first, if one was given.
 #[derive(Clone)]
-pub struct First(Option<Url>);
+pub struct First(Vec<Url>);
 
 /// Whether this window was launched in Incognito mode.
 #[derive(Clone, Copy)]
@@ -96,7 +98,8 @@ fn main() {
     let runtime = Runtime::new().expect("Windows can start threads");
     let _inside = runtime.enter();
 
-    let incognito = env::args().any(|arg| arg == "--incognito");
+    let options = || env::args().take_while(|arg| arg != "--");
+    let incognito = options().any(|arg| arg == "--incognito");
     let folder = profile();
     if let Some(folder) = &folder {
         // Without it Crust still works, it just forgets.
@@ -104,8 +107,9 @@ fn main() {
     }
     let store = Arc::new(Store::open(folder.as_deref()));
     let search = store.settings().search;
-    let first = env::args().skip(1).find(|arg| !arg.starts_with("--"));
-    let first = First(first.map(|text| address::read_with_search(&text, &search)));
+    os::register_if_installed();
+    let first = pages(env::args().skip(1));
+    let first = First(first.map(|text| address::given(&text, &search)).collect());
 
     let events = create_default_event_loop();
     let (proxy, queue) = BlitzShellProxy::new(events.create_proxy());
@@ -115,8 +119,10 @@ fn main() {
         runtime.handle().clone(),
         Arc::new(proxy.clone()),
         Arc::clone(&shields),
+        folder.as_deref().filter(|_| !incognito),
     );
-    if let First(Some(url)) = &first {
+    let kept = Arc::clone(&net);
+    for url in &first.0 {
         // The window takes longer to open than most pages take to arrive.
         net.visit_early(url);
     }
@@ -162,7 +168,20 @@ fn main() {
         .with_decorations(false);
     let config = WindowConfig::with_attributes(Box::new(document), painter, looks);
     let app = App::new(proxy, queue, config);
-    events.run_app(Box::new(app)).expect("the window can open");
+    let end = events.run_app(Box::new(app));
+    kept.save();
+    end.expect("the window can open");
+}
+
+/// What Crust was asked to open. After `--`, nothing is an option any more, so that links can't
+/// pass for one.
+fn pages(args: impl Iterator<Item = String>) -> impl Iterator<Item = String> {
+    let mut only_pages = false;
+    args.filter(move |arg| {
+        let was = only_pages;
+        only_pages |= arg == "--";
+        was || !arg.starts_with("--")
+    })
 }
 
 /// Graphics drivers bring Vulkan along, so almost every computer has it.
@@ -173,7 +192,8 @@ fn has_vulkan() -> bool {
 
 /// Where Crust saves things: `--user-data-dir` if given, otherwise the usual place.
 fn profile() -> Option<PathBuf> {
-    let chosen = env::args().find_map(|arg| {
+    let mut options = env::args().take_while(|arg| arg != "--");
+    let chosen = options.find_map(|arg| {
         arg.strip_prefix("--user-data-dir=")
             .map(|path| PathBuf::from(path.trim_matches('"')))
     });
@@ -184,4 +204,16 @@ fn profile() -> Option<PathBuf> {
 
 fn icon() -> Option<Icon> {
     WinIcon::from_resource(ICON, None).ok().map(Icon::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_cannot_pass_for_options() {
+        let args = ["--incognito", "a", "--", "b", "--user-data-dir=c"];
+        let pages: Vec<_> = pages(args.map(str::to_owned).into_iter()).collect();
+        assert_eq!(pages, ["a", "b", "--user-data-dir=c"]);
+    }
 }

@@ -171,7 +171,7 @@ show their content.
       nothing loads them. *Claude*
 - [x] The bookmarks bar has icons and looks like Chrome's, and a click in the address
       bar selects all of it. Folders, dragging and tooltips are missing. *Claude*
-- [ ] "Delete browsing data" also clears cookies and what sites saved.
+- [x] "Delete browsing data" also clears cookies and what sites saved. *Claude*
 - [ ] The task manager shows real memory and processor use for each tab.
 
 #### Phase 2: Safe enough to sign in
@@ -191,8 +191,9 @@ signed in after a restart.
 - [x] A page that crashes only loses its own tab. *Claude*
 - [ ] Page processes run in a sandbox (AppContainer) without access to files. Pages have
       no way to files or programs today, but nothing stops a bug that gives them one. *Claude*
-- [ ] Cookies, `localStorage` and IndexedDB stay after closing. Cookies are encrypted
-      with the Windows account, and incognito windows keep nothing.
+- [x] Cookies and `localStorage` stay after closing (`native/src/cookies.rs`,
+      `storage.rs`), encrypted with the Windows account. Incognito windows keep nothing. *Claude*
+- [ ] IndexedDB stays after closing, too.
 - [ ] Content security policy, `X-Frame-Options`, and `sandbox` on frames.
 - [ ] Requests to another site that ask for cookies (`credentials: "include"`) follow
       the same rules as in Chrome. `behave.html` shows today's difference.
@@ -279,7 +280,8 @@ Done when: someone who has never built Crust can install it, use it and get upda
       1Password first.
 - [ ] Split screen, and vertical tabs that match the rest.
 - [ ] Developer tools: console, elements and network come first.
-- [ ] An installer, updates, and being the default browser. The installer of the Chromium
+- [x] Crust can be chosen as the default browser (`native/src/os.rs`). *Claude*
+- [ ] An installer and updates. The installer of the Chromium
       version, in Rust, is in `crates/installer` at commit `256cf22` and could be a start.
 - [ ] Menus, pop-ups, hover and settings compared with Chrome side by side. Tabs, the
       address bar and the toolbar are done.

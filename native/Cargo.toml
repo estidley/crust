@@ -26,7 +26,7 @@ boa_engine = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340f
 boa_gc = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
 bytes = "1"
 color = "0.3"
-cookie_store = { version = "0.22", default-features = false }
+cookie_store = { version = "0.22", default-features = false, features = ["serde_json"] }
 crust-blocker = { path = "../crates/blocker" }
 data-url = "0.3"
 dioxus-native = { git = "https://github.com/DioxusLabs/blitz", rev = "ebcb06aa271e848712c136421a0d0390d4034de1", default-features = false, features = ["html", "prelude", "scrollbars", "svg", "system-fonts", "text-transform-icu", "vello", "woff"] }

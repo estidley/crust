@@ -12,18 +12,19 @@ use blitz_dom::{
     Namespace, NodeId, QualName, StyleThreading, UserAgentStylesheet,
 };
 use blitz_html::HtmlProvider;
-use blitz_traits::events::{UiEvent, UiEventData};
+use blitz_traits::events::{MouseEventButton, UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider, NavigationTarget};
 use blitz_traits::net::{Body, Method, Request, Url};
 use blitz_traits::shell::{ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
 use blitz_vibey_script::ScriptDocument;
 use dioxus_native::SubDocumentAttr;
+use dioxus_native::prelude::Modifiers;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::task::Context;
 use std::time::{Duration, Instant};
@@ -88,6 +89,8 @@ pub enum Order {
         options: NavigationOptions,
         /// Take the place of this page, instead of coming after it.
         replace: bool,
+        /// Open it in a tab that stays in the background.
+        behind: bool,
     },
     Step(isize),
     /// The page shows something else now, without loading.
@@ -173,6 +176,7 @@ struct Links {
     orders: Orders,
     tab: u64,
     page: Url,
+    behind: Arc<AtomicBool>,
 }
 
 impl NavigationProvider for Links {
@@ -185,6 +189,7 @@ impl NavigationProvider for Links {
                 from,
                 options,
                 replace: false,
+                behind: self.behind.load(Ordering::Relaxed),
             },
         ));
     }
@@ -260,6 +265,9 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
             around.net.stopped(),
         )
         .await;
+        if reply.forget_sites {
+            around.net.forget_sites();
+        }
         if reply.chrome_changed {
             let _ = around.orders.0.send((around.tab, Order::RefreshChrome));
         }
@@ -301,10 +309,12 @@ async fn build(
         turn,
         ..
     } = around;
+    let behind = Arc::new(AtomicBool::new(false));
     let links = Links {
         orders: orders.clone(),
         tab,
         page: url.clone(),
+        behind: Arc::clone(&behind),
     };
     let mailbox = Mailbox::new(fonts.clone());
     let parts = Parts::new(
@@ -363,7 +373,7 @@ async fn build(
     }
 
     let site = url.origin().ascii_serialization();
-    let saved = net.saved_by(&site);
+    let (saved, saved_since) = net.storage.saved_by(&site);
     let scripts = Scripts {
         net: Arc::clone(&net),
         page: url.clone(),
@@ -414,10 +424,12 @@ async fn build(
 
     let mut page = Page {
         script,
+        behind,
         net,
         picker,
         highlighted: None,
         site,
+        saved_since,
         url: url.clone(),
         mailbox,
         deliver_token,
@@ -544,10 +556,14 @@ fn module_names(script: &ScriptDocument, page: &Url) -> HashMap<String, Url> {
 /// A page with its scripts, and Crust listening to what they do.
 pub struct Page {
     script: ScriptDocument,
+    /// Whether links open in tabs in the background, because of how they were clicked.
+    behind: Arc<AtomicBool>,
     net: Arc<Net>,
     picker: Arc<Picker>,
     highlighted: Option<NodeId>,
     site: String,
+    /// For saving things in its name.
+    saved_since: usize,
     url: Url,
     mailbox: Mailbox,
     deliver_token: String,
@@ -621,7 +637,8 @@ impl Page {
                 // Written again, because it ends up inside a script of ours.
                 let text = serde_json::to_string(&items).expect("text always fits in JSON");
                 if text.len() <= MOST_SAVED {
-                    self.net.save_for(&self.site, text);
+                    let storage = &self.net.storage;
+                    storage.save_for(&self.site, text, self.saved_since);
                 }
                 return;
             }
@@ -652,6 +669,7 @@ impl Page {
                     from,
                     options,
                     replace,
+                    behind: false,
                 }
             }
             Wish::Step { by } => Order::Step(by),
@@ -715,6 +733,12 @@ impl Document for Page {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
+        if let UiEventData::PointerDown(press) | UiEventData::PointerUp(press) = &event.data {
+            let beside = press.mods.contains(Modifiers::CONTROL)
+                || press.button == MouseEventButton::Auxiliary;
+            let behind = beside && !press.mods.contains(Modifiers::SHIFT);
+            self.behind.store(behind, Ordering::Relaxed);
+        }
         if self.picker.is_active(self.tab) {
             match &event.data {
                 UiEventData::PointerMove(ptr) => {
@@ -1230,7 +1254,7 @@ mod tests {
                     requestAnimationFrame(ran('frame')); setTimeout(ran('soon')); \
                     setTimeout(ran('later'), 5)";
         let mut script = page_with("", code);
-        let mut wait = |script: &mut ScriptDocument| {
+        let wait = |script: &mut ScriptDocument| {
             std::thread::sleep(Duration::from_millis(40));
             script.poll(None);
             asked(script, "document.ran.join() + '.'")

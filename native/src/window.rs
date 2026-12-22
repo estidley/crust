@@ -579,17 +579,19 @@ pub fn Window() -> Element {
     });
 
     let clear_browsing_data = {
+        let net = Arc::clone(&net);
         let shelves = Arc::clone(&shelves);
         let store = Arc::clone(&store);
         use_callback(move |()| {
             popout.set(Popout::None);
             shelves.forget_visits();
+            net.forget_sites();
             store.update_settings(|s| {
                 s.downloads_log.clear();
                 s.startup.last_session_urls.clear();
             });
             toast.set(Some(
-                "Deleted browsing history and local download log.".to_owned(),
+                "Deleted browsing history, cookies and what sites saved.".to_owned(),
             ));
             rev += 1;
         })
@@ -600,8 +602,10 @@ pub fn Window() -> Element {
         let store = Arc::clone(&store);
         use_hook(move || {
             let First(first) = consume_context::<First>();
-            if let Some(url) = first {
-                new_tab((Request::get(url), None));
+            if !first.is_empty() {
+                for url in first {
+                    new_tab((Request::get(url), None));
+                }
             } else {
                 let st = store.settings().startup;
                 let urls: Vec<Url> = match st.mode {
@@ -634,13 +638,16 @@ pub fn Window() -> Element {
                             from,
                             options,
                             replace,
+                            behind,
                         } => {
                             let beside = options.target == NavigationTarget::Blank;
                             let request = options.into_request();
                             if !address::may_open(&from, &request.url) {
                                 continue;
                             }
-                            if beside {
+                            if beside && behind {
+                                add_tab((request, Some(from)));
+                            } else if beside {
                                 new_tab((request, Some(from)));
                             } else if replace {
                                 load((id, request, Some(from)));

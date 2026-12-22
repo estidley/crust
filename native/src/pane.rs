@@ -17,12 +17,13 @@ use blitz_traits::net::{Request, Url};
 use blitz_traits::shell::{ClipboardError, ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
 use dioxus_native::SubDocumentAttr;
+use dioxus_native::prelude::Modifiers;
 use dioxus_native::winit::cursor::CursorIcon;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Wake, Waker};
@@ -142,6 +143,13 @@ impl ShellProvider for PageShell {
     }
 }
 
+/// How large pages are shown, in percent.
+static ZOOM: AtomicU16 = AtomicU16::new(100);
+
+pub fn set_zoom(percent: u16) {
+    ZOOM.store(percent, Ordering::SeqCst);
+}
+
 /// Stands in the window's own document for a page on another thread.
 struct PageView {
     /// Always empty. The window writes the page's size and scale into it.
@@ -189,12 +197,13 @@ impl PageView {
 
     /// Tells the page if it is shown in another way than it knows.
     fn sync(&self) {
-        let view = self.inner.viewport();
+        let mut view = self.inner.viewport().clone();
+        view.zoom *= f32::from(ZOOM.load(Ordering::SeqCst)) / 100.0;
         // Pages of other tabs have no size.
         let shown = view.window_size.0 > 0 && view.window_size.1 > 0;
-        if shown && self.sent.borrow().as_ref() != Some(view) {
+        if shown && self.sent.borrow().as_ref() != Some(&view) {
             *self.sent.borrow_mut() = Some(view.clone());
-            self.tell(ToPage::View(view.clone()));
+            self.tell(ToPage::View(view));
         }
         if self.shown.replace(Some(shown)) != Some(shown) {
             self.tell(ToPage::Shown(shown));
@@ -212,6 +221,12 @@ impl Document for PageView {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
+        if let UiEventData::Wheel(wheel) = &event.data
+            && wheel.mods.contains(Modifiers::CONTROL)
+        {
+            // Changes the zoom.
+            return;
+        }
         match &event.data {
             UiEventData::PointerMove(_) | UiEventData::PointerDown(_) | UiEventData::Wheel(_) => {
                 self.shared.hovered.store(true, Ordering::SeqCst);
@@ -385,7 +400,17 @@ impl Runner {
                     | UiEventData::Drop(event) => Some(&mut event.coords),
                     _ => None,
                 };
+                // The window doesn't know that its pixels aren't the page's.
+                let zoom = self.view.zoom;
                 if let Some(coords) = coords {
+                    for at in [
+                        &mut coords.page_x,
+                        &mut coords.page_y,
+                        &mut coords.client_x,
+                        &mut coords.client_y,
+                    ] {
+                        *at /= zoom;
+                    }
                     coords.page_x += scroll.x as f32;
                     coords.page_y += scroll.y as f32;
                 }

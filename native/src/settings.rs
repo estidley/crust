@@ -1,6 +1,7 @@
 //! Persisted local settings, profiles, 3-tone color themes, generated SVG avatars,
 //! search engines, passwords/autofill, extensions, and Windows/GitHub integrations.
 
+use blitz_traits::net::Url;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1108,6 +1109,22 @@ pub fn apply_windows_startup(enable: bool) -> Result<(), String> {
 pub fn open_windows_proxy_settings() {
     #[cfg(target_os = "windows")]
     shell_open_uri("ms-settings:network-proxy");
+}
+
+/// Opens an address such as `mailto:` with the program that Windows has for it.
+pub fn open_with_its_program(address: &Url) {
+    let plain =
+        |byte: u8| byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&()*+,;=%".contains(&byte);
+    let mut text = String::new();
+    for byte in address.as_str().bytes() {
+        // The program gets it on its command line, where a quote could start something else.
+        if plain(byte) {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    shell_open_uri(&text);
 }
 
 /// Opens Windows Default Apps settings (`ms-settings:defaultapps`).

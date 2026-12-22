@@ -11,6 +11,7 @@ use crate::internal::LOGO;
 use crate::net::Net;
 use crate::page::{Order, Orders, Picker, Surroundings};
 use crate::pane;
+use crate::place;
 use crate::qr;
 use crate::settings::{self, StartupMode, Store};
 use crate::shelf::{Entry, Shelves};
@@ -22,7 +23,9 @@ use blitz_traits::net::{Request, Url};
 use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
 use dioxus_native::prelude::dioxus_html::input_data::MouseButton;
 use dioxus_native::prelude::*;
-use dioxus_native::winit::event::WindowEvent;
+use dioxus_native::winit::event::{
+    ButtonSource, MouseButton as SideButton, MouseScrollDelta, WindowEvent,
+};
 use dioxus_native::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use dioxus_native::winit::monitor::Fullscreen;
 use dioxus_native::winit::window::ResizeDirection;
@@ -139,6 +142,9 @@ impl Tab {
 fn spawn_crust_window(incognito: bool) {
     if let Ok(exe) = std::env::current_exe() {
         let mut cmd = Command::new(exe);
+        cmd.arg("--beside");
+        // Another window belongs to the same person.
+        cmd.args(std::env::args().filter(|arg| arg.starts_with("--user-data-dir=")));
         if incognito {
             cmd.arg("--incognito");
         }
@@ -170,7 +176,10 @@ pub fn Window() -> Element {
     let mut fullscreen = use_signal(|| false);
     let mut zoom = use_signal({
         let z = store.settings().appearance.default_zoom;
-        move || z
+        move || {
+            pane::set_zoom(z);
+            z
+        }
     });
     let mut tab_search_q = use_signal(String::new);
     let mut win_name_input = use_signal({
@@ -513,6 +522,7 @@ pub fn Window() -> Element {
         })
     };
 
+    let frame_zoom = Arc::clone(&frame);
     let adjust_zoom = use_callback(move |delta: i16| {
         let cur = *zoom.peek() as i16;
         let next = if delta == 0 {
@@ -521,7 +531,8 @@ pub fn Window() -> Element {
             (cur + delta).clamp(50, 200) as u16
         };
         zoom.set(next);
-        step(0);
+        pane::set_zoom(next);
+        frame_zoom.request_redraw();
     });
 
     let copy_link = {
@@ -642,6 +653,10 @@ pub fn Window() -> Element {
                         } => {
                             let beside = options.target == NavigationTarget::Blank;
                             let request = options.into_request();
+                            if address::is_for_a_program(&request.url) {
+                                settings::open_with_its_program(&request.url);
+                                continue;
+                            }
                             if !address::may_open(&from, &request.url) {
                                 continue;
                             }
@@ -691,7 +706,9 @@ pub fn Window() -> Element {
                             picker_confirm.set(Some((host, selector, label)));
                         }
                         Order::RefreshChrome => {
-                            zoom.set(store_ref.settings().appearance.default_zoom);
+                            let new = store_ref.settings().appearance.default_zoom;
+                            zoom.set(new);
+                            pane::set_zoom(new);
                             rev += 1;
                         }
                     }
@@ -711,7 +728,27 @@ pub fn Window() -> Element {
         let mut held = ModifiersState::empty();
         use_hook(move || {
             events.listen(move |event| match event {
+                WindowEvent::Moved(_) => place::note(&*frame),
+                // The side buttons of a mouse.
+                WindowEvent::PointerButton { state, button, .. } if state.is_pressed() => {
+                    match button {
+                        ButtonSource::Mouse(SideButton::Back) => step(-1),
+                        ButtonSource::Mouse(SideButton::Forward) => step(1),
+                        _ => {}
+                    }
+                }
+                WindowEvent::MouseWheel { delta, .. } if held.control_key() => {
+                    let up = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => f64::from(*y),
+                        MouseScrollDelta::PixelDelta(by) => by.y,
+                        _ => 0.0,
+                    };
+                    if up != 0.0 {
+                        adjust_zoom(if up > 0.0 { 10 } else { -10 });
+                    }
+                }
                 WindowEvent::SurfaceResized(size) => {
+                    place::note(&*frame);
                     let now = shell.is_window_maximized();
                     if now != *maximized.peek() {
                         maximized.set(now);
@@ -732,15 +769,50 @@ pub fn Window() -> Element {
                         let at = at.unwrap_or(0) as isize + by;
                         tabs[at.rem_euclid(tabs.len() as isize) as usize].id
                     };
+                    // Ctrl+1 to Ctrl+8 are the first tabs, and Ctrl+9 is always the last.
+                    let digits = [
+                        KeyCode::Digit1,
+                        KeyCode::Digit2,
+                        KeyCode::Digit3,
+                        KeyCode::Digit4,
+                        KeyCode::Digit5,
+                        KeyCode::Digit6,
+                        KeyCode::Digit7,
+                        KeyCode::Digit8,
+                    ];
+                    let nth = |at: Option<usize>| {
+                        let tabs = tabs.peek();
+                        let tab = at.map_or(tabs.last(), |at| tabs.get(at));
+                        tab.map(|tab| tab.id)
+                    };
                     match (held.control_key(), held.alt_key(), held.shift_key(), key) {
+                        (true, false, false, digit) if digits.contains(&digit) => {
+                            let at = digits.iter().position(|other| *other == digit);
+                            if let Some(id) = nth(at) {
+                                switch(id);
+                            }
+                        }
+                        (true, false, false, KeyCode::Digit9) => {
+                            if let Some(id) = nth(None) {
+                                switch(id);
+                            }
+                        }
                         (true, false, false, KeyCode::KeyT) => open_own(NEW_TAB),
                         (true, false, true, KeyCode::KeyT) => reopen(()),
                         (true, false, false, KeyCode::KeyN) => spawn_crust_window(false),
                         (true, false, true, KeyCode::KeyN) => spawn_crust_window(true),
-                        (true, false, false, KeyCode::KeyW) => close(active()),
-                        (true, false, false, KeyCode::Tab) => switch(beside(1)),
-                        (true, false, true, KeyCode::Tab) => switch(beside(-1)),
-                        (true, false, false, KeyCode::KeyL) => focus_bar(()),
+                        (true, false, false, KeyCode::KeyW | KeyCode::F4) => close(active()),
+                        (true, false, false, KeyCode::Tab | KeyCode::PageDown) => {
+                            switch(beside(1));
+                        }
+                        (true, false, true, KeyCode::Tab)
+                        | (true, false, false, KeyCode::PageUp) => switch(beside(-1)),
+                        (true, false, false, KeyCode::KeyL | KeyCode::KeyK | KeyCode::KeyE)
+                        | (false, true, false, KeyCode::KeyD)
+                        | (false, false, false, KeyCode::F6) => focus_bar(()),
+                        (false, true, false, KeyCode::Home) => {
+                            go((active(), Request::get(address::own(NEW_TAB)), None));
+                        }
                         (true, false, false, KeyCode::KeyD) => star(()),
                         (true, false, false, KeyCode::KeyH) => open_own(HISTORY),
                         (true, false, false, KeyCode::KeyJ) => open_own(DOWNLOADS),
@@ -753,13 +825,20 @@ pub fn Window() -> Element {
                         (false, true, true, KeyCode::KeyR) => not_yet("show pages in reading mode"),
                         (false, true, true, KeyCode::KeyS) => toggle_popout(Popout::Shields),
                         (false, false, true, KeyCode::Escape) => open_own(TASK_MANAGER),
-                        (true, false, true, KeyCode::KeyI) => not_yet("show developer tools"),
+                        (true, false, true, KeyCode::KeyI)
+                        | (false, false, false, KeyCode::F12) => {
+                            not_yet("show developer tools");
+                        }
                         (false, false, false, KeyCode::F11) => toggle_fullscreen(()),
-                        (true, false, false, KeyCode::Equal) => adjust_zoom(10),
-                        (true, false, false, KeyCode::Minus) => adjust_zoom(-10),
-                        (true, false, false, KeyCode::Digit0) => adjust_zoom(0),
-                        (true, false, false, KeyCode::KeyR) => step(0),
-                        (false, false, false, KeyCode::F5) => step(0),
+                        (true, false, _, KeyCode::Equal)
+                        | (true, false, false, KeyCode::NumpadAdd) => adjust_zoom(10),
+                        (true, false, false, KeyCode::Minus | KeyCode::NumpadSubtract) => {
+                            adjust_zoom(-10);
+                        }
+                        (true, false, false, KeyCode::Digit0 | KeyCode::Numpad0) => adjust_zoom(0),
+                        (true, false, _, KeyCode::KeyR) | (_, false, false, KeyCode::F5) => {
+                            step(0);
+                        }
                         (false, true, false, KeyCode::ArrowLeft) => step(-1),
                         (false, true, false, KeyCode::ArrowRight) => step(1),
                         (false, false, false, KeyCode::Escape) => {

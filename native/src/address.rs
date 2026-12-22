@@ -60,6 +60,11 @@ pub fn given(text: &str, search: &SearchSettings) -> Url {
         .unwrap_or_else(|| read_with_search(text, search))
 }
 
+/// Whether an address belongs to another program that people expect to open.
+pub fn is_for_a_program(to: &Url) -> bool {
+    matches!(to.scheme(), "mailto" | "tel" | "sms")
+}
+
 /// Whether a page may send you to `to`. Websites can't open files on this
 /// computer or Crust's own pages.
 pub fn may_open(from: &Url, to: &Url) -> bool {

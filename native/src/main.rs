@@ -18,6 +18,7 @@ mod net;
 mod os;
 mod page;
 mod pane;
+mod place;
 mod qr;
 mod settings;
 mod shelf;
@@ -166,10 +167,15 @@ fn main() {
         // In dark mode the engine makes pages dark, but leaves their text black.
         .with_theme(Some(Theme::Light))
         .with_decorations(false);
+    let beside = options().any(|arg| arg == "--beside");
+    let looks = place::restore(looks, folder.as_deref(), beside);
     let config = WindowConfig::with_attributes(Box::new(document), painter, looks);
     let app = App::new(proxy, queue, config);
     let end = events.run_app(Box::new(app));
     kept.save();
+    if !incognito {
+        place::save(folder.as_deref());
+    }
     end.expect("the window can open");
 }
 

@@ -84,7 +84,7 @@ follows the same rules as a browser's. Anything that Windows can decode plays,
 including H.264. The graphics card decodes
 and shrinks each frame to the size it's shown at. A 4K video in H.264 with 60 frames
 a second plays without dropping any, and one in VP9 drops 18%. Sites that send video in pieces from a script,
-such as YouTube, don't work yet, and neither does protected video.
+such as YouTube, work too. Protected video doesn't yet.
 
 **Animations** run as often as the display shows something new, such as 165 times
 a second.
@@ -102,7 +102,7 @@ each time.
 - Downloads, file uploads, extensions, printing, finding text on a page, and
   right-click menus. Some of these have a button or a page already, with nothing
   behind it. [The overhaul plan](HANDOFF.md#the-overhaul-plan) lists them.
-- Remember cookies, `localStorage` and databases after it closes.
+- Remember databases (`IndexedDB`) after it closes.
 - Keep pages apart. They run in the same process as the window, so a page that
   crashes or hangs takes all of Crust with it. It also ignores a site's content
   security policy. **Don't sign in to anything important with it.**

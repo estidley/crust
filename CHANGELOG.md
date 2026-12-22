@@ -8,6 +8,8 @@
 - "Save page as" works, with Ctrl+S too.
 - Pages and videos can go fullscreen, and F11 hides the bars like Chrome does. Esc leaves.
 - Pages hear when the window gets another size.
+- GitHub shows the commit messages and dates in its file lists. Scripts got the wrong `this` in
+  arrow functions inside other arrow functions, which many sites use.
 
 ## v0.1.3
 

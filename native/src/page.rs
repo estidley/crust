@@ -1885,4 +1885,27 @@ mod tests {
         })()";
         assert!(answer(code).contains("true"));
     }
+
+    #[test]
+    fn arrows_inside_arrows_keep_the_this_of_the_method() {
+        for body in [
+            "[1].map(t => (() => this.y)())[0]",
+            "(() => () => () => this.y)()()()",
+            "[1].map(t => { const n = () => [this.y]; return n()[0]; })[0]",
+            "[1].map((t, i, all, y = (() => this.y)()) => y)[0]",
+        ] {
+            for owner in [
+                "new (class { y = 5; x(e) { return BODY; } })()",
+                "new (class { #y = 5; get y() { return this.#y; } x(e) { return BODY; } })()",
+                "({ y: 5, x(e) { return BODY; } })",
+                "({ y: 5, x: function (e) { return BODY; } })",
+            ] {
+                let owner = owner.replace("BODY", body);
+                let answer = answer(&format!(
+                    "(function () {{ return {owner}.x(1); }}).call({{ y: 'outside' }})"
+                ));
+                assert!(answer.contains("\"5\""), "{owner}: {answer}");
+            }
+        }
+    }
 }

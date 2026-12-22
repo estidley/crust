@@ -219,8 +219,8 @@ Done when: a week of normal browsing never needs another browser, video aside.
 - [ ] YouTube in fullscreen: the page fills the screen, the video keeps its size. Its player
       stays in the placeholder that the page starts with (`#player.skeleton > #player-api`),
       and never moves into `ytd-player`. Find out what that move waits for.
-- [ ] GitHub's file list never gets its commit messages: "Private element does not exist on
-      object" in `code-view-*.js`. Most likely a gap in how Boa handles private members.
+- [x] GitHub's file list gets its commit messages (Claude). `this` was wrong in arrow functions
+      inside arrow functions; the fix is in `native/boa/ast/src/scope.rs`.
 - [x] Zoom without loading the page again (Claude).
 - [ ] Remember the zoom for each site.
 - [ ] A cache on disk for pages, scripts and pictures.

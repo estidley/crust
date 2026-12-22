@@ -160,10 +160,13 @@ show their content.
       about 20 seconds until everything is there. *Claude*
 - [x] YouTube's video pages show everything around the video, and videos start. *Claude*
 - [ ] YouTube's videos play to the end. They stop after about 35 to 50 seconds with "Something
-      went wrong. Refresh or try again later.", in 0.1.3 and 0.1.4. Find out first whether the
-      player gets an error from Crust or whether YouTube stops sending. If it is YouTube's
-      check for automated browsers, don't work around it: write it down and tell the owner.
-      Test videos for at least two minutes from now on.
+      went wrong". Crust reports no error: YouTube stops sending. Its answers say why in the
+      part with the number 58, the protection status. It is 2 (the check of the browser is
+      pending) from the start and becomes 3 (required, 10 more tries) after about 35 seconds.
+      This is YouTube's check for automated browsers. **Don't work around it**, neither by
+      imitating another browser nor by making up its tokens. It's up to the owner whether to
+      ask YouTube. Closing gaps in the standards for all sites is fine.
+      Test videos for at least two minutes from now on. *Claude*
 - [x] Saved passwords are encrypted with the Windows account (DPAPI). *Claude*
 - [x] Menu items that do nothing yet are gray and say so: Print, Save page as,
       Reading mode, Find, Cast, Developer tools. *Claude*

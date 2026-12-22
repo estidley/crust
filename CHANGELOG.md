@@ -16,7 +16,8 @@
 Known problems:
 
 - YouTube videos stop after about 35 to 50 seconds with "Something went wrong". This was so in
-  0.1.3 already, whose notes didn't say it. The reason isn't known yet.
+  0.1.3 already, whose notes didn't say it. YouTube checks for automated browsers, doesn't accept
+  Crust, and stops sending the video.
 - Heavy pages such as YouTube take 10 to 20 seconds until everything is there, and use about
   1.2 GB. Going fullscreen there takes 7 to 12 seconds until the video fills the screen.
 - Protected video (DRM) doesn't play yet.

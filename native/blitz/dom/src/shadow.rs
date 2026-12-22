@@ -547,10 +547,12 @@ impl BaseDocument {
         }
         drop(guard);
         self.adopted_sheets = owners;
+        self.nodes.touch();
     }
 
     /// Note a change to a style sheet that does not count for the whole document.
     pub(crate) fn shadow_sheet_changed(&mut self, owner_id: NodeId) {
+        self.nodes.touch();
         let inside = self
             .get_node(owner_id)
             .and_then(|node| node.containing_shadow);
@@ -566,6 +568,7 @@ impl BaseDocument {
 
     /// Have the styles of all shadow trees worked out again.
     pub(crate) fn mark_shadow_styles_stale(&mut self) {
+        self.nodes.touch();
         self.shadow_roots.retain(|id| self.nodes.contains_key(*id));
         self.stale_shadow_styles.extend(&self.shadow_roots);
     }

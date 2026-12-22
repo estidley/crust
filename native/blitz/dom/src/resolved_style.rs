@@ -334,7 +334,7 @@ impl BaseDocument {
         let stored_styles = node.primary_styles();
         let styles: &ComputedValues = match &stored_styles {
             Some(styles) => styles,
-            None => match self.resolve_undisplayed_style(node_id) {
+            None => match self.undisplayed_style(node_id) {
                 Some(styles) => {
                     undisplayed_styles = styles;
                     &undisplayed_styles

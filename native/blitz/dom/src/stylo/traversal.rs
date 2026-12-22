@@ -124,6 +124,22 @@ impl crate::document::BaseDocument {
         style::thread_state::exit(ThreadState::LAYOUT);
     }
 
+    /// [`Self::resolve_undisplayed_style`], worked out once until something changes: scripts
+    /// tend to ask for one property after another.
+    pub(crate) fn undisplayed_style(&self, node_id: NodeId) -> Option<Arc<ComputedValues>> {
+        if !self.is_settled() {
+            return self.resolve_undisplayed_style(node_id);
+        }
+        if let Some(styles) = self.undisplayed_styles.borrow().get(&node_id) {
+            return Some(styles.clone());
+        }
+        let styles = self.resolve_undisplayed_style(node_id)?;
+        self.undisplayed_styles
+            .borrow_mut()
+            .insert(node_id, styles.clone());
+        Some(styles)
+    }
+
     /// Compute the style of an element which the regular style traversal
     /// skipped because it lives inside a `display: none` subtree.
     ///

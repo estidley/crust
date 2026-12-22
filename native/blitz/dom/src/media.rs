@@ -72,6 +72,7 @@ impl BaseDocument {
     pub(crate) fn update_stylesheet_media(&mut self, node_id: NodeId, media: &str) {
         if let Some(sheet) = self.nodes_to_stylesheet.get(&node_id) {
             self.set_stylesheet_media(sheet, media);
+            self.nodes.touch();
             self.stylist
                 .force_stylesheet_origins_dirty(Origin::Author.into());
         }

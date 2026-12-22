@@ -26,6 +26,8 @@ use boa_gc::{Finalize, Trace};
 use boa_macros::{js_str, utf16};
 use boa_parser::lexer::regex::RegExpFlags;
 use regress::{Flags, Range, Regex};
+use rustc_hash::FxHashMap;
+use std::{cell::RefCell, rc::Rc};
 use std::str::FromStr;
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
@@ -41,7 +43,7 @@ mod tests;
 #[boa_gc(unsafe_empty_trace)]
 pub struct RegExp {
     /// Regex matcher.
-    matcher: Regex,
+    matcher: Rc<Regex>,
     flags: RegExpFlags,
     original_source: JsString,
     original_flags: JsString,
@@ -314,6 +316,64 @@ impl RegExp {
         Ok(None)
     }
 
+    /// The compiled form of a pattern. Scripts run the same line with a regular expression over
+    /// and over, and every time that makes a new object, but the pattern stays the same.
+    fn matcher(p: &JsString, flags: RegExpFlags) -> JsResult<Rc<Regex>> {
+        const MOST: usize = 512;
+        thread_local! {
+            static COMPILED: RefCell<FxHashMap<(JsString, u8), Rc<Regex>>> = RefCell::default();
+        }
+
+        let key = (p.clone(), flags.bits());
+        if let Some(matcher) = COMPILED.with_borrow(|compiled| compiled.get(&key).cloned()) {
+            return Ok(matcher);
+        }
+        let matcher = Rc::new(Self::compile_matcher(p, flags)?);
+        COMPILED.with_borrow_mut(|compiled| {
+            if compiled.len() >= MOST {
+                compiled.clear();
+            }
+            compiled.insert(key, matcher.clone());
+        });
+        Ok(matcher)
+    }
+
+    fn compile_matcher(p: &JsString, flags: RegExpFlags) -> JsResult<Regex> {
+        // If u or v flag is set, fullUnicode is true — compile as full codepoints.
+        let full_unicode =
+            flags.contains(RegExpFlags::UNICODE) || flags.contains(RegExpFlags::UNICODE_SETS);
+
+        let matcher = if full_unicode {
+            // Unicode mode (u/v flag) OR pattern has named groups:
+            // compile as full Unicode codepoints.
+            Regex::from_unicode(p.code_points().map(CodePoint::as_u32), Flags::from(flags))
+                .map_err(|error| {
+                    JsNativeError::syntax()
+                        .with_message(format!("failed to create matcher: {}", error.text))
+                })?
+        } else {
+            // Non-Unicode mode with no named groups:
+            // compile as raw UTF-16 code units so that surrogate pairs
+            // (e.g. 𠮷 = [0xD842, 0xDFB7]) are matched correctly by find_from_ucs2.
+            let utf16_units = p.code_points().flat_map(|cp| {
+                let mut buf = [0u16; 2];
+                match cp {
+                    CodePoint::Unicode(c) => c
+                        .encode_utf16(&mut buf)
+                        .iter()
+                        .map(|&u| u32::from(u))
+                        .collect::<Vec<_>>(),
+                    CodePoint::UnpairedSurrogate(s) => vec![u32::from(s)],
+                }
+            });
+            Regex::from_unicode(utf16_units, Flags::from(flags)).map_err(|error| {
+                JsNativeError::syntax()
+                    .with_message(format!("failed to create matcher: {}", error.text))
+            })?
+        };
+        Ok(matcher)
+    }
+
     /// Compiles a `RegExp` from the provided pattern and flags.
     ///
     /// Equivalent to the beginning of [`RegExpInitialize ( obj, pattern, flags )`][spec]
@@ -351,38 +411,7 @@ impl RegExp {
         // 13. Let parseResult be ParsePattern(patternText, u, v).
         // 14. If parseResult is a non-empty List of SyntaxError objects, throw a SyntaxError exception.
 
-        // If u or v flag is set, fullUnicode is true — compile as full codepoints.
-        let full_unicode =
-            flags.contains(RegExpFlags::UNICODE) || flags.contains(RegExpFlags::UNICODE_SETS);
-
-        let matcher = if full_unicode {
-            // Unicode mode (u/v flag) OR pattern has named groups:
-            // compile as full Unicode codepoints.
-            Regex::from_unicode(p.code_points().map(CodePoint::as_u32), Flags::from(flags))
-                .map_err(|error| {
-                    JsNativeError::syntax()
-                        .with_message(format!("failed to create matcher: {}", error.text))
-                })?
-        } else {
-            // Non-Unicode mode with no named groups:
-            // compile as raw UTF-16 code units so that surrogate pairs
-            // (e.g. 𠮷 = [0xD842, 0xDFB7]) are matched correctly by find_from_ucs2.
-            let utf16_units = p.code_points().flat_map(|cp| {
-                let mut buf = [0u16; 2];
-                match cp {
-                    CodePoint::Unicode(c) => c
-                        .encode_utf16(&mut buf)
-                        .iter()
-                        .map(|&u| u32::from(u))
-                        .collect::<Vec<_>>(),
-                    CodePoint::UnpairedSurrogate(s) => vec![u32::from(s)],
-                }
-            });
-            Regex::from_unicode(utf16_units, Flags::from(flags)).map_err(|error| {
-                JsNativeError::syntax()
-                    .with_message(format!("failed to create matcher: {}", error.text))
-            })?
-        };
+        let matcher = Self::matcher(&p, flags)?;
 
         // 15. Assert: parseResult is a Pattern Parse Node.
         // 16. Set obj.[[OriginalSource]] to P.

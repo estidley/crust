@@ -422,6 +422,10 @@ pub struct BaseDocument {
     pub(crate) has_changes: bool,
     /// Set of changed nodes for updating the accessibility tree
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
+    /// [`NodeTree::changes`] and the frame time when styles and layout were last up to date.
+    pub(crate) settled: Option<(u64, Timestamp)>,
+    /// Styles of elements inside `display: none`, as long as the document is settled.
+    pub(crate) undisplayed_styles: RefCell<HashMap<NodeId, ServoArc<ComputedValues>>>,
 
     /// Nodes that contain custom widgets
     #[cfg(feature = "custom-widget")]
@@ -620,6 +624,8 @@ impl BaseDocument {
 
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
+            settled: None,
+            undisplayed_styles: RefCell::default(),
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
@@ -953,6 +959,7 @@ impl BaseDocument {
     /// A node stays observed while detached from the document, and is automatically unobserved
     /// when it is dropped.
     pub fn observe_resize(&mut self, node_id: NodeId) {
+        self.nodes.touch();
         self.resize_observers
             .entry(node_id)
             .and_modify(|entry| entry.count = entry.count.saturating_add(1))
@@ -1619,6 +1626,7 @@ impl BaseDocument {
             return;
         }
         self.stylist.append_stylesheet(sheet.0, &self.guard.read());
+        self.nodes.touch();
     }
 
     pub fn make_stylesheet(&self, css: impl AsRef<str>, origin: Origin) -> DocumentStyleSheet {
@@ -1661,6 +1669,7 @@ impl BaseDocument {
         }
         let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
         self.stylesheet_generation += 1;
+        self.nodes.touch();
         let for_document = self.is_document_sheet(node_id);
         let adopted = self.adopted_sheets.contains(&node_id);
 
@@ -1727,6 +1736,7 @@ impl BaseDocument {
     }
 
     pub fn handle_message(&mut self, msg: DocumentEvent) {
+        self.nodes.touch();
         match msg {
             DocumentEvent::ResourceLoad(resource) => self.load_resource(resource),
             DocumentEvent::NavigateIframe { node_id, url } => self.navigate_iframe(node_id, url),

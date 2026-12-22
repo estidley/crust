@@ -1478,6 +1478,7 @@ impl<'doc> DocumentMutator<'doc> {
 
         self.doc.nodes_to_stylesheet.remove(&node_id);
         self.doc.stylesheet_generation += 1;
+        self.doc.nodes.touch();
     }
 
     /// Load the image of an `<img>`, or the href of an SVG `<image>` or `<feImage>`,

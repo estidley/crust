@@ -1009,6 +1009,88 @@ mod tests {
         }
     }
 
+    /// Styles and layout are only worked out again after a change, so every kind of change has to
+    /// count as one. Each is made after a question that brings the page up to date.
+    #[test]
+    fn styles_and_sizes_follow_every_change() {
+        let page = "const body = document.body; body.innerHTML = `<style id=s>.a { width: 10px; }
+            .w { width: 20px } #h { display: none; } .r i { color: rgb(1, 2, 3) }</style>
+            <div id=d class=a style='height: 5px'></div><div id=h><i id=i>x</i></div>`;
+            const [s, d, h, i] = ['s', 'd', 'h', 'i'].map((id) => document.getElementById(id));
+            const width = () => getComputedStyle(d).width + ' ' + d.offsetWidth;
+            const color = () => getComputedStyle(i).color;
+            const before = [width(), width(), color(), color()].join();";
+        for (change, question, expected) in [
+            ("", "before", "10px 10,10px 10,rgb(0, 0, 0),rgb(0, 0, 0)"),
+            ("d.className = 'w'", "width()", "20px 20"),
+            ("d.classList.add('w')", "width()", "20px 20"),
+            ("d.style.width = '30px'", "width()", "30px 30"),
+            (
+                "d.setAttribute('style', 'width: 31px')",
+                "width()",
+                "31px 31",
+            ),
+            ("s.textContent = '.a { width: 40px }'", "width()", "40px 40"),
+            (
+                "s.sheet.insertRule('#d { width: 50px }', 0)",
+                "width()",
+                "50px 50",
+            ),
+            (
+                "s.sheet.deleteRule(0)",
+                "getComputedStyle(d).width !== '10px'",
+                "true",
+            ),
+            ("s.remove()", "getComputedStyle(d).width !== '10px'", "true"),
+            (
+                "s.sheet.disabled = true",
+                "getComputedStyle(d).width !== '10px'",
+                "true",
+            ),
+            (
+                "s.media = 'print'",
+                "getComputedStyle(d).width !== '10px'",
+                "true",
+            ),
+            ("d.id = 'h'", "d.offsetWidth", "0"),
+            ("d.remove()", "getComputedStyle(d).width", ""),
+            (
+                "d.hidden = true; d.style.display = 'none'",
+                "d.offsetHeight",
+                "0",
+            ),
+            ("h.className = 'r'", "color()", "rgb(1, 2, 3)"),
+            ("i.style.color = 'red'", "color()", "rgb(255, 0, 0)"),
+            ("h.style.color = 'blue'", "color()", "rgb(0, 0, 255)"),
+            ("h.style.display = 'block'", "i.offsetWidth > 0", "true"),
+            (
+                "d.append('some text'); d.style.width = 'fit-content'",
+                "d.offsetWidth > 12",
+                "true",
+            ),
+            (
+                "const n = document.createElement('style');
+                 n.textContent = 'div { width: 60px !important }'; document.head.append(n)",
+                "width()",
+                "60px 60",
+            ),
+            (
+                "const n = new CSSStyleSheet(); n.replaceSync('.a { width: 70px !important }');
+                 document.adoptedStyleSheets = [n]",
+                "width()",
+                "70px 70",
+            ),
+        ] {
+            let answer = answer(&format!(
+                "(() => {{ {page} {change}; return {question}; }})()"
+            ));
+            assert!(
+                answer.contains(expected),
+                "{change}: {answer}, not {expected}"
+            );
+        }
+    }
+
     #[test]
     fn observers_hear_about_changed_text() {
         let code = "(() => {

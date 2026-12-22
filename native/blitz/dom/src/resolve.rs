@@ -34,6 +34,7 @@ use crate::{
         inline::build_inline_layout_into,
     },
     node::TextBrush,
+    scrolling::ScrollAnimationState,
 };
 
 impl BaseDocument {
@@ -86,6 +87,14 @@ impl BaseDocument {
         if self.has_pending_critical_resources() {
             return;
         }
+
+        // Scripts ask for sizes and styles over and over, often without a change in between.
+        if self.is_settled() {
+            self.resolve_sub_documents();
+            self.settle();
+            return;
+        }
+        self.undisplayed_styles.get_mut().clear();
 
         self.resolve_scroll_animation();
         self.wheel_gesture.resolve_end(self.frame_time);
@@ -165,8 +174,37 @@ impl BaseDocument {
         // pass (the clearing loop would otherwise wipe them). Any resulting
         // restyle is picked up on the next resolve pass; a redraw is requested
         // if the hovered node actually changes.
-        self.refresh_hover();
+        let hover_changed = self.refresh_hover();
 
+        self.resolve_sub_documents();
+        timer.record_time("subdocs");
+
+        if hover_changed {
+            self.settled = None;
+        } else {
+            self.settle();
+        }
+
+        timer.print_times(&format!("Resolve({}): ", self.id()));
+    }
+
+    /// Whether styles and layout are up to date: nothing they depend on changed since they were
+    /// last worked out, and no time passed for animations.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.settled == Some((self.nodes.changes(), self.frame_time))
+            && self.incremental_layout
+            && self.pending_device_changes.is_empty()
+            && self.snapshots.is_empty()
+            && !self.flags.contains(DocumentFlags::RESOLVE_ALL_TRANSFORMS)
+            && matches!(self.scroll_animation, ScrollAnimationState::None)
+    }
+
+    fn settle(&mut self) {
+        self.settled = Some((self.nodes.changes(), self.frame_time));
+    }
+
+    /// Bring the documents inside this one, such as those of iframes, up to date.
+    fn resolve_sub_documents(&mut self) {
         let mut subdoc_is_animating = false;
         for &node_id in &self.sub_document_nodes {
             let node = &mut self.nodes[node_id];
@@ -193,9 +231,6 @@ impl BaseDocument {
             }
         }
         self.subdoc_is_animating = subdoc_is_animating;
-        timer.record_time("subdocs");
-
-        timer.print_times(&format!("Resolve({}): ", self.id()));
     }
 
     fn resolve_transforms(&mut self, node_id: NodeId, resolve_all: bool) -> Rect {

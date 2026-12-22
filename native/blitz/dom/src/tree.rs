@@ -41,6 +41,8 @@ pub struct NodeTree {
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
+    /// Goes up whenever a node may have changed, see [`Self::changes`].
+    changes: u64,
 }
 
 impl NodeTree {
@@ -49,6 +51,7 @@ impl NodeTree {
             map: SlotMap::with_key(),
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
+            changes: 0,
         }
     }
 
@@ -60,6 +63,7 @@ impl NodeTree {
     /// bumps the geometry generation like any other scroll write.
     pub(crate) fn set_viewport_scroll(&mut self, scroll: crate::Point<f64>) {
         self.viewport_scroll = scroll;
+        self.touch();
         self.bump_geometry_generation();
     }
 
@@ -70,6 +74,18 @@ impl NodeTree {
 
     pub(crate) fn bump_geometry_generation(&self) {
         self.geometry_generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A number that goes up whenever a node is handed out to be changed, is added or is
+    /// removed. As long as it stays the same, so do all nodes.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Say that something changed which styles and layout depend on, but which is not a node.
+    #[inline(always)]
+    pub(crate) fn touch(&mut self) {
+        self.changes += 1;
     }
 
     /// The number of live nodes in the map.
@@ -93,16 +109,19 @@ impl NodeTree {
 
     /// Get a mutable reference to the node with the given id, if it is still live.
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.touch();
         self.map.get_mut(to_key(id))
     }
 
     /// Insert a node constructed with knowledge of its own id.
     pub(crate) fn insert_with_key(&mut self, f: impl FnOnce(NodeId) -> Node) -> NodeId {
+        self.touch();
         to_id(self.map.insert_with_key(|key| f(to_id(key))))
     }
 
     /// Remove the node with the given id, returning it if it was still live.
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
+        self.touch();
         self.map.remove(to_key(id))
     }
 
@@ -113,6 +132,7 @@ impl NodeTree {
 
     /// Iterate over all live `(NodeId, &mut Node)` pairs.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (NodeId, &mut Node)> {
+        self.touch();
         self.map.iter_mut().map(|(key, node)| (to_id(key), node))
     }
 }
@@ -131,6 +151,7 @@ impl IndexMut<NodeId> for NodeTree {
     #[track_caller]
     #[inline]
     fn index_mut(&mut self, id: NodeId) -> &mut Node {
+        self.touch();
         &mut self.map[to_key(id)]
     }
 }

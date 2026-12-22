@@ -2,22 +2,26 @@
     // property access (e.g. `style.gridTemplateColumns`) onto
     // `getPropertyValue`/`setProperty` calls with kebab-case property names.
     const KEBAB_OVERRIDES = { cssFloat: "float" };
+    const CAPITALS = /[A-Z]/g;
+    const VENDOR = /^(webkit|moz|ms)-/;
     const toKebab = (prop) => {
         const override = KEBAB_OVERRIDES[prop];
         if (override) return override;
-        const kebab = prop.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+        const kebab = prop.replace(CAPITALS, (c) => "-" + c.toLowerCase());
         // Vendor-prefixed IDL attributes (webkitTransform, msFlex, mozUserSelect)
         // map to dashed prefixes (-webkit-transform, ...) per CSSOM. Uppercase
         // first letters (MozUserSelect) already gain the leading dash above.
-        return /^(webkit|moz|ms)-/.test(kebab) ? "-" + kebab : kebab;
+        return VENDOR.test(kebab) ? "-" + kebab : kebab;
     };
     // camelCase (`gridTemplateColumns`) or kebab-case (`grid-template-columns`,
     // via indexed access) property names
+    const NAME = /^-?[a-zA-Z][a-zA-Z0-9-]*$/;
     const isCssPropName = (prop) =>
-        typeof prop === "string" && /^-?[a-zA-Z][a-zA-Z0-9-]*$/.test(prop);
+        typeof prop === "string" && NAME.test(prop);
     // Declarations exposing `length`/`item()` (e.g. `getComputedStyle()`) also
     // support indexed access (`style[0]`) and iteration.
-    const isIndex = (prop) => typeof prop === "string" && /^\d+$/.test(prop);
+    const INDEX = /^\d+$/;
+    const isIndex = (prop) => typeof prop === "string" && INDEX.test(prop);
     const isIndexed = (target) => typeof target.item === "function";
     const styleIterator = function* () {
         for (let i = 0; i < this.length; i++) yield this.item(i);
@@ -50,19 +54,20 @@
         installStyleProperties(Object.getPrototypeOf(native));
         return new Proxy(native, {
             get(target, prop) {
+                // Almost every property is on the prototype
+                if (prop in target) {
+                    const value = Reflect.get(target, prop, target);
+                    return typeof value === "function" ? value.bind(target) : value;
+                }
                 if (isIndexed(target)) {
                     if (isIndex(prop)) {
                         return Number(prop) < target.length ? target.item(Number(prop)) : undefined;
                     }
-                    if (prop === Symbol.iterator && !(prop in target)) {
+                    if (prop === Symbol.iterator) {
                         return styleIterator.bind(target);
                     }
                 }
-                if (isCssPropName(prop) && !(prop in target)) {
-                    return target.getPropertyValue(toKebab(prop));
-                }
-                const value = Reflect.get(target, prop, target);
-                return typeof value === "function" ? value.bind(target) : value;
+                return isCssPropName(prop) ? target.getPropertyValue(toKebab(prop)) : undefined;
             },
             set(target, prop, value) {
                 if (isCssPropName(prop) && !(prop in target)) {

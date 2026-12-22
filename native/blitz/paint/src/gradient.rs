@@ -74,15 +74,30 @@ pub(crate) fn to_peniko_gradient(
             flags,
             // compat_mode,
             ..
-        } => radial_gradient((shape, position, items, *flags), origin_rect, current_color),
+        } => {
+            let css_rect = unscaled(origin_rect, scale);
+            let (gradient, transform) =
+                radial_gradient((shape, position, items, *flags), css_rect, current_color);
+            (gradient, transform.map(|t| t.then_scale(scale)))
+        }
         GenericGradient::Conic {
             angle,
             position,
             items,
             flags,
             ..
-        } => conic_gradient((angle, position, items, *flags), origin_rect, current_color),
+        } => {
+            let css_rect = unscaled(origin_rect, scale);
+            let (gradient, transform) =
+                conic_gradient((angle, position, items, *flags), css_rect, current_color);
+            (gradient, transform.map(|t| t.then_scale(scale)))
+        }
     }
+}
+
+/// A rectangle on the screen in CSS pixels, which the lengths in a gradient are in too.
+fn unscaled(rect: Rect, scale: f64) -> Rect {
+    rect.scale_from_origin(1.0 / scale)
 }
 
 fn linear_gradient(
@@ -515,6 +530,8 @@ fn get_translation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use style::color::mix::ColorInterpolationMethod;
+    use style::values::generics::image::GradientCompatMode;
 
     #[test]
     fn gradient_percentage_overflow_is_clamped() {
@@ -522,6 +539,37 @@ mod tests {
             let value = LengthPercentage::new_percent(Percentage(percentage));
             assert_eq!(resolve_gradient_length(&value, 300.0), percentage as f64);
         }
+    }
+
+    /// `radial-gradient(circle at 4px 6px, black, black 10px)` on a screen at 150%.
+    #[test]
+    fn round_gradients_follow_the_scale_of_the_screen() {
+        let length = |px: f32| LengthPercentage::new_length(CSSPixelLength::new(px));
+        let stop = |px: f32| GenericGradientItem::ComplexColorStop {
+            color: GenericColor::Absolute(AbsoluteColor::BLACK),
+            position: length(px),
+        };
+        let gradient = StyloGradient::Radial {
+            shape: GenericEndingShape::Circle(GenericCircle::Extent(ShapeExtent::FarthestSide)),
+            position: GenericPosition {
+                horizontal: length(4.0),
+                vertical: length(6.0),
+            },
+            color_interpolation_method: ColorInterpolationMethod::srgb(),
+            items: vec![stop(0.0), stop(10.0)].into(),
+            flags: GradientFlags::empty(),
+            compat_mode: GradientCompatMode::Modern,
+        };
+        let rect = Rect::new(30.0, 60.0, 90.0, 120.0);
+        let (painted, transform) =
+            to_peniko_gradient(&gradient, rect, rect, 1.5, &AbsoluteColor::BLACK);
+        let transform = transform.unwrap();
+        // The middle is 4 by 6 CSS pixels into the box, and the last color 10 from there.
+        let middle = transform * kurbo::Point::ORIGIN;
+        assert!((middle - kurbo::Point::new(36.0, 69.0)).hypot() < 1e-3);
+        let last = f64::from(painted.stops[1].offset);
+        let edge = transform * kurbo::Point::new(last, 0.0);
+        assert!((edge.x - 51.0).abs() < 1e-3, "{edge:?}");
     }
 
     #[test]

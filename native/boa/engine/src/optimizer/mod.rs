@@ -44,18 +44,30 @@ pub(crate) enum PassAction<T> {
     Replace(T),
 }
 
+impl PassAction<Expression> {
+    /// Puts the new expression in place of the old one. Returns whether anything changed.
+    fn apply_to(self, expr: &mut Expression) -> bool {
+        match self {
+            Self::Keep => false,
+            Self::Modified => true,
+            Self::Replace(new) => {
+                *expr = new;
+                true
+            }
+        }
+    }
+}
+
 /// Contains statistics about the optimizer execution.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OptimizerStatistics {
-    /// Constant folding run count.
-    pub constant_folding_run_count: usize,
-    /// Constant folding pass count.
-    pub constant_folding_pass_count: usize,
-    /// Strength reduction run count.
-    pub strength_reduction_run_count: usize,
-    /// Strength reduction pass count.
-    pub strength_reduction_pass_count: usize,
-    /// Dead code elimination count.
+    /// How many expressions were replaced by what they come to.
+    pub constant_folding_count: usize,
+
+    /// How many expressions were replaced by faster ones.
+    pub strength_reduction_count: usize,
+
+    /// How many dead code eliminations were performed.
     pub dead_code_elimination_count: usize,
 }
 
@@ -64,17 +76,13 @@ impl fmt::Display for OptimizerStatistics {
         writeln!(f, "Optimizer {{")?;
         writeln!(
             f,
-            "    constant folding: {} run(s), {} pass(es) ({} mutating, {} checking)",
-            self.constant_folding_run_count,
-            self.constant_folding_pass_count,
-            self.constant_folding_pass_count
-                .saturating_sub(self.constant_folding_run_count),
-            self.constant_folding_run_count
+            "    constant folding: {} change(s)",
+            self.constant_folding_count
         )?;
         writeln!(
             f,
-            "    strength reduction: {} run(s), {} pass(es)",
-            self.strength_reduction_run_count, self.strength_reduction_pass_count,
+            "    strength reduction: {} change(s)",
+            self.strength_reduction_count
         )?;
         writeln!(
             f,
@@ -102,65 +110,31 @@ impl<'context> Optimizer<'context> {
         }
     }
 
-    /// Run the constant folding optimization on an expression.
-    fn run_constant_folding_pass(&mut self, expr: &mut Expression) -> bool {
-        self.statistics.constant_folding_run_count += 1;
+    /// How often one expression can change before it is left as it is.
+    const MOST_CHANGES: usize = 10;
 
-        let mut has_changes = false;
-        for _ in 0..Self::MAX_PASS_ITERATIONS {
-            self.statistics.constant_folding_pass_count += 1;
-            let mut walker = Walker::new(|expr| -> PassAction<Expression> {
-                ConstantFolding::fold_expression(expr, self.context)
-            });
-            // NOTE: postoder traversal is optimal for constant folding,
-            // since it evaluates the tree bottom-up.
-            walker.walk_expression_postorder(expr);
-            if !walker.changed() {
-                break;
-            }
-            has_changes = true;
-        }
-        has_changes
-    }
-
-    /// Maximum number of iterations for optimization passes.
-    /// This prevents infinite loops if a pass has a bug that keeps producing changes.
-    const MAX_PASS_ITERATIONS: usize = 10;
-
-    /// Run the strength reduction optimization on an expression.
-    fn run_strength_reduction_pass(&mut self, expr: &mut Expression) -> bool {
-        self.statistics.strength_reduction_run_count += 1;
-
-        let mut has_changes = false;
-        for _ in 0..Self::MAX_PASS_ITERATIONS {
-            self.statistics.strength_reduction_pass_count += 1;
-            let mut walker = Walker::new(|expr| -> PassAction<Expression> {
-                StrengthReduction::reduce_expression(expr)
-            });
-            walker.walk_expression_postorder(expr);
-            if !walker.changed() {
-                break;
-            }
-            has_changes = true;
-        }
-        has_changes
-    }
-
+    /// Optimizes an expression and everything in it, in one walk. What is inside comes first,
+    /// so an expression only has to be looked at again after it changed itself.
     fn run_all(&mut self, expr: &mut Expression) {
-        if self
-            .context
-            .optimizer_options()
-            .contains(OptimizerOptions::CONSTANT_FOLDING)
-        {
-            self.run_constant_folding_pass(expr);
+        let options = self.context.optimizer_options();
+        let folds = options.contains(OptimizerOptions::CONSTANT_FOLDING);
+        let reduces = options.contains(OptimizerOptions::STRENGTH_REDUCTION);
+        if !folds && !reduces {
+            return;
         }
-        if self
-            .context
-            .optimizer_options()
-            .contains(OptimizerOptions::STRENGTH_REDUCTION)
-        {
-            self.run_strength_reduction_pass(expr);
-        }
+        Walker::new(|expr: &mut Expression| {
+            for _ in 0..Self::MOST_CHANGES {
+                let folded = folds
+                    && ConstantFolding::fold_expression(expr, self.context).apply_to(expr);
+                self.statistics.constant_folding_count += usize::from(folded);
+                let reduced = reduces && StrengthReduction::reduce_expression(expr).apply_to(expr);
+                self.statistics.strength_reduction_count += usize::from(reduced);
+                if !folded && !reduced {
+                    break;
+                }
+            }
+        })
+        .walk_expression_postorder(expr);
     }
 
     /// Apply optimizations inplace.

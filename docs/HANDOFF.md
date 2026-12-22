@@ -88,6 +88,9 @@ The rules, for every agent:
 - [x] Functions compiled on their first call, and script text kept in one byte a
       letter where it can be. *Claude*
 - [x] Methods compiled on their first call. *Claude*
+- [x] Big scripts read four times as fast or more: names are looked up in a table,
+      nothing copies whole functions anymore, the optimizer goes through a script
+      once, and functions that are called on the spot are not read twice. *Claude*
 - [x] A page with workers with as little memory as Chromium: 128 MB against 144 MB
       (workers skip the UA stylesheet, share `FontContext`, run a DOM-free `WORKER_WEB`
       shim, and load geometry/`WebAssembly`/`crypto.subtle`/`indexedDB`/`canvas` lazily;
@@ -101,6 +104,9 @@ The rules, for every agent:
 
 ### Browser features that work
 
+- [x] The window has the shapes and sizes of Chrome's: tabs with feet, a round address
+      bar that leaves out `https://` and `www.` until it is clicked, and no empty
+      bookmarks bar. The colors are Crust's own. *Claude*
 - [x] Tabs, back and forward, the address bar with search, bookmarks, history,
       reopening closed tabs, ad blocking, forms and links. *Claude*
 - [x] WebAssembly, workers, IndexedDB, canvas, WebGL 1 and 2, shadow DOM, and video
@@ -134,9 +140,13 @@ The rules, for every agent:
       of pages and pictures on disk.
 - [ ] Downloads, file uploads, printing, find in page, zoom, PDF files and
       viewing a page's source.
-- [ ] Parse big scripts faster. Crust needs 1 to 2 seconds for each megabyte, and the
-      window hangs meanwhile. YouTube has a script of 9.7 MB, so it takes about a
-      minute to show up. *Claude, working on it*
+- [ ] Make YouTube's search page usable. Its scripts ask for the computed style of one
+      element after another, and every question makes Crust work out styles and layout
+      again, so the window hangs for a minute or more. The home page answers after
+      about 14 seconds. *Claude, working on it*
+- [ ] Read big scripts faster still. YouTube's main script of 9.7 MB takes about
+      4 seconds, and the window hangs meanwhile. No single cause is left: the parser
+      and the passes that check and analyze its result share the time.
 - [ ] Video that scripts put together (MediaSource), which YouTube needs.
 - [ ] Protected video. Widevine is licensed by Google, so this may not be possible.
 - [ ] Sound from scripts (Web Audio), which games and music sites need.

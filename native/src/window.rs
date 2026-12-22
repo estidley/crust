@@ -34,7 +34,9 @@ use tokio::sync::mpsc::unbounded_channel;
 
 const STYLE: &str = include_str!("window.css");
 /// The height of the tabs and the toolbar together, as in `window.css`.
-pub const TOP: f64 = 82.0;
+pub const TOP: f64 = 87.0;
+/// The height of the bookmarks bar, when there is one.
+const BOOKMARKS_BAR: f64 = 33.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// The window has no border of its own, so these strips stand in for it.
@@ -187,8 +189,9 @@ pub fn Window() -> Element {
                 tab.turn
             };
             let (size, scale) = (frame.surface_size(), frame.scale_factor());
-            let extra = if store.settings().appearance.show_bookmarks_bar {
-                28.0
+            let bar = store.settings().appearance.show_bookmarks_bar;
+            let extra = if bar && !shelves.bookmarks().is_empty() {
+                BOOKMARKS_BAR
             } else {
                 0.0
             };
@@ -240,6 +243,13 @@ pub fn Window() -> Element {
     let focus_bar = use_callback(move |()| {
         if let Some(bar) = bar() {
             drop(bar.set_focus(true));
+        }
+    });
+
+    let select_bar = use_callback(move |()| {
+        if let Some(bar) = bar() {
+            bar.doc_mut()
+                .with_text_input(bar.node_id(), |mut text| text.select_all());
         }
     });
 
@@ -745,7 +755,7 @@ pub fn Window() -> Element {
     let url = now.url();
     let url_str = url.to_string();
     let (security, secure) = match url.scheme() {
-        "https" => ("", icon!("lock")),
+        "https" => ("", icon!("site-info")),
         "http" => ("Not secure", icon!("site-info")),
         "file" => ("File", icon!("site-info")),
         _ => ("", icon!("search")),
@@ -753,7 +763,7 @@ pub fn Window() -> Element {
     let blank = url.as_str() == NEW_TAB;
     let address = typed().unwrap_or_else(|| match url.as_str() {
         NEW_TAB => String::new(),
-        url => url.to_owned(),
+        _ => short_address(url),
     });
     let star_class = match shelves.is_bookmarked(url.as_str()) {
         true => "starred",
@@ -801,7 +811,7 @@ pub fn Window() -> Element {
         // Tab strip (horizontal tabs when vertical_tabs is off; window title/controls always here)
         div { class: "strip", onpointerdown: move |_| press_strip(()),
             Tool {
-                icon: icon!("tabs"),
+                icon: icon!("tab-list"),
                 class: "tab-search-btn",
                 onpress: move |()| {
                     popout.set(Popout::None);
@@ -840,9 +850,13 @@ pub fn Window() -> Element {
                                     span { class: "group-dot" }
                                 }
                                 if tab.loading {
-                                    span { class: "dot" }
+                                    span { class: "spinner" }
                                 } else if let Some(icon) = &tab.icon {
                                     img { class: "favicon", src: "{icon}" }
+                                } else if tab.url().scheme() == "crust" {
+                                    img { class: "favicon", src: "{*LOGO}" }
+                                } else {
+                                    span { class: "favicon", dangerous_inner_html: icon!("globe") }
                                 }
                                 span { class: "name", "{tab.name()}" }
                                 Tool { icon: icon!("close-tab"), class: "small", onpress: move |()| close(id) }
@@ -850,7 +864,7 @@ pub fn Window() -> Element {
                         }
                     }
                 }
-                Tool { icon: icon!("new-tab"), onpress: move |()| open_own(NEW_TAB) }
+                Tool { icon: icon!("new-tab"), class: "new-tab", onpress: move |()| open_own(NEW_TAB) }
             }
             div { class: "space" }
             Tool { icon: icon!("minimize-window"), class: "frame", onpress: minimize }
@@ -897,9 +911,12 @@ pub fn Window() -> Element {
                             spawn(async move { focus_bar(()) });
                         }
                     },
-                    onfocus: move |_| {
-                        if let Some(bar) = bar() {
-                            bar.doc_mut().with_text_input(bar.node_id(), |mut text| text.select_all());
+                    onfocus: {
+                        let whole = if blank { String::new() } else { url_str.clone() };
+                        move |_| {
+                            // The whole address, so that copying it copies all of it.
+                            typed.set(Some(whole.clone()));
+                            spawn(async move { select_bar(()) });
                         }
                     },
                     onblur: move |_| typed.set(None),
@@ -969,26 +986,22 @@ pub fn Window() -> Element {
         }
 
         // Favorites / Bookmarks bar
-        if cur_settings.appearance.show_bookmarks_bar {
+        if cur_settings.appearance.show_bookmarks_bar && !bookmarks.is_empty() {
             div { class: "favbar",
-                if bookmarks.is_empty() {
-                    span { class: "fav-empty", "Bookmarks bar — press Ctrl+D to add a bookmark" }
-                } else {
-                    for bm in bookmarks.iter().take(12) {
-                        {
-                            let bm_url = bm.url.clone();
-                            let bm_title = if bm.title.trim().is_empty() { bm.url.clone() } else { bm.title.clone() };
-                            rsx! {
-                                div {
-                                    key: "{bm_url}",
-                                    class: "fav-item",
-                                    onclick: move |_| {
-                                        if let Ok(u) = Url::parse(&bm_url) {
-                                            go((active(), Request::get(u), None));
-                                        }
-                                    },
-                                    "{bm_title}"
-                                }
+                for bm in bookmarks.iter().take(12) {
+                    {
+                        let bm_url = bm.url.clone();
+                        let bm_title = if bm.title.trim().is_empty() { bm.url.clone() } else { bm.title.clone() };
+                        rsx! {
+                            div {
+                                key: "{bm_url}",
+                                class: "fav-item",
+                                onclick: move |_| {
+                                    if let Ok(u) = Url::parse(&bm_url) {
+                                        go((active(), Request::get(u), None));
+                                    }
+                                },
+                                "{bm_title}"
                             }
                         }
                     }
@@ -1775,6 +1788,23 @@ pub fn Window() -> Element {
     }
 }
 
+/// An address the way Chrome shows it: without the parts that are the same everywhere.
+fn short_address(url: &Url) -> String {
+    let text = url.as_str();
+    let Some(text) = ["https://", "http://"]
+        .iter()
+        .find_map(|start| text.strip_prefix(start))
+    else {
+        return text.to_owned();
+    };
+    let text = text.strip_prefix("www.").unwrap_or(text);
+    let bare = url.path() == "/" && url.query().is_none() && url.fragment().is_none();
+    text.strip_suffix('/')
+        .filter(|_| bare)
+        .unwrap_or(text)
+        .to_owned()
+}
+
 /// A button with a picture on it.
 #[component]
 fn Tool(
@@ -1799,8 +1829,8 @@ fn Tool(
 }
 
 #[cfg(test)]
-mod layout_tests {
-    use super::STYLE;
+mod tests {
+    use super::{STYLE, TOP, Url, short_address};
     use blitz_dom::{Document, DocumentConfig};
     use blitz_traits::shell::{ColorScheme, Viewport};
     use blitz_vibey_script::ScriptDocument;
@@ -1811,7 +1841,7 @@ mod layout_tests {
     fn pages_fill_the_window() {
         let html = format!(
             "<style>{STYLE}</style><body><main id=main><div class=strip></div>\
-             <div class=workspace><div class=page-col><web-view class=page></web-view></div></div></main>"
+             <div class=toolbar></div><div class=workspace><div class=page-col><web-view class=page></web-view></div></div></main>"
         );
         let config = DocumentConfig {
             viewport: Some(Viewport::new(1280, 860, 1.0, ColorScheme::Light)),
@@ -1822,6 +1852,19 @@ mod layout_tests {
         let window = window.inner();
         let page = window.query_selector(".page").unwrap().unwrap();
         let size = window.get_node(page).unwrap().final_layout().size;
-        assert_eq!((size.width, size.height), (1280.0, 860.0 - 42.0));
+        assert_eq!((size.width, size.height), (1280.0, 860.0 - TOP as f32));
+    }
+
+    #[test]
+    fn addresses_leave_out_what_is_the_same_everywhere() {
+        for (whole, short) in [
+            ("https://example.com/", "example.com"),
+            ("https://www.youtube.com/watch?v=1", "youtube.com/watch?v=1"),
+            ("http://a.test/b/", "a.test/b/"),
+            ("https://a.test/?q=1/", "a.test/?q=1/"),
+            ("crust:settings", "crust:settings"),
+        ] {
+            assert_eq!(short_address(&Url::parse(whole).unwrap()), short);
+        }
     }
 }

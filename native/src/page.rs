@@ -406,7 +406,10 @@ async fn build(url: Url, html: &str, worked: bool, around: Surroundings) -> Load
     let icon = page.inner().favicon_url();
     Loaded {
         title: page.title.clone(),
-        icon: icon.and_then(|icon| url.join(&icon).ok()),
+        // Some pages have an empty icon, so that browsers don't ask for one.
+        icon: icon
+            .and_then(|icon| url.join(&icon).ok())
+            .filter(|icon| icon.scheme() != "data" || !icon.path().ends_with(',')),
         url,
         worked,
         document: SubDocumentAttr::new(page),
@@ -971,6 +974,35 @@ mod tests {
             "document.createDocumentFragment() instanceof DocumentFragment",
             "document.body.hasAttributes() === false",
             "(document.body.id = 'b', document.body.attributes.getNamedItem('id').value) === 'b'",
+        ] {
+            let answer = answer(code);
+            assert!(answer.contains("true"), "{code}: {answer}");
+        }
+    }
+
+    /// Functions that are called on the spot are compiled with the code around them, and those
+    /// inside them wait for their first call. Neither may change what a script does.
+    #[test]
+    fn scripts_come_to_the_same_however_they_are_compiled() {
+        for code in [
+            "(function (a) { return a + 1; })(1) === 2",
+            "((a) => a * 2)(4) === 8",
+            "(function () { return this.a; }).call({ a: 3 }) === 3",
+            "(function (a, b) { return a - b; }).apply(null, [9, 4]) === 5",
+            "(function () { var f = function (n) { return n ? n + f(n - 1) : 0; }; return f; })()(4) === 10",
+            "(function named(n) { return n ? named(n - 1) + 1 : 0; })(5) === 5",
+            "[1, 2].map(function (n) { return n * 3; })[1] === 6",
+            "!function () { return false; }()",
+            "typeof (function () { return function () {}; })().prototype === 'object'",
+            "(function () { return 1; }).call.name === 'call'",
+            "new (function () { this.a = 6; })().a === 6",
+            "((n) => { var a = 1; { function b() { return a + n; } } return b(); })(2) === 3",
+            // What the optimizer changes
+            "(function () { return !0 + !1 + (1 + 2 * 3); })() === 8",
+            "(function (a) { return a / 2; })(5) === 2.5",
+            "(function (a) { return a ** 2 / 2; })(4) === 8",
+            "(function (a) { return void 0 === a ? 1 + 1 + '' : a; })() === '2'",
+            "(function () { return (1, 2, 3) && (null ?? 4); })() === 4",
         ] {
             let answer = answer(code);
             assert!(answer.contains("true"), "{code}: {answer}");

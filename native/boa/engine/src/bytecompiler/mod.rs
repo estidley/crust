@@ -375,6 +375,32 @@ pub(crate) enum MethodKind {
     Ordinary,
 }
 
+/// Whether what is called is a function made on the spot, like in `(function () {})()`,
+/// `(() => {})()` or `(function () {}).call(this)`.
+fn is_function_called_now(called: &Expression, interner: &Interner) -> bool {
+    match called {
+        Expression::FunctionExpression(_)
+        | Expression::ArrowFunction(_)
+        | Expression::AsyncFunctionExpression(_)
+        | Expression::AsyncArrowFunction(_) => true,
+        Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
+            let runs = match access.field() {
+                PropertyAccessField::Const(name) => {
+                    let name = interner.resolve_expect(name.sym()).utf8();
+                    matches!(name, Some("call" | "apply"))
+                }
+                PropertyAccessField::Expr(_) => false,
+            };
+            let target = access.target().flatten();
+            runs && matches!(
+                target,
+                Expression::FunctionExpression(_) | Expression::ArrowFunction(_)
+            )
+        }
+        _ => false,
+    }
+}
+
 /// Represents a callable expression, like `f()` or `new Cl()`
 #[derive(Debug, Clone, Copy)]
 enum Callable<'a> {
@@ -556,6 +582,9 @@ pub struct ByteCompiler<'ctx> {
     /// Whether the function is in a `with` statement.
     pub(crate) in_with: bool,
 
+    /// Whether the next function to be compiled is the one of a call, like `(() => {})()`.
+    calls_function_now: bool,
+
     /// Used to determine if a we emitted a `CreateUnmappedArgumentsObject` opcode
     pub(crate) emitted_mapped_arguments_object_opcode: bool,
 
@@ -689,6 +718,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             #[cfg(feature = "annex-b")]
             annex_b_function_names: Vec::new(),
             in_with,
+            calls_function_now: false,
             emitted_mapped_arguments_object_opcode: false,
 
             global_lexs: Vec::new(),
@@ -2445,7 +2475,13 @@ impl<'ctx> ByteCompiler<'ctx> {
             js_string!()
         };
 
-        let code = match self.compile_later(&function, &name, Later::Function(kind)) {
+        // Waiting would only mean reading a function twice that is called right away. Bundled
+        // scripts are often one such function, so that would be the whole script.
+        let called_now = std::mem::take(&mut self.calls_function_now);
+        let later = (!called_now)
+            .then(|| self.compile_later(&function, &name, Later::Function(kind)))
+            .flatten();
+        let code = match later {
             Some(code) => code,
             None => {
                 let origin = self.origin.map(|origin| origin.inner(kind));
@@ -2643,6 +2679,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             Callable::New(new) => (new.call(), CallKind::New),
         };
 
+        self.calls_function_now = is_function_called_now(call.function().flatten(), self.interner());
         match call.function().flatten() {
             Expression::PropertyAccess(access) if kind == CallKind::Call => {
                 let this = self.register_allocator.alloc();

@@ -12,13 +12,13 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     user-select: none;
 }
 
+/* The sizes are those of Chrome. They add up to TOP in window.rs. */
 /* Strip */
 .strip {
     display: flex;
     align-items: flex-end;
-    gap: 2px;
-    flex: 0 0 42px;
-    padding: 6px 0 0 8px;
+    flex: 0 0 40px;
+    padding: 6px 0 0 6px;
     background: var(--strip);
 }
 
@@ -35,28 +35,58 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     font-size: 11px;
     font-weight: 600;
 }
-.tool.tab-search-btn { align-self: center; margin-right: 4px; width: 28px; height: 28px; flex: 0 0 28px; }
-.tool.tab-search-btn svg { width: 15px; height: 15px; }
+.tool.tab-search-btn {
+    align-self: flex-start;
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    margin-right: 6px;
+    border-radius: 10px;
+    background: var(--toolbar);
+}
+.tool.tab-search-btn svg { width: 16px; height: 16px; }
 
 .tab {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex: 1 1 0;
     min-width: 0;
-    max-width: 210px;
-    height: 36px;
-    padding: 0 8px 0 12px;
-    border-radius: 8px 8px 0 0;
-    background: var(--surface);
+    max-width: 232px;
+    height: 34px;
+    padding: 0 8px 5px 9px;
+    border-radius: 10px 10px 0 0;
     color: var(--muted);
 }
-.tab:hover { background: var(--toolbar); color: var(--text); }
+.tab:hover { background: var(--surface); color: var(--text); }
 .tab.active { background: var(--toolbar); color: var(--text); }
+/* The feet of the open tab */
+.strip .tab.active::before, .strip .tab.active::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: 10px;
+    height: 10px;
+}
+.strip .tab.active::before { left: -10px; background: radial-gradient(circle at 0 0, transparent 10px, var(--toolbar) 10.5px); }
+.strip .tab.active::after { right: -10px; background: radial-gradient(circle at 100% 0, transparent 10px, var(--toolbar) 10.5px); }
 .tab .group-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.tab .name { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tab .name { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
 .tab .favicon { flex: 0 0 16px; width: 16px; height: 16px; }
-.tab .dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.tab .favicon svg { width: 16px; height: 16px; display: block; }
+.tab .spinner {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--accent);
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: turn 1s linear infinite;
+}
+@keyframes turn { to { transform: rotate(360deg); } }
+.tool.new-tab { align-self: flex-start; flex: 0 0 28px; width: 28px; height: 28px; margin-left: 6px; border-radius: 50%; }
+.tool.new-tab svg { width: 16px; height: 16px; }
 
 .space { flex: 1 1 32px; }
 
@@ -65,19 +95,20 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     display: flex;
     align-items: center;
     justify-content: center;
-    flex: 0 0 32px;
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
+    flex: 0 0 34px;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
     color: var(--text);
 }
 .tool:hover { background: var(--border); }
 .tool.off { opacity: 0.35; }
 .tool.off:hover { background: transparent; }
 .tool svg { width: 18px; height: 18px; }
-.tool.small { flex: 0 0 22px; width: 22px; height: 22px; }
+.tool.small { flex: 0 0 18px; width: 18px; height: 18px; }
 .tool.small svg { width: 12px; height: 12px; }
-.tool.frame { align-self: flex-start; flex: 0 0 46px; width: 46px; height: 34px; margin-top: -6px; border-radius: 0; }
+.tool.frame { align-self: flex-start; flex: 0 0 46px; width: 46px; height: 40px; margin-top: -6px; border-radius: 0; }
+.tool.frame svg { width: 15px; height: 15px; }
 .tool.frame.close:hover { background: #c42b1c; }
 .tool.starred { color: var(--accent); }
 .tool.avatar-btn { border-radius: 50%; padding: 2px; }
@@ -101,9 +132,11 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 .toolbar {
     display: flex;
     align-items: center;
-    gap: 5px;
-    flex: 0 0 40px;
-    padding: 0 8px;
+    gap: 2px;
+    flex: 0 0 47px;
+    padding: 0 6px;
+    border-radius: 10px 10px 0 0;
+    border-bottom: 1px solid var(--border);
     background: var(--toolbar);
 }
 
@@ -114,13 +147,24 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     gap: 8px;
     flex: 1 1 0;
     min-width: 0;
-    height: 30px;
-    padding: 0 4px 0 12px;
-    border-radius: 15px;
-    background: var(--surface);
-    border: 1px solid var(--border);
+    height: 34px;
+    margin: 0 6px;
+    padding: 0 6px 0 5px;
+    border-radius: 17px;
+    background: var(--strip);
 }
-.address .security { flex: 0 0 16px; width: 16px; height: 16px; color: var(--text); }
+.address:focus-within { outline: 2px solid var(--accent); }
+.address .security {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 25px;
+    width: 25px;
+    height: 25px;
+    border-radius: 50%;
+    background: var(--toolbar);
+    color: var(--text);
+}
 .address .security svg { width: 16px; height: 16px; }
 .address .warning { color: var(--accent); white-space: nowrap; font-size: 12px; }
 .address input {
@@ -132,16 +176,17 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     outline: none;
     background: transparent;
     color: var(--text);
-    font: 13px "Segoe UI", sans-serif;
+    font: 14px "Segoe UI", sans-serif;
 }
-.address .hint { position: absolute; left: 36px; top: 5px; color: var(--muted); font-size: 13px; pointer-events: none; }
+.address .hint { position: absolute; left: 38px; top: 7px; color: var(--muted); font-size: 14px; pointer-events: none; }
+.address .tool { flex: 0 0 26px; width: 26px; height: 26px; }
 
 /* Favorites / Bookmarks bar */
 .favbar {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex: 0 0 28px;
+    flex: 0 0 33px;
     padding: 0 10px;
     background: var(--toolbar);
     border-bottom: 1px solid var(--border);
@@ -158,7 +203,6 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
     text-overflow: ellipsis;
 }
 .fav-item:hover { background: var(--border); }
-.fav-empty { color: var(--muted); font-size: 11px; }
 
 /* Inline Find Bar & Toast */
 .findbar {
@@ -243,7 +287,7 @@ html, body, #main { width: 100%; height: 100%; margin: 0; overflow: hidden; }
 
 .menu {
     position: absolute;
-    top: 82px;
+    top: 85px;
     right: 8px;
     width: 300px;
     max-height: calc(100vh - 96px);

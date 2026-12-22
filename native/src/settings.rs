@@ -473,7 +473,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             show_bookmarks_bar: true,
-            show_home_button: true,
+            show_home_button: false,
             vertical_tabs: false,
             default_zoom: 100,
             font_size: FontSize::Medium,

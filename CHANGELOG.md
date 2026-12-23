@@ -8,6 +8,7 @@
   without being read as source code first, and without a walk through the whole page each time.
 - `JSON.parse` and `JSON.stringify` work directly on the text. Before, JSON was run like a program.
 - Files and pieces of video get to scripts without a turn of a loop for each byte.
+- Loops over lists, maps and sets, `...list` and `[a, b] = list` make no extra object for each value.
 
 ## v0.1.5
 

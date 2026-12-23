@@ -95,7 +95,7 @@ with `cargo test --release` in the same folder.
 To check, build and publish a release:
 
 ```powershell
-python tools/publish_release.py --tag v0.1.5
+python tools/publish_release.py --tag v0.1.6
 ```
 
 Try the ad blocker with any filter list:

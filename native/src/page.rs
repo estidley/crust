@@ -1970,6 +1970,54 @@ mod tests {
     }
 
     #[test]
+    fn lists_are_gone_through_in_order() {
+        let mut script = empty_page();
+        script.eval(
+            r#"var wrong = [];
+            const is = (what, was, wanted) => was === wanted || wrong.push(`${what}: ${was}`);
+            const all = (list) => { const out = []; for (const one of list) out.push(one); return out.join(); };
+            is("array", all([1, , "x"]), "1,,x");
+            is("entries", all(["a", "b"].entries()), "0,a,1,b");
+            is("keys", all(["a", "b"].keys()), "0,1");
+            is("typed", all(new Uint8Array([3, 4])), "3,4");
+            is("map", all(new Map([[1, 2], [3, 4]])), "1,2,3,4");
+            is("map values", all(new Map([[1, 2], [3, 4]]).values()), "2,4");
+            is("set", all(new Set([5, 5, 6])), "5,6");
+            is("set entries", all(new Set([5]).entries()), "5,5");
+            is("text", all("a\ud83d\ude00"), "a,\ud83d\ude00");
+            const grows = [1, 2]; let turns = 0;
+            for (const one of grows) if (turns++ < 3) grows.push(one);
+            is("grows", grows.join(), "1,2,1,2,1");
+            const set = new Set([1, 2, 3]); const seen = [];
+            for (const one of set) { seen.push(one); set.delete(2); if (one === 1) set.add(4); }
+            is("changes", seen.join(), "1,3,4");
+            const [a, , b = 7, ...rest] = [1, 2, undefined, 4, 5];
+            is("taken apart", [a, b, rest].join(), "1,7,4,5");
+            is("spread", [...[1, 2], ...new Set([3]), ..."ab"].join(), "1,2,3,a,b");
+            is("most", Math.max(...[1, 9, 3]), 9);
+            const iterator = [1, 2, 3][Symbol.iterator]();
+            for (const one of iterator) break;
+            is("goes on", all(iterator), "2,3");
+            is("is over", JSON.stringify(iterator.next()), '{"done":true}');
+            is("says", JSON.stringify([7][Symbol.iterator]().next()), '{"value":7,"done":false}');
+            const own = [1, 2][Symbol.iterator](); own.next = () => ({ done: true });
+            is("own next", all(own), "");
+            const proto = Object.getPrototypeOf([][Symbol.iterator]()); const next = proto.next; let asked = 0;
+            is("next", JSON.stringify(Object.getOwnPropertyDescriptor(proto, "next")) + next.name + next.length, '{"writable":true,"enumerable":false,"configurable":true}next0');
+            proto.next = function () { asked++; return next.call(this); };
+            is("changed next", all([1, 2]) + asked, "1,23");
+            proto.next = next;
+            function* more() { const back = yield* [1, 2]; yield back; }
+            is("yield*", all(more()), "1,2,");
+            const odd = []; Object.defineProperty(odd, 0, { get() { throw new Error("no"); } });
+            try { for (const one of odd) wrong.push("read"); } catch (error) { is("throws", error.message, "no"); }
+            try { next.call({}); } catch (error) { is("not one", error.name, "TypeError"); }"#,
+        );
+        let said = asked(&mut script, "wrong.length ? wrong.join('; ') : 'all right'");
+        assert!(said.contains("all right"), "{said}");
+    }
+
+    #[test]
     fn bytes_and_text_become_each_other() {
         let mut script = empty_page();
         script.eval(

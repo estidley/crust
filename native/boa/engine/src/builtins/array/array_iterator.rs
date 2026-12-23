@@ -38,9 +38,18 @@ pub(crate) struct ArrayIterator {
 
 impl IntrinsicObject for ArrayIterator {
     fn init(realm: &Realm) {
+        let next = &realm.intrinsics().objects().list_iterator_next()[0];
+        let next = BuiltInBuilder::callable_with_object(realm, next.clone().into(), Self::next)
+            .name(js_string!("next"))
+            .build();
+
         BuiltInBuilder::with_intrinsic::<Self>(realm)
             .prototype(realm.intrinsics().constructors().iterator().prototype())
-            .static_method(Self::next, js_string!("next"), 0)
+            .static_property(
+                js_string!("next"),
+                next,
+                Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
+            )
             .static_property(
                 JsSymbol::to_string_tag(),
                 js_string!("Array Iterator"),
@@ -95,20 +104,30 @@ impl ArrayIterator {
     /// [spec]: https://tc39.es/ecma262/#sec-%arrayiteratorprototype%.next
     pub(crate) fn next(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         let object = this.as_object();
-        let mut array_iterator = object
-            .as_ref()
-            .and_then(JsObject::downcast_mut::<Self>)
-            .ok_or_else(|| JsNativeError::typ().with_message("`this` is not an ArrayIterator"))?;
-        let index = array_iterator.next_index;
-        if array_iterator.done {
-            return Ok(create_iter_result_object(
-                JsValue::undefined(),
-                true,
-                context,
-            ));
-        }
+        let object = object.filter(|object| object.is::<Self>()).ok_or_else(|| {
+            JsNativeError::typ().with_message("`this` is not an ArrayIterator")
+        })?;
+        let value = Self::advance(&object, context)?;
+        let done = value.is_none();
+        Ok(create_iter_result_object(
+            value.unwrap_or_default(),
+            done,
+            context,
+        ))
+    }
 
-        let len = if let Some(f) = array_iterator.array.downcast_ref::<TypedArray>() {
+    /// The next value, without an object around it.
+    pub(crate) fn advance(this: &JsObject, context: &mut Context) -> JsResult<Option<JsValue>> {
+        let wrong = || JsNativeError::typ().with_message("`this` is not an ArrayIterator");
+        let (array, index, kind) = {
+            let iterator = this.downcast_ref::<Self>().ok_or_else(wrong)?;
+            if iterator.done {
+                return Ok(None);
+            }
+            (iterator.array.clone(), iterator.next_index, iterator.kind)
+        };
+
+        let len = if let Some(f) = array.downcast_ref::<TypedArray>() {
             let buf = f.viewed_array_buffer().as_buffer();
             let Some(buf) = buf
                 .bytes(std::sync::atomic::Ordering::SeqCst)
@@ -121,29 +140,24 @@ impl ArrayIterator {
 
             f.array_length(buf.len())
         } else {
-            array_iterator.array.length_of_array_like(context)?
+            array.length_of_array_like(context)?
         };
 
-        if index >= len {
-            array_iterator.done = true;
-            return Ok(create_iter_result_object(
-                JsValue::undefined(),
-                true,
-                context,
-            ));
-        }
-        array_iterator.next_index = index + 1;
-        match array_iterator.kind {
-            PropertyNameKind::Key => Ok(create_iter_result_object(index.into(), false, context)),
-            PropertyNameKind::Value => {
-                let element_value = array_iterator.array.get(index, context)?;
-                Ok(create_iter_result_object(element_value, false, context))
+        {
+            let mut iterator = this.downcast_mut::<Self>().ok_or_else(wrong)?;
+            if index >= len {
+                iterator.done = true;
+                return Ok(None);
             }
+            iterator.next_index = index + 1;
+        }
+        Ok(Some(match kind {
+            PropertyNameKind::Key => index.into(),
+            PropertyNameKind::Value => array.get(index, context)?,
             PropertyNameKind::KeyAndValue => {
-                let element_value = array_iterator.array.get(index, context)?;
-                let result = Array::create_array_from_list([index.into(), element_value], context);
-                Ok(create_iter_result_object(result.into(), false, context))
+                let element = array.get(index, context)?;
+                Array::create_array_from_list([index.into(), element], context).into()
             }
-        }
+        }))
     }
 }

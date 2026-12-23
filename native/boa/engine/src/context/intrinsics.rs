@@ -1107,6 +1107,9 @@ pub struct IntrinsicObjects {
     /// Cached iterator prototypes.
     iterator_prototypes: IteratorPrototypes,
 
+    /// The `next` functions of the iterators of arrays, maps and sets, in this order.
+    list_iterator_next: [JsFunction; 3],
+
     /// [`%GeneratorFunction.prototype.prototype%`](https://tc39.es/ecma262/#sec-properties-of-generator-prototype)
     generator: JsObject,
 
@@ -1177,6 +1180,7 @@ impl IntrinsicObjects {
             array_prototype_values: JsFunction::empty_intrinsic_function(false),
             array_prototype_to_string: JsFunction::empty_intrinsic_function(false),
             iterator_prototypes: IteratorPrototypes::default(),
+            list_iterator_next: std::array::from_fn(|_| JsFunction::empty_intrinsic_function(false)),
             generator: JsObject::with_null_proto(),
             async_generator: JsObject::with_null_proto(),
             atomics: JsObject::with_null_proto(),
@@ -1217,6 +1221,11 @@ impl IntrinsicObjects {
     #[must_use]
     pub fn array_prototype_values(&self) -> JsFunction {
         self.array_prototype_values.clone()
+    }
+
+    /// The `next` functions of the iterators of arrays, maps and sets, in this order.
+    pub(crate) const fn list_iterator_next(&self) -> &[JsFunction; 3] {
+        &self.list_iterator_next
     }
 
     /// Gets the [`%Array.prototype.toString%`][spec] intrinsic function.

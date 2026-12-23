@@ -2,7 +2,9 @@
 
 use crate::{
     Context, JsResult, JsValue,
-    builtins::{BuiltInBuilder, IntrinsicObject},
+    builtins::{
+        BuiltInBuilder, IntrinsicObject, array::ArrayIterator, map::MapIterator, set::SetIterator,
+    },
     context::intrinsics::Intrinsics,
     error::JsNativeError,
     js_string,
@@ -366,6 +368,16 @@ impl IteratorResult {
     }
 }
 
+/// What an iterator said last.
+#[derive(Clone, Debug, Finalize, Trace)]
+enum Said {
+    Nothing,
+    /// The object that its `next` gave.
+    Object(IteratorResult),
+    /// Just the value, from one of the engine's own iterators.
+    Value(JsValue),
+}
+
 /// Iterator Record
 ///
 /// An Iterator Record is a Record value used to encapsulate an
@@ -393,7 +405,7 @@ pub struct IteratorRecord {
     done: bool,
 
     /// The result of the last call to `next`.
-    last_result: IteratorResult,
+    last_result: Said,
 }
 
 impl IteratorRecord {
@@ -405,9 +417,7 @@ impl IteratorRecord {
             iterator,
             next_method,
             done: false,
-            last_result: IteratorResult {
-                object: JsObject::with_null_proto(),
-            },
+            last_result: Said::Nothing,
         }
     }
 
@@ -422,8 +432,17 @@ impl IteratorRecord {
     }
 
     /// Gets the last result object of the iterator record.
-    pub(crate) const fn last_result(&self) -> &IteratorResult {
-        &self.last_result
+    pub(crate) fn last_result(&self, context: &mut Context) -> JsObject {
+        match &self.last_result {
+            Said::Nothing => JsObject::with_null_proto(),
+            Said::Object(result) => result.object().clone(),
+            Said::Value(value) => {
+                let result = create_iter_result_object(value.clone(), self.done, context);
+                result
+                    .as_object()
+                    .unwrap_or_else(JsObject::with_null_proto)
+            }
+        }
     }
 
     /// Runs `f`, setting the `done` field of this `IteratorRecord` to `true` if `f` returns
@@ -441,7 +460,11 @@ impl IteratorRecord {
 
     /// Gets the current value of the `IteratorRecord`.
     pub(crate) fn value(&mut self, context: &mut Context) -> JsResult<JsValue> {
-        self.set_done_on_err(|iter| iter.last_result.value(context))
+        self.set_done_on_err(|iter| match &iter.last_result {
+            Said::Nothing => Ok(JsValue::undefined()),
+            Said::Object(result) => result.value(context),
+            Said::Value(value) => Ok(value.clone()),
+        })
     }
 
     /// Get the `[[Done]]` field of the `IteratorRecord`.
@@ -465,7 +488,7 @@ impl IteratorRecord {
             // 3. If done is true, return false.
             iter.done = result.complete(context)?;
 
-            iter.last_result = result;
+            iter.last_result = Said::Object(result);
 
             Ok(())
         })
@@ -511,6 +534,21 @@ impl IteratorRecord {
         })
     }
 
+    /// Takes a step if this is an iterator of an array, a map or a set that nobody changed.
+    fn advance(&self, context: &mut Context) -> Option<JsResult<Option<JsValue>>> {
+        let next = self.next_method.as_object()?;
+        let known = context.intrinsics().objects().list_iterator_next();
+        let kind = known.iter().position(|known| JsObject::equals(known, &next))?;
+        Some(match kind {
+            0 if self.iterator.is::<ArrayIterator>() => {
+                ArrayIterator::advance(&self.iterator, context)
+            }
+            1 if self.iterator.is::<MapIterator>() => MapIterator::advance(&self.iterator, context),
+            2 if self.iterator.is::<SetIterator>() => SetIterator::advance(&self.iterator, context),
+            _ => return None,
+        })
+    }
+
     /// `IteratorStep ( iteratorRecord )`
     ///
     /// Updates the `IteratorRecord` and returns `true` if the next result record returned
@@ -523,6 +561,14 @@ impl IteratorRecord {
     /// [spec]: https://tc39.es/ecma262/#sec-iteratorstep
     pub(crate) fn step(&mut self, context: &mut Context) -> JsResult<bool> {
         self.set_done_on_err(|iter| {
+            // Nobody can see the objects that the engine's own iterators would put values in.
+            if let Some(value) = iter.advance(context) {
+                let value = value?;
+                iter.done = value.is_none();
+                iter.last_result = Said::Value(value.unwrap_or_default());
+                return Ok(iter.done);
+            }
+
             // 1. Let result be ? IteratorNext(iteratorRecord).
             let result = iter.next(None, context)?;
 
@@ -536,7 +582,7 @@ impl IteratorRecord {
             //     b. Return done.
             iter.done = result.complete(context)?;
 
-            iter.last_result = result;
+            iter.last_result = Said::Object(result);
 
             // 6. Return result.
             Ok(iter.done)

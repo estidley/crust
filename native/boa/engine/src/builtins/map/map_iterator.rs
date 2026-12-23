@@ -53,9 +53,18 @@ pub(crate) struct MapIterator {
 
 impl IntrinsicObject for MapIterator {
     fn init(realm: &Realm) {
+        let next = &realm.intrinsics().objects().list_iterator_next()[1];
+        let next = BuiltInBuilder::callable_with_object(realm, next.clone().into(), Self::next)
+            .name(js_string!("next"))
+            .build();
+
         BuiltInBuilder::with_intrinsic::<Self>(realm)
             .prototype(realm.intrinsics().constructors().iterator().prototype())
-            .static_method(Self::next, js_string!("next"), 0)
+            .static_property(
+                js_string!("next"),
+                next,
+                Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
+            )
             .static_property(
                 JsSymbol::to_string_tag(),
                 js_string!("Map Iterator"),
@@ -106,9 +115,22 @@ impl MapIterator {
     /// [spec]: https://tc39.es/ecma262/#sec-%mapiteratorprototype%.next
     pub(crate) fn next(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         let object = this.as_object();
-        let mut map_iterator = object
-            .as_ref()
-            .and_then(JsObject::downcast_mut::<Self>)
+        let object = object.filter(|object| object.is::<Self>()).ok_or_else(|| {
+            JsNativeError::typ().with_message("`this` is not a MapIterator")
+        })?;
+        let value = Self::advance(&object, context)?;
+        let done = value.is_none();
+        Ok(create_iter_result_object(
+            value.unwrap_or_default(),
+            done,
+            context,
+        ))
+    }
+
+    /// The next value, without an object around it.
+    pub(crate) fn advance(this: &JsObject, context: &Context) -> JsResult<Option<JsValue>> {
+        let mut map_iterator = this
+            .downcast_mut::<Self>()
             .ok_or_else(|| JsNativeError::typ().with_message("`this` is not a MapIterator"))?;
 
         let item_kind = map_iterator.iteration_kind;
@@ -130,22 +152,18 @@ impl MapIterator {
             };
             if let Some((key, value)) = e {
                 let item = match item_kind {
-                    PropertyNameKind::Key => Ok(create_iter_result_object(key, false, context)),
-                    PropertyNameKind::Value => Ok(create_iter_result_object(value, false, context)),
+                    PropertyNameKind::Key => key,
+                    PropertyNameKind::Value => value,
                     PropertyNameKind::KeyAndValue => {
                         let result = Array::create_array_from_list([key, value], context);
-                        Ok(create_iter_result_object(result.into(), false, context))
+                        result.into()
                     }
                 };
                 map_iterator.iterated_map = Some(obj);
-                return item;
+                return Ok(Some(item));
             }
         }
 
-        Ok(create_iter_result_object(
-            JsValue::undefined(),
-            true,
-            context,
-        ))
+        Ok(None)
     }
 }

@@ -5,12 +5,10 @@ use boa_engine::object::builtins::{AlignedVec, JsArrayBuffer, JsTypedArray, JsUi
 use boa_engine::string::JsStrVariant;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsStr, JsString, JsValue};
 
+type Tool = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
+
 /// What `web/` calls these functions.
-pub const TOOLS: [(
-    &str,
-    usize,
-    fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
-); 4] = [
+pub const TOOLS: [(&str, usize, Tool); 4] = [
     ("toBytes", 1, to_bytes),
     ("toLetters", 1, to_letters),
     ("encode", 1, encode),

@@ -265,6 +265,14 @@ impl ScriptDocument {
         self.arm_timer_thread();
     }
 
+    /// Calls a global function with data. This is a lot faster than [`Self::eval`], above all
+    /// for large data.
+    pub fn call(&mut self, name: &str, args: &[serde_json::Value]) {
+        self.runtime.call(name, args);
+        self.request_redraw();
+        self.arm_timer_thread();
+    }
+
     /// Drain messages sent from JavaScript via the global
     /// `__blitz_send_message(message)` native function.
     ///

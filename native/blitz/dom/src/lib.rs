@@ -60,6 +60,7 @@ mod resolved_style;
 mod script_animation;
 /// Scrolling of nodes and the viewport, and scroll animations.
 mod scrolling;
+mod sticky;
 mod selection;
 mod shadow;
 /// Implementations that interact with servo's style engine

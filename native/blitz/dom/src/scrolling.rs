@@ -495,6 +495,7 @@ impl BaseDocument {
                     return false;
                 }
 
+                self.place_sticky();
                 self.queue_scroll_event(ScrollTarget::Viewport, timestamp);
 
                 self.shell_provider.request_redraw();
@@ -512,6 +513,7 @@ impl BaseDocument {
                 }
 
                 self.nodes.bump_geometry_generation();
+                self.place_sticky();
                 self.queue_scroll_event(ScrollTarget::Node(node_id), timestamp);
 
                 self.show_scrollbars(node_id);

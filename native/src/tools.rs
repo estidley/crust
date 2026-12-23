@@ -1,6 +1,6 @@
 //! Functions in Rust that the code in `web/` calls directly. Pages don't see them.
 
-use crate::{canvas, crypto, database, dialogs, media, wasm};
+use crate::{bytes, canvas, crypto, database, dialogs, media, wasm};
 use blitz_dom::Margin;
 use blitz_vibey_script::{document_of, node_of};
 use boa_engine::builtins::is_html_dda::IsHTMLDDA;
@@ -206,7 +206,10 @@ pub fn give_to_pages() {
             ("undetectable", 1usize, undetectable),
             ("keyframes", 1usize, keyframes),
             ("animate", 2usize, animate),
-        ] {
+        ]
+        .into_iter()
+        .chain(bytes::TOOLS)
+        {
             let built =
                 FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(func))
                     .name(js_string!(name))

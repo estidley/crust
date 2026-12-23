@@ -463,6 +463,8 @@ pub struct BaseDocument {
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
     /// [`NodeTree::changes`] and the frame time when styles and layout were last up to date.
     pub(crate) settled: Option<(u64, Timestamp)>,
+    /// The boxes with `position: sticky`, those further out first.
+    pub(crate) sticky: Vec<crate::sticky::Sticky>,
     /// The `<body>` whose overflow the page as a whole takes care of.
     pub(crate) body_for_page: Option<NodeId>,
     /// Whether something wants to hear from `layout_listener`. It costs a round of scripts, so
@@ -674,6 +676,7 @@ impl BaseDocument {
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
             settled: None,
+            sticky: Vec::new(),
             body_for_page: None,
             layout_is_observed: false,
             layout_listener: None,
@@ -3267,8 +3270,9 @@ impl BaseDocument {
         let mut current = Some(node_id);
         while let Some(id) = current {
             let node = &self.nodes[id];
-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
+            let sticky = self.sticky_offset(id);
+            pos.x += node.unrounded_layout().location.x + sticky.x - node.scroll_offset().x as f32;
+            pos.y += node.unrounded_layout().location.y + sticky.y - node.scroll_offset().y as f32;
             current = node.containing_block();
         }
         (pos, *self.nodes[node_id].unrounded_layout())

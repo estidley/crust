@@ -272,11 +272,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     fn is_still(&self, node_id: NodeId) -> bool {
         let tree = self.dom.tree();
         let node = &tree[node_id];
-        node.position() == Position::Fixed
-            && node
+        match node.position() {
+            Position::Fixed => node
                 .containing_block()
                 .and_then(|id| tree.get(id))
-                .is_some_and(|block| block.is_root_element())
+                .is_some_and(|block| block.is_root_element()),
+            Position::Sticky => self.dom.is_stuck(node_id),
+            _ => false,
+        }
     }
 
     /// Notes that the wheel scrolls this box and not the page.

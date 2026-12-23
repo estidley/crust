@@ -150,6 +150,7 @@ impl BaseDocument {
         self.resolve_layout();
         self.clamp_viewport_scroll();
         self.clamp_scroll_animation();
+        self.place_sticky();
         self.queue_scrollend_events();
         self.check_resize_observers();
         timer.record_time("layout");
@@ -545,6 +546,7 @@ impl BaseDocument {
         let available_space = self.initial_block_size().map(AvailableSpace::Definite);
 
         let root_element_id = crate::taffy_node_id(self.root_element().id);
+        self.sticky.clear();
 
         // println!("\n\nRESOLVE LAYOUT\n===========\n");
 

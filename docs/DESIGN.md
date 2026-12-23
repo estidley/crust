@@ -108,6 +108,10 @@ Scripts run in slices: `Slice` in `native/blitz/script/src/runtime.rs` ends a ro
 a few times what the last picture cost, or at once when somebody presses something. One long script
 still can't be interrupted, but the window scrolls meanwhile.
 
+Layout puts sticky boxes where they would be without `position: sticky`.
+`native/blitz/dom/src/sticky.rs` moves them after each layout and each scroll. Those that are stuck
+to the window are painted apart, like `position: fixed`, so they don't move with the picture.
+
 What `html` or `body` say about `overflow` counts for the page as a whole, not for their own boxes:
 `Node::gives_overflow_to_page` decides, and layout, painting, hit tests and scrolling all ask it.
 

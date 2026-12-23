@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use web_time::Instant;
 
 use blitz_dom::BaseDocument;
-use boa_engine::{Context, Finalize, JsResult, JsValue, NativeFunction, Source, Trace, js_string};
+use boa_engine::{
+    Context, Finalize, JsResult, JsString, JsValue, NativeFunction, Source, Trace, js_string,
+};
 use boa_runtime::Console;
 use boa_runtime::console::{ConsoleState, Logger};
 use url::Url;
@@ -64,6 +66,8 @@ pub(crate) struct ScriptRuntime {
     /// Timers that are due and didn't fit into the last slice of time.
     late: VecDeque<Timer>,
     pub slice: Option<Slice>,
+    /// What the document's number of changes was when the elements with an `id` got their globals.
+    named_at: Option<u64>,
 }
 
 /// How long scripts may run before something else has its turn. A script that has begun runs to its
@@ -157,6 +161,7 @@ impl ScriptRuntime {
             module_loader,
             late: VecDeque::new(),
             slice: None,
+            named_at: None,
         };
 
         // Install JavaScript APIs after the native bindings.
@@ -171,6 +176,29 @@ impl ScriptRuntime {
     pub fn eval(&mut self, code: &str, description: &str) {
         self.eval_internal(code, description);
         self.run_jobs(description);
+    }
+
+    /// Calls a global function, then drains the microtask queue. Unlike with [`Self::eval`],
+    /// nothing has to be parsed.
+    pub fn call(&mut self, name: &str, args: &[serde_json::Value]) {
+        if let Err(error) = self.call_internal(name, args) {
+            report_js_error(&self.ctx, &mut self.context, name, &error);
+        }
+        self.run_jobs(name);
+    }
+
+    fn call_internal(&mut self, name: &str, args: &[serde_json::Value]) -> JsResult<()> {
+        let context = &mut self.context;
+        let function = context
+            .global_object()
+            .get(JsString::from(name), context)?;
+        let Some(function) = function.as_callable() else {
+            return Ok(());
+        };
+        let args = args.iter().map(|arg| JsValue::from_json(arg, context));
+        let args = args.collect::<JsResult<Vec<_>>>()?;
+        function.call(&JsValue::undefined(), &args, context)?;
+        Ok(())
     }
 
     fn eval_internal(&mut self, code: &str, description: &str) {

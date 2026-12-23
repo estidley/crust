@@ -17,6 +17,12 @@ impl ScriptRuntime {
     pub fn sync_named_element_globals(&mut self) {
         use boa_engine::property::{PropertyDescriptor, PropertyKey};
 
+        let changes = self.ctx.doc.borrow().changes();
+        if self.named_at == Some(changes) {
+            return;
+        }
+        self.named_at = Some(changes);
+
         let ids: Vec<(String, NodeId)> = {
             let doc = self.ctx.doc.borrow();
             let mut ids = Vec::new();

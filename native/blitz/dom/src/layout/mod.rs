@@ -975,6 +975,7 @@ impl RoundTree for LayoutPassState<'_> {
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
         *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
+        self.note_sticky(dom_node_id(node_id), layout.location);
         self.clamp_node_scroll_offset(dom_node_id(node_id));
     }
 

@@ -264,8 +264,9 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).
-- [ ] Headers with `position: sticky`, scrollbars of boxes and frames that can be dragged, and
-      animations that don't wait for scripts.
+- [x] Headers with `position: sticky` (Claude, `native/blitz/dom/src/sticky.rs`).
+- [ ] Scrollbars of boxes and frames that can be dragged, and animations that don't wait for
+      scripts.
 - [x] Hidden tabs draw nothing, get no animation frames, and run their timers once a
       second. *Claude*
 - [ ] Put idle tabs to sleep, for real this time ("Memory Saver").

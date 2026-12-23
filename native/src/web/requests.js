@@ -1,17 +1,6 @@
     // --- Bytes ---------------------------------------------------------------
     // Between Crust and scripts, bytes travel as text with one character each.
-    const toLetters = (bytes) => {
-        let text = "";
-        for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode.apply(null, bytes.subarray(at, at + 8192));
-        return text;
-    };
-    const toBytes = (letters) => {
-        const bytes = new Uint8Array(letters.length);
-        for (let at = 0; at < letters.length; at++) bytes[at] = letters.charCodeAt(at);
-        return bytes;
-    };
-    const encode = (text) => (/^[\x00-\x7f]*$/.test(text) ? text : toLetters(new TextEncoder().encode(text)));
-    const decode = (letters) => (/^[\x00-\x7f]*$/.test(letters) ? letters : new TextDecoder().decode(toBytes(letters)));
+    const { toLetters, toBytes, encode, decode } = tools;
 
     const contents = new WeakMap();
     class Blob {

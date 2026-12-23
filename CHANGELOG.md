@@ -1,5 +1,14 @@
 # Changes
 
+## v0.1.6
+
+- Headers and side bars with `position: sticky` stay in view while the page scrolls, also inside
+  boxes that scroll on their own.
+- What a page waits for (answers from the network, timers of videos, new sizes) reaches its scripts
+  without being read as source code first, and without a walk through the whole page each time.
+- `JSON.parse` and `JSON.stringify` work directly on the text. Before, JSON was run like a program.
+- Files and pieces of video get to scripts without a turn of a loop for each byte.
+
 ## v0.1.5
 
 - Pages scroll at once, even while their scripts are busy. The window moves the picture itself and
@@ -13,7 +22,7 @@
 - One notch of the wheel scrolls as far as in Chrome, and scripts hear the right direction.
 - Links to a part of a page open there.
 
-Known problems: the same as in 0.1.4, except that `position: sticky` headers still scroll away.
+Known problems: the same as in 0.1.4, and `position: sticky` headers scroll away.
 
 ## v0.1.4
 

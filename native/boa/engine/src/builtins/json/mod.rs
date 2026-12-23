@@ -13,18 +13,12 @@
 //! [json]: https://www.json.org/json-en.html
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON
 
-use std::{borrow::Cow, iter::once};
-
-use rustc_hash::FxHashSet;
-
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, Gc, Trace};
-use boa_macros::utf16;
-use itertools::Itertools;
 
 use crate::JsExpect;
 use crate::{
-    Context, JsArgs, JsBigInt, JsData, JsResult, JsString, JsValue, SpannedSourceText,
+    Context, JsArgs, JsData, JsResult, JsString, JsValue, SpannedSourceText,
     builtins::BuiltInObject,
     bytecompiler::ByteCompiler,
     context::intrinsics::Intrinsics,
@@ -33,7 +27,7 @@ use crate::{
     object::{IntegrityLevel, JsObject, internal_methods::InternalMethodPropertyContext},
     property::{Attribute, PropertyNameKind},
     realm::Realm,
-    string::{CodePoint, StaticJsStrings},
+    string::StaticJsStrings,
     symbol::JsSymbol,
     value::IntegerOrInfinity,
     vm::{CallFrame, CallFrameFlags, source_info::SourcePath},
@@ -43,12 +37,8 @@ use boa_parser::{Parser, Source};
 use super::{BuiltInBuilder, IntrinsicObject};
 
 /// Converts a nibble (0-15) to its lowercase hex digit as a UTF-16 code unit.
-const fn to_hex_digit(val: u16) -> u16 {
-    match val & 0xF {
-        v @ 0..=9 => b'0' as u16 + v,
-        v => b'a' as u16 + (v - 10),
-    }
-}
+mod read;
+mod write;
 
 #[cfg(test)]
 mod tests;
@@ -241,7 +231,13 @@ impl Json {
             .first()
             .cloned()
             .unwrap_or_default()
-            .to_string(context)?
+            .to_string(context)?;
+
+        // Only a reviver needs to know where in the text the values are.
+        if !args.get_or_undefined(1).is_callable() {
+            return read::read(&json_string, context);
+        }
+        let json_string = json_string
             .to_std_string()
             .map_err(|e| JsNativeError::syntax().with_message(e.to_string()))?;
 
@@ -627,9 +623,6 @@ impl Json {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        // 1. Let indent be the empty String.
-        let indent = js_string!();
-
         // 2. Let PropertyList and ReplacerFunction be undefined.
         let mut property_list = None;
         let mut replacer_function = None;
@@ -737,514 +730,8 @@ impl Json {
             js_string!()
         };
 
-        // 9. Let wrapper be ! OrdinaryObjectCreate(%Object.prototype%).
-        let wrapper = JsObject::with_object_proto(context.intrinsics());
-
-        // 10. Perform ! CreateDataPropertyOrThrow(wrapper, the empty String, value).
-        wrapper
-            .create_data_property_or_throw(js_string!(), args.get_or_undefined(0).clone(), context)
-            .js_expect("CreateDataPropertyOrThrow should never fail here")?;
-
-        // 11. Let state be the Record { [[ReplacerFunction]]: ReplacerFunction, [[Stack]]: stack, [[Indent]]: indent, [[Gap]]: gap, [[PropertyList]]: PropertyList }.
-        let mut state = StateRecord {
-            replacer_function,
-            stack_set: FxHashSet::default(),
-            indent,
-            gap,
-            property_list,
-        };
-
-        // 12. Return ? SerializeJSONProperty(state, the empty String, wrapper).
-        Ok(
-            Self::serialize_json_property(&mut state, js_string!(), &wrapper, context)?
-                .map(Into::into)
-                .unwrap_or_default(),
-        )
+        // 9. to 12. With an object around the value, in case there is a replacer.
+        write::Writer::new(replacer_function, property_list, gap)
+            .write(args.get_or_undefined(0).clone(), context)
     }
-
-    /// `25.5.2.1 SerializeJSONProperty ( state, key, holder )`
-    ///
-    /// More information:
-    ///  - [ECMAScript reference][spec]
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-serializejsonproperty
-    fn serialize_json_property(
-        state: &mut StateRecord,
-        key: JsString,
-        holder: &JsObject,
-        context: &mut Context,
-    ) -> JsResult<Option<JsString>> {
-        // 1. Let value be ? Get(holder, key).
-        let mut value = holder.get(key.clone(), context)?;
-
-        // 2. If Type(value) is Object or BigInt, then
-        if value.is_object() || value.is_bigint() {
-            // a. Let toJSON be ? GetV(value, "toJSON").
-            let to_json = value.get_v(js_string!("toJSON"), context)?;
-
-            // b. If IsCallable(toJSON) is true, then
-            if let Some(obj) = to_json.as_callable() {
-                // i. Set value to ? Call(toJSON, value, « key »).
-                value = obj.call(&value, &[key.clone().into()], context)?;
-            }
-        }
-
-        // 3. If state.[[ReplacerFunction]] is not undefined, then
-        if let Some(obj) = &state.replacer_function {
-            // a. Set value to ? Call(state.[[ReplacerFunction]], holder, « key, value »).
-            value = obj.call(&holder.clone().into(), &[key.into(), value], context)?;
-        }
-
-        // 4. If Type(value) is Object, then
-        if let Some(obj) = value.as_object() {
-            // a. If value has a [[NumberData]] internal slot, then
-            if obj.is::<f64>() {
-                // i. Set value to ? ToNumber(value).
-                value = value.to_number(context)?.into();
-            }
-            // b. Else if value has a [[StringData]] internal slot, then
-            else if obj.is::<JsString>() {
-                // i. Set value to ? ToString(value).
-                value = value.to_string(context)?.into();
-            }
-            // c. Else if value has a [[BooleanData]] internal slot, then
-            else if let Some(boolean) = obj.downcast_ref::<bool>() {
-                // i. Set value to value.[[BooleanData]].
-                value = (*boolean).into();
-            }
-            // d. Else if value has a [[BigIntData]] internal slot, then
-            else if let Some(bigint) = obj.downcast_ref::<JsBigInt>() {
-                // i. Set value to value.[[BigIntData]].
-                value = bigint.clone().into();
-            }
-            // e. Else if value has a [[IsRawJSON]] internal slot, then
-            else if obj.is::<RawJson>() {
-                // i. Return the value of the "rawJSON" property of value.
-                let raw = obj.get(js_string!("rawJSON"), context)?;
-                return Ok(raw.as_string());
-            }
-        }
-
-        // 5. If value is null, return "null".
-        if value.is_null() {
-            return Ok(Some(js_string!("null")));
-        }
-
-        // 6. If value is true, return "true".
-        // 7. If value is false, return "false".
-        if value.is_boolean() {
-            return Ok(Some(js_string!(if value.to_boolean() {
-                "true"
-            } else {
-                "false"
-            })));
-        }
-
-        // 8. If Type(value) is String, return QuoteJSONString(value).
-        if let Some(s) = value.as_string() {
-            return Ok(Some(Self::quote_json_string(&s)));
-        }
-
-        // 9. If Type(value) is Number, then
-        if let Some(n) = value.as_number() {
-            // a. If value is finite, return ! ToString(value).
-            if n.is_finite() {
-                return Ok(Some(
-                    value
-                        .to_string(context)
-                        .js_expect("ToString should never fail here")?,
-                ));
-            }
-
-            // b. Return "null".
-            return Ok(Some(js_string!("null")));
-        }
-
-        // 10. If Type(value) is BigInt, throw a TypeError exception.
-        if value.is_bigint() {
-            return Err(JsNativeError::typ()
-                .with_message("cannot serialize bigint to JSON")
-                .into());
-        }
-
-        // 11. If Type(value) is Object and IsCallable(value) is false, then
-        if let Some(obj) = value.as_object()
-            && !obj.is_callable()
-        {
-            // a. Let isArray be ? IsArray(value).
-            // b. If isArray is true, return ? SerializeJSONArray(state, value).
-            // c. Return ? SerializeJSONObject(state, value).
-            return if obj.is_array_abstract()? {
-                Ok(Some(Self::serialize_json_array(state, &obj, context)?))
-            } else {
-                Ok(Some(Self::serialize_json_object(state, &obj, context)?))
-            };
-        }
-
-        // 12. Return undefined.
-        Ok(None)
-    }
-
-    /// `25.5.2.2 QuoteJSONString ( value )`
-    ///
-    /// More information:
-    ///  - [ECMAScript reference][spec]
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-quotejsonstring
-    fn quote_json_string(value: &JsString) -> JsString {
-        let mut buf = [0; 2];
-        // 1. Let product be the String value consisting solely of the code unit 0x0022 (QUOTATION MARK).
-        let mut product = Vec::with_capacity(value.len() + 2);
-        product.push('"' as u16);
-
-        // 2. For each code point C of ! StringToCodePoints(value), do
-        for code_point in value.code_points() {
-            match code_point {
-                // a. If C is listed in the "Code Point" column of Table 73, then
-                // i. Set product to the string-concatenation of product and the
-                // escape sequence for C as specified in the "Escape Sequence"
-                // column of the corresponding row.
-                CodePoint::Unicode('\u{0008}') => product.extend_from_slice(utf16!(r"\b")),
-                CodePoint::Unicode('\u{0009}') => product.extend_from_slice(utf16!(r"\t")),
-                CodePoint::Unicode('\u{000A}') => product.extend_from_slice(utf16!(r"\n")),
-                CodePoint::Unicode('\u{000C}') => product.extend_from_slice(utf16!(r"\f")),
-                CodePoint::Unicode('\u{000D}') => product.extend_from_slice(utf16!(r"\r")),
-                CodePoint::Unicode('\u{0022}') => product.extend_from_slice(utf16!(r#"\""#)),
-                CodePoint::Unicode('\u{005C}') => product.extend_from_slice(utf16!(r"\\")),
-                // b. Else if C has a numeric value less than 0x0020 (SPACE), or
-                // if C has the same numeric value as a leading surrogate or
-                // trailing surrogate, then
-                //     i. Let unit be the code unit whose numeric value is that
-                //     of C.
-                //     ii. Set product to the string-concatenation of product
-                //     and UnicodeEscape(unit).
-                CodePoint::Unicode(c) if c < '\u{0020}' => {
-                    let val = c as u16;
-                    product.extend_from_slice(&[
-                        '\\' as u16,
-                        'u' as u16,
-                        to_hex_digit(val >> 12),
-                        to_hex_digit((val >> 8) & 0xF),
-                        to_hex_digit((val >> 4) & 0xF),
-                        to_hex_digit(val & 0xF),
-                    ]);
-                }
-                CodePoint::UnpairedSurrogate(surr) => {
-                    product.extend_from_slice(&[
-                        '\\' as u16,
-                        'u' as u16,
-                        to_hex_digit(surr >> 12),
-                        to_hex_digit((surr >> 8) & 0xF),
-                        to_hex_digit((surr >> 4) & 0xF),
-                        to_hex_digit(surr & 0xF),
-                    ]);
-                }
-                // c. Else,
-                CodePoint::Unicode(c) => {
-                    // i. Set product to the string-concatenation of product and ! UTF16EncodeCodePoint(C).
-                    product.extend_from_slice(c.encode_utf16(&mut buf));
-                }
-            }
-        }
-
-        // 3. Set product to the string-concatenation of product and the code unit 0x0022 (QUOTATION MARK).
-        product.push('"' as u16);
-
-        // 4. Return product.
-        js_string!(&product[..])
-    }
-
-    /// `25.5.2.4 SerializeJSONObject ( state, value )`
-    ///
-    /// More information:
-    ///  - [ECMAScript reference][spec]
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-serializejsonobject
-    fn serialize_json_object(
-        state: &mut StateRecord,
-        value: &JsObject,
-        context: &mut Context,
-    ) -> JsResult<JsString> {
-        // 1. If state.[[Stack]] contains value, throw a TypeError exception because the structure is cyclical.
-        if !state.stack_set.insert(value.clone()) {
-            return Err(JsNativeError::typ()
-                .with_message("cyclic object value")
-                .into());
-        }
-
-        // 3. Let stepback be state.[[Indent]].
-        let stepback = state.indent.clone();
-
-        // 4. Set state.[[Indent]] to the string-concatenation of state.[[Indent]] and state.[[Gap]].
-        state.indent = js_string!(&state.indent, &state.gap);
-
-        // 5. If state.[[PropertyList]] is not undefined, then
-        let k = if let Some(p) = &state.property_list {
-            // a. Let K be state.[[PropertyList]].
-            p.clone()
-        // 6. Else,
-        } else {
-            // a. Let K be ? EnumerableOwnPropertyNames(value, key).
-            let keys = value.enumerable_own_property_names(PropertyNameKind::Key, context);
-            // 11. Remove value from state.[[Stack]] on error.
-            let keys = match keys {
-                Ok(k) => k,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e);
-                }
-            };
-            // Unwrap is safe, because EnumerableOwnPropertyNames with kind "key" only returns string values.
-            match keys
-                .iter()
-                .map(|v| {
-                    v.to_string(context)
-                        .js_expect("EnumerableOwnPropertyNames only returns strings")
-                })
-                .collect::<Result<Vec<_>, _>>()
-            {
-                Ok(k) => k,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e.into());
-                }
-            }
-        };
-
-        // 7. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(k.len());
-
-        // 8. For each element P of K, do
-        for p in &k {
-            // a. Let strP be ? SerializeJSONProperty(state, P, value).
-            let str_p = Self::serialize_json_property(state, p.clone(), value, context);
-            let str_p = match str_p {
-                Ok(v) => v,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e);
-                }
-            };
-
-            // b. If strP is not undefined, then
-            if let Some(str_p) = str_p {
-                // i. Let member be QuoteJSONString(P).
-                let mut member = Self::quote_json_string(p).iter().collect::<Vec<_>>();
-
-                // ii. Set member to the string-concatenation of member and ":".
-                member.push(':' as u16);
-
-                // iii. If state.[[Gap]] is not the empty String, then
-                if !state.gap.is_empty() {
-                    // 1. Set member to the string-concatenation of member and the code unit 0x0020 (SPACE).
-                    member.push(' ' as u16);
-                }
-
-                // iv. Set member to the string-concatenation of member and strP.
-                member.extend(str_p.iter());
-
-                // v. Append member to partial.
-                partial.push(member);
-            }
-        }
-
-        // 9. If partial is empty, then
-        let r#final = if partial.is_empty() {
-            // a. Let final be "{}".
-            js_string!("{}")
-        // 10. Else,
-        } else {
-            // a. If state.[[Gap]] is the empty String, then
-            if state.gap.is_empty() {
-                // i. Let properties be the String value formed by concatenating all the element Strings of partial
-                //    with each adjacent pair of Strings separated with the code unit 0x002C (COMMA).
-                //    A comma is not inserted either before the first String or after the last String.
-                // ii. Let final be the string-concatenation of "{", properties, and "}".
-                let separator = utf16!(",");
-                let result = once(utf16!("{"))
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Vec::as_slice),
-                        separator,
-                    ))
-                    .chain(once(utf16!("}")))
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            // b. Else,
-            } else {
-                // i. Let separator be the string-concatenation of the code unit 0x002C (COMMA),
-                //    the code unit 0x000A (LINE FEED), and state.[[Indent]].
-                let mut separator = utf16!(",\n").to_vec();
-                separator.extend(state.indent.iter());
-                // ii. Let properties be the String value formed by concatenating all the element Strings of partial
-                //     with each adjacent pair of Strings separated with separator.
-                //     The separator String is not inserted either before the first String or after the last String.
-                // iii. Let final be the string-concatenation of "{", the code
-                //      unit 0x000A (LINE FEED), state.[[Indent]], properties,
-                //      the code unit 0x000A (LINE FEED), stepback, and "}".
-                let indent_vec = state.indent.to_vec();
-                let stepback_vec = stepback.to_vec();
-                let result = [utf16!("{\n"), &indent_vec[..]]
-                    .into_iter()
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Vec::as_slice),
-                        &separator,
-                    ))
-                    .chain([utf16!("\n"), &stepback_vec[..], utf16!("}")])
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            }
-        };
-
-        // 12. Set state.[[Indent]] to stepback.
-        state.indent = stepback;
-
-        // 11. Remove value from state.[[Stack]].
-        let removed = state.stack_set.remove(value);
-        debug_assert!(removed);
-
-        // 13. Return final.
-        Ok(r#final)
-    }
-
-    /// `25.5.2.5 SerializeJSONArray ( state, value )`
-    ///
-    /// More information:
-    ///  - [ECMAScript reference][spec]
-    ///
-    /// [spec]: https://tc39.es/ecma262/#sec-serializejsonarray
-    fn serialize_json_array(
-        state: &mut StateRecord,
-        value: &JsObject,
-        context: &mut Context,
-    ) -> JsResult<JsString> {
-        // 1. If state.[[Stack]] contains value, throw a TypeError exception because the structure is cyclical.
-        if !state.stack_set.insert(value.clone()) {
-            return Err(JsNativeError::typ()
-                .with_message("cyclic object value")
-                .into());
-        }
-
-        // 3. Let stepback be state.[[Indent]].
-        let stepback = state.indent.clone();
-
-        // 4. Set state.[[Indent]] to the string-concatenation of state.[[Indent]] and state.[[Gap]].
-        state.indent = js_string!(&state.indent, &state.gap);
-
-        // 6. Let len be ? LengthOfArrayLike(value).
-        let len = match value.length_of_array_like(context) {
-            Ok(n) => n,
-            Err(e) => {
-                let removed = state.stack_set.remove(value);
-                debug_assert!(removed);
-                return Err(e);
-            }
-        };
-
-        // 5. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(len as usize);
-
-        // 7. Let index be 0.
-        let mut index = 0;
-
-        // 8. Repeat, while index < len,
-        while index < len {
-            // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
-            let str_p = Self::serialize_json_property(state, index.into(), value, context);
-            let str_p = match str_p {
-                Ok(v) => v,
-                Err(e) => {
-                    let removed = state.stack_set.remove(value);
-                    debug_assert!(removed);
-                    return Err(e);
-                }
-            };
-
-            // b. If strP is undefined, then
-            if let Some(str_p) = str_p {
-                // i. Append strP to partial.
-                partial.push(Cow::Owned(str_p.iter().collect::<_>()));
-            // c. Else,
-            } else {
-                // i. Append "null" to partial.
-                partial.push(Cow::Borrowed(utf16!("null")));
-            }
-
-            // d. Set index to index + 1.
-            index += 1;
-        }
-
-        // 9. If partial is empty, then
-        let r#final = if partial.is_empty() {
-            // a. Let final be "[]".
-            js_string!("[]")
-        // 10. Else,
-        } else {
-            // a. If state.[[Gap]] is the empty String, then
-            if state.gap.is_empty() {
-                // i. Let properties be the String value formed by concatenating all the element Strings of partial
-                //    with each adjacent pair of Strings separated with the code unit 0x002C (COMMA).
-                //    A comma is not inserted either before the first String or after the last String.
-                // ii. Let final be the string-concatenation of "[", properties, and "]".
-                let separator = utf16!(",");
-                let result = once(utf16!("["))
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Cow::as_ref),
-                        separator,
-                    ))
-                    .chain(once(utf16!("]")))
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            // b. Else,
-            } else {
-                // i. Let separator be the string-concatenation of the code unit 0x002C (COMMA),
-                //    the code unit 0x000A (LINE FEED), and state.[[Indent]].
-                let mut separator = utf16!(",\n").to_vec();
-                separator.extend(state.indent.iter());
-                // ii. Let properties be the String value formed by concatenating all the element Strings of partial
-                //     with each adjacent pair of Strings separated with separator.
-                //     The separator String is not inserted either before the first String or after the last String.
-                // iii. Let final be the string-concatenation of "[", the code unit 0x000A (LINE FEED), state.[[Indent]], properties, the code unit 0x000A (LINE FEED), stepback, and "]".
-                let indent_vec = state.indent.to_vec();
-                let stepback_vec = stepback.to_vec();
-                let result = [utf16!("[\n"), &indent_vec[..]]
-                    .into_iter()
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Cow::as_ref),
-                        &separator,
-                    ))
-                    .chain([utf16!("\n"), &stepback_vec[..], utf16!("]")])
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            }
-        };
-
-        // 12. Set state.[[Indent]] to stepback.
-        state.indent = stepback;
-
-        // 11. Remove value from state.[[Stack]].
-        let removed = state.stack_set.remove(value);
-        debug_assert!(removed);
-
-        // 13. Return final.
-        Ok(r#final)
-    }
-}
-
-struct StateRecord {
-    replacer_function: Option<JsObject>,
-    stack_set: FxHashSet<JsObject>,
-    indent: JsString,
-    gap: JsString,
-    property_list: Option<Vec<JsString>>,
 }

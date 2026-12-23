@@ -567,7 +567,6 @@ pub fn deliver(
     slice: Option<&Slice>,
 ) -> bool {
     let mut any = false;
-    let tok_js = json_for_js(&Value::String(deliver_token.to_owned()));
     let is_paused = slice.is_some_and(|slice| slice.is_paused);
     while !is_paused && !(any && slice.is_some_and(Slice::is_over)) {
         let Some(mail) = mailbox.next() else {
@@ -577,17 +576,20 @@ pub fn deliver(
         let message = match mail {
             Mail::Say(message) => message,
             Mail::Run { id, code } => {
-                script.eval(&format!(
-                    "__crust_deliver({tok_js},{{id:{id},starts:true}})"
-                ));
+                say(script, deliver_token, json!({ "id": id, "starts": true }));
                 script.eval(&code);
                 json!({ "id": id, "ran": true })
             }
         };
-        let msg_js = json_for_js(&message);
-        script.eval(&format!("__crust_deliver({tok_js},{msg_js})"));
+        say(script, deliver_token, message);
     }
     any
+}
+
+/// Gives a message to the code in `web/`.
+fn say(script: &mut ScriptDocument, deliver_token: &str, message: Value) {
+    let token = Value::String(deliver_token.to_owned());
+    script.call("__crust_deliver", &[token, message]);
 }
 
 /// The short names a page gives to modules, in `<script type="importmap">`.
@@ -665,19 +667,19 @@ impl Page {
         }
     }
 
+    fn say(&mut self, message: Value) {
+        say(&mut self.script, &self.deliver_token, message);
+    }
+
     /// The page has another size now.
     pub fn resized(&mut self) {
-        let token = json_for_js(&Value::String(self.deliver_token.clone()));
-        self.script
-            .eval(&format!("__crust_deliver({token},{{resized:true}})"));
+        self.say(json!({ "resized": true }));
     }
 
     /// Pages hear whether anybody can see them, and don't draw while nobody can.
     pub fn set_shown(&mut self, shown: bool) {
         self.script.set_hidden(!shown);
-        let token = json_for_js(&Value::String(self.deliver_token.clone()));
-        self.script
-            .eval(&format!("__crust_deliver({token},{{shown:{shown}}})"));
+        self.say(json!({ "shown": shown }));
     }
 
     fn send(&mut self, order: Order) {
@@ -719,10 +721,7 @@ impl Page {
     }
 
     fn tell_fullscreen(&mut self, on: bool, refused: bool) {
-        let token = json_for_js(&Value::String(self.deliver_token.clone()));
-        let what = json!({ "full": on, "refused": refused });
-        self.script
-            .eval(&format!("__crust_deliver({token},{what})"));
+        self.say(json!({ "full": on, "refused": refused }));
     }
 
     pub fn find(&mut self, words: &str, step: isize) {
@@ -739,10 +738,7 @@ impl Page {
         for (url, name) in files {
             if url.scheme() == "blob" {
                 // Only the page's scripts know what is in it.
-                let token = json_for_js(&Value::String(self.deliver_token.clone()));
-                let what = json_for_js(&json!({ "keep": url.as_str(), "name": name }));
-                self.script
-                    .eval(&format!("__crust_deliver({token},{what})"));
+                self.say(json!({ "keep": url.as_str(), "name": name }));
                 self.grant_wishes();
             } else {
                 let name = Some(name).filter(|name| !name.is_empty());
@@ -886,9 +882,7 @@ impl Page {
             return false;
         }
         let before = self.script.inner().changes();
-        let token = json_for_js(&Value::String(self.deliver_token.clone()));
-        self.script
-            .eval(&format!("__crust_deliver({token},{{layout:true}})"));
+        self.say(json!({ "layout": true }));
         self.script.inner().changes() != before
     }
 
@@ -1900,6 +1894,142 @@ mod tests {
             script.inner_mut().resolve_at_frame_time();
             assert!(script.inner().viewport_scrollbar().is_none(), "{hides}");
         }
+    }
+
+    #[test]
+    fn json_becomes_values() {
+        let mut script = empty_page();
+        script.eval(
+            r#"var wrong = [];
+            const is = (what, was, wanted) => Object.is(was, wanted) || wrong.push(`${what}: ${was}`);
+            const why = (text) => { try { JSON.parse(text); return "read"; } catch (e) { return `${e.name}: ${e.message}`; } };
+            for (const text of [
+                '{"a":[1,-2,3.5,1e+21,true,false,null,"x"],"b":{"c":{}},"d":[]}',
+                '{"1":"one","2":"two","name":"\u00fc \u4e2d \ud83d\ude00 \\"\\\\\\n","\u00fc":1}',
+                "[123456789,1234567890,-999999999,2147483648,12345678901234567000,0.1,5e-324]",
+                "[[],{},[{}]]", '"\u4e2d"', "7",
+            ]) is(text, JSON.stringify(JSON.parse(text)), text);
+            is("white space", JSON.parse(" \n\r\t[ 1 , { \"a\" : 2 } ] ")[1].a, 2);
+            is("minus zero", JSON.parse("-0"), -0);
+            is("escapes", JSON.parse('"\\u0041\\ud83d\\ude00\\/\\b\\f\\r\\t\\u00e9"'), "A\u{1F600}/\b\f\r\t\u00e9");
+            is("half a pair", JSON.parse('"\\ud83d"').charCodeAt(0), 0xd83d);
+            is("twice", JSON.parse('{"a":1,"a":2}').a, 2);
+            const odd = JSON.parse('{"b":1,"a":2,"1":3,"__proto__":5}');
+            is("names", Object.keys(odd).join(), "1,b,a,__proto__");
+            is("prototype", Object.getPrototypeOf(odd), Object.prototype);
+            odd.a = "x"; odd.more = 1; is("change", JSON.stringify(odd), '{"1":3,"b":1,"a":"x","__proto__":5,"more":1}');
+            is("same names", JSON.parse('[{"xy":1},{"xy":2},{"yx":3}]').map((o) => o.xy ?? o.yx).join(), "1,2,3");
+            is("grown", JSON.parse("[1,2]").concat(3).length, 3);
+            is("deep", JSON.parse("[".repeat(1e5) + "]".repeat(1e5)).length, 1);
+            is("reviver", JSON.parse("[1,2]", (k, v) => (k === "0" ? 5 : v))[0], 5);
+            for (const text of ["", " ", "[1,]", '{"a":1,}', "{,}", "[,1]", "01", "1.", ".5", "+1", "-", "1e", "[1 2]", "tru",
+                "truex", "'a'", "{a:1}", '{"a"}', '{"a":}', '"\\x"', '"\\u12g4"', '"\t"', '"a', "1 1", "\u00a01", "NaN", "[1]]", "]"])
+                if (!why(text).startsWith("SyntaxError")) wrong.push(`${text} was ${why(text)}`);
+            is("end", why("{"), "SyntaxError: Unexpected end of JSON input");
+            is("nothing", why(undefined), 'SyntaxError: "undefined" is not valid JSON');
+            is("page", why("<!DOCTYPE html><html></html>"), `SyntaxError: Unexpected token '<', "<!DOCTYPE "... is not valid JSON`);"#,
+        );
+        let said = asked(&mut script, "wrong.length ? wrong.join('; ') : 'all right'");
+        assert!(said.contains("all right"), "{said}");
+    }
+
+    #[test]
+    fn values_become_json() {
+        let mut script = empty_page();
+        script.eval(
+            r#"var wrong = [];
+            const is = (what, was, wanted) => Object.is(was, wanted) || wrong.push(`${what}: ${was}`);
+            const all = { a: [1, -0, 1.5, NaN, null, undefined, () => 1, Symbol()], b: undefined, c() {}, 2: true, d: {}, e: [], f: "x" };
+            is("all", JSON.stringify(all), '{"2":true,"a":[1,0,1.5,null,null,null,null,null],"d":{},"e":[],"f":"x"}');
+            is("indented", JSON.stringify({ a: [1, {}], b: { c: [] }, x: undefined }, null, 2),
+                '{\n  "a": [\n    1,\n    {}\n  ],\n  "b": {\n    "c": []\n  }\n}');
+            is("indented with", JSON.stringify([[1]], null, "\u4e2d"), "[\n\u4e2d[\n\u4e2d\u4e2d1\n\u4e2d]\n]");
+            is("escapes", JSON.stringify('"\\/\b\f\n\r\t\0\x7f\u00e9'), '"\\"\\\\/\\b\\f\\n\\r\\t\\u0000\x7f\u00e9"');
+            is("wide", JSON.stringify({ "\u00fc": "\u4e2d\n\ud83d\ude00\ud83d\udc00\ud83dx" }), '{"\u00fc":"\u4e2d\\n\ud83d\ude00\ud83d\udc00\\ud83dx"}');
+            is("wide later", JSON.stringify(["\u00fc", "\u4e2d", "a"]), '["\u00fc","\u4e2d","a"]');
+            is("nothing", JSON.stringify(undefined), undefined);
+            is("a function", JSON.stringify(() => 1), undefined);
+            is("boxed", JSON.stringify([new Number(3), new String("s"), new Boolean(false), Object(Symbol())]), '[3,"s",false,{}]');
+            is("a date", JSON.stringify({ d: new Date(0) }), '{"d":"1970-01-01T00:00:00.000Z"}');
+            const keys = [];
+            JSON.stringify([{ toJSON(key) { keys.push(typeof key, key); } }]);
+            is("keys", keys.join(), "string,0");
+            is("replaced", JSON.stringify({ a: 1, b: [2, "x"] }, function (key, value) {
+                return typeof value === "number" ? value + (this[key] === value ? 1 : 100) : value; }), '{"a":2,"b":[3,"x"]}');
+            is("holder", JSON.stringify(1, function (key) { return Object.keys(this).length + JSON.stringify(key); }), '"1\\"\\""');
+            is("chosen", JSON.stringify({ a: 1, b: { a: 2, c: 3 }, c: 4 }, ["b", "a", "a", 1]), '{"b":{"a":2},"a":1}');
+            const twice = { x: 1 };
+            is("twice", JSON.stringify([twice, twice]), '[{"x":1},{"x":1}]');
+            const round = { a: [] }; round.a.push(round);
+            for (const bad of [round, 1n, [Object(1n)]]) {
+                try { wrong.push("wrote " + JSON.stringify(bad)); } catch (error) { is("kind", error.name, "TypeError"); }
+            }"#,
+        );
+        let said = asked(&mut script, "wrong.length ? wrong.join('; ') : 'all right'");
+        assert!(said.contains("all right"), "{said}");
+    }
+
+    #[test]
+    fn bytes_and_text_become_each_other() {
+        let mut script = empty_page();
+        script.eval(
+            r#"var said = "nothing";
+            const is = (what, was, wanted) => { if (was !== wanted) throw `${what}: ${was}`; };
+            (async () => {
+                const all = Uint8Array.from({ length: 256 }, (_, at) => at);
+                const back = new Uint8Array(await new Blob([all.subarray(1), all.buffer]).arrayBuffer());
+                is("bytes", back.join(), [...all.subarray(1), ...all].join());
+                is("plain", await new Response("abc").text(), "abc");
+                const text = "\u00fc \u4e2d \ud83d\ude00";
+                is("text", await new Response(text).text(), text);
+                is("utf-8", (await new Response(text).bytes()).join(), "195,188,32,228,184,173,32,240,159,152,128");
+                is("half a pair", await new Blob(["a\ud83d"]).text(), "a\ufffd");
+                is("mark", await new Blob([new Uint8Array([0xef, 0xbb, 0xbf, 0x61])]).text(), "a");
+                is("not utf-8", await new Blob([new Uint8Array([0x61, 0xff, 0x62])]).text(), "a\ufffdb");
+                is("size", new Blob([text]).size, 11);
+            })().then(() => { said = "all right"; }, (error) => { said = String(error); });"#,
+        );
+        let said = asked(&mut script, "said");
+        assert!(said.contains("all right"), "{said}");
+    }
+
+    #[test]
+    fn sticky_boxes_stay_in_view() {
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(
+                800,
+                600,
+                1.0,
+                blitz_traits::shell::ColorScheme::Light,
+            )),
+            ..DocumentConfig::default()
+        };
+        let page = "<body style='margin:0'><div style='height:100px'></div>\
+                    <section style='height:1000px'>\
+                    <header style='position:sticky;top:10px;height:50px'></header></section>\
+                    <div id=box style='height:200px;overflow:auto'><div style='height:900px'>\
+                    <p style='position:sticky;top:0;height:20px;margin:0'></p></div></div>\
+                    <div style='height:3000px'></div>";
+        let mut script = ScriptDocument::from_markup(page, config);
+        script.inner_mut().resolve_at_frame_time();
+        let mut top = |scroll: &str, of: &str| {
+            script.eval(scroll);
+            let top = format!("document.querySelector('{of}').getBoundingClientRect().top");
+            let said = asked(&mut script, &top);
+            said.split('"')
+                .nth(1)
+                .unwrap_or_default()
+                .trim_end_matches('\\')
+                .to_owned()
+        };
+        assert_eq!(top("", "header"), "100");
+        assert_eq!(top("scrollTo(0, 60)", "header"), "40");
+        assert_eq!(top("scrollTo(0, 500)", "header"), "10");
+        // Its section ends at 1100 and takes it along.
+        assert_eq!(top("scrollTo(0, 1080)", "header"), "-30");
+        assert_eq!(top("scrollTo(0, 0)", "header"), "100");
+        assert_eq!(top("box.scrollTop = 300", "p"), "1100");
+        assert_eq!(top("scrollTo(0, 1000)", "p"), "100");
     }
 
     #[test]

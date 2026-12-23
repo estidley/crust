@@ -492,6 +492,7 @@ dependencies = [
  "keyboard-types",
  "log",
  "markup5ever",
+ "serde_json",
  "stylo",
  "url",
  "web-time",

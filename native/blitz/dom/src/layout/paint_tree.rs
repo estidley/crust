@@ -31,8 +31,23 @@ use taffy::{Point, Rect};
 /// Walks `Node::containing_block` (the out-of-flow containing block for boxes
 /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
 /// child by `resolve_layout_children`, anonymous blocks included).
+///
+/// If the child is positioned against something further out than the context, the scroll position
+/// of the context isn't part of the offset.
 pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
-    let child = &tree[child_id];
+    let (mut position, is_inside) = position_within(tree, Some(sc_root_id), child_id);
+    if !is_inside && let Some(root) = tree.get(sc_root_id) {
+        let (outside, _) = position_within(tree, None, sc_root_id);
+        position.x -= outside.x + root.final_layout().location.x;
+        position.y -= outside.y + root.final_layout().location.y;
+    }
+    position
+}
+
+/// The offset of a box from one that it is positioned in, or else from the page, and whether that
+/// one was found. The location of the box itself isn't part of it.
+fn position_within(tree: &NodeTree, outer: Option<NodeId>, id: NodeId) -> (Point<f32>, bool) {
+    let child = &tree[id];
     let mut position = Point::ZERO;
     let mut current = child.containing_block();
 
@@ -51,8 +66,8 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
     }
 
     while let Some(id) = current {
-        if id == sc_root_id {
-            break;
+        if Some(id) == outer {
+            return (position, true);
         }
         let Some(node) = tree.get(id) else {
             break;
@@ -63,7 +78,7 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
         position.y += location.y - scroll_offset.y as f32;
         current = node.containing_block();
     }
-    position
+    (position, false)
 }
 
 /// A child with a z_index that is hoisted up to it's containing Stacking Context for paint purposes
@@ -71,6 +86,9 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
 pub struct HoistedPaintChild {
     pub node_id: NodeId,
     pub z_index: i32,
+    /// Whether it is positioned against something further out than the context. Then the context
+    /// neither scrolls it nor cuts it off where it cuts its other contents.
+    pub escapes: bool,
     /// `(geometry generation, offset from the stacking-context root)`, see
     /// [`Self::position`]. Generation `0` is never current.
     position: Cell<(u64, Point<f32>)>,
@@ -81,6 +99,7 @@ impl HoistedPaintChild {
         Self {
             node_id,
             z_index,
+            escapes: false,
             position: Cell::new((0, Point::ZERO)),
         }
     }
@@ -176,6 +195,19 @@ impl StackingContext {
         area
     }
 
+    /// Adds children that are positioned against something further out, unless they are here from
+    /// the last time.
+    fn add_escaping(&mut self, entries: ThinVec<HoistedPaintChild>) {
+        for mut entry in entries {
+            entry.escapes = true;
+            entry.position = Cell::new((0, Point::ZERO));
+            self.children.retain(|known| known.node_id != entry.node_id);
+            self.children.push(entry);
+        }
+        self.sort();
+        self.hoisted_content_bbox = Cell::new((0, Rect::ZERO));
+    }
+
     pub fn sort(&mut self) {
         self.children.sort_by_key(|c| c.z_index);
         self.negative_z_count = self.children.iter().take_while(|c| c.z_index < 0).count() as u32;
@@ -252,6 +284,7 @@ impl BaseDocument {
             }
         }
 
+        self.nodes[node_id].holds_escaping.set(false);
         let Some(display) = self.nodes[node_id].display_style() else {
             return;
         };
@@ -316,6 +349,14 @@ impl BaseDocument {
                 })
                 .collect();
             hoisted_past_parent.sort_by_key(|&(anchor, _)| anchor);
+            // What belongs to a context between here and there is added when all of those are built.
+            let mut escaping: Vec<(NodeId, ThinVec<HoistedPaintChild>)> = Vec::new();
+            let mut attach = |doc: &mut Self, id: NodeId, entries: &mut ThinVec<_>| match doc
+                .context_between(id, node_id)
+            {
+                Some(context) => escaping.push((context, doc.build_escaping(id))),
+                None => doc.attach_hoisted_past_parent(id, is_flex_or_grid, entries),
+            };
             let mut next_hoisted = 0;
 
             let is_layer_root =
@@ -371,12 +412,15 @@ impl BaseDocument {
                 while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                     && anchor == index
                 {
-                    self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
+                    attach(self, hoisted_id, &mut entries);
                     next_hoisted += 1;
                 }
             }
             for &(_, hoisted_id) in &hoisted_past_parent[next_hoisted..] {
-                self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
+                attach(self, hoisted_id, &mut entries);
+            }
+            for (context, children) in escaping {
+                self.attach_escaping(context, node_id, children);
             }
 
             self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
@@ -407,6 +451,64 @@ impl BaseDocument {
         } else {
             node.sc_contribution_cache.borrow_mut().clear();
             node.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
+        }
+    }
+
+    /// The innermost stacking context between a box and the box it is positioned against. If
+    /// something in between cuts off what is in the context but not the box, it can't be painted
+    /// there.
+    fn context_between(&self, id: NodeId, containing_block: NodeId) -> Option<NodeId> {
+        use style::values::computed::Overflow;
+
+        let mut context = None;
+        let mut current = self.nodes[id].layout_parent.get();
+        while let Some(id) = current.filter(|id| *id != containing_block) {
+            let node = self.nodes.get(id)?;
+            current = node.layout_parent.get();
+            let overflow = node.used_overflow();
+            if node.primary_styles().is_some()
+                && (overflow.x != Overflow::Visible || overflow.y != Overflow::Visible)
+            {
+                context = None;
+            }
+            if context.is_none() {
+                let parent = current.and_then(|parent| self.nodes.get(parent));
+                let is_item = parent.and_then(Node::display_style).is_some_and(|display| {
+                    use DisplayInside::{Flex, Grid, GridLanes};
+                    matches!(display.inside(), Flex | Grid | GridLanes)
+                });
+                context = node.is_stacking_context_root(is_item).then_some(id);
+            }
+        }
+        context
+    }
+
+    /// Builds a box that is painted by a context which it isn't positioned against. Returns it and
+    /// what it brings along.
+    fn build_escaping(&mut self, id: NodeId) -> ThinVec<HoistedPaintChild> {
+        let mut entries = ThinVec::new();
+        if self.nodes[id].is_stacking_context_root(false) {
+            self.build_paint_tree_impl(id, None);
+        } else {
+            self.build_paint_tree_impl(id, Some(&mut entries));
+        }
+        entries.insert(0, HoistedPaintChild::new(id, self.nodes[id].z_index()));
+        entries
+    }
+
+    fn attach_escaping(
+        &mut self,
+        context: NodeId,
+        containing_block: NodeId,
+        children: ThinVec<HoistedPaintChild>,
+    ) {
+        if let Some(context) = &mut self.nodes[context].stacking_context {
+            context.add_escaping(children);
+        }
+        let mut current = Some(context);
+        while let Some(id) = current.filter(|id| *id != containing_block) {
+            self.nodes[id].holds_escaping.set(true);
+            current = self.nodes[id].layout_parent.get();
         }
     }
 

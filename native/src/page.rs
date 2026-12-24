@@ -1528,6 +1528,266 @@ mod tests {
         assert!(said.contains("\"0,60000\""), "{said}");
     }
 
+    /// What is filled with pure red: where, and how strong it is after all layers around it.
+    fn reds(script: &mut ScriptDocument) -> Vec<(kurbo::Rect, f32)> {
+        use anyrender::{Paint, recording::RenderCommand};
+        use kurbo::Shape;
+
+        let layers = blitz_paint::paint_layers(&mut script.inner_mut(), 800, 600, 0.0);
+        let mut around = vec![(kurbo::Rect::new(0.0, 0.0, 800.0, 600.0), 1.0)];
+        let mut found = Vec::new();
+        for command in layers.parts.iter().flat_map(|(scene, _)| &scene.commands) {
+            let (area, alpha) = around[around.len() - 1];
+            let within = |transform: &kurbo::Affine, shape: &kurbo::BezPath| {
+                area.intersect(transform.transform_rect_bbox(shape.bounding_box()))
+            };
+            match command {
+                RenderCommand::PushLayer(layer) => {
+                    around.push((within(&layer.transform, &layer.clip), alpha * layer.alpha));
+                }
+                RenderCommand::PushClipLayer(layer) => {
+                    around.push((within(&layer.transform, &layer.clip), alpha));
+                }
+                RenderCommand::PopLayer => drop(around.pop()),
+                RenderCommand::Fill(fill)
+                    if matches!(&fill.brush, Paint::Solid(color)
+                        if color.components == [1.0, 0.0, 0.0, 1.0]) =>
+                {
+                    let place = within(&fill.transform, &fill.shape);
+                    if !place.is_zero_area() {
+                        found.push((place, alpha));
+                    }
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn contents_are_painted_with_what_they_belong_to() {
+        let mut wrong = Vec::new();
+        // Each markup, what is seen of the red boxes in it, and what is hit in the middle of each.
+        for (markup, expected) in [
+            // Positioned against the page, but still in the transparent parent
+            ("<div style='opacity: 0'><div class=r></div></div>", ""),
+            (
+                "<div style='opacity: .5'><div class=r></div></div>",
+                "100 100 150 150 0.5",
+            ),
+            (
+                "<div style='opacity: .5'><p style='margin: 0'><i><b class=r></b></i></div>",
+                "100 100 150 150 0.5",
+            ),
+            (
+                "<div style='opacity: .5; margin-left: 30px; overflow: hidden; height: 9px'>\
+              <div class=r></div></div>",
+                "100 100 150 150 0.5",
+            ),
+            (
+                "<div style='opacity: 0'><div style='overflow: hidden'><div class=r></div></div></div>",
+                "",
+            ),
+            (
+                "<div style='overflow: hidden'><div style='opacity: 0'><div class=r></div></div></div>",
+                "",
+            ),
+            // In the viewport
+            (
+                "<div style='position: relative; z-index: 1; top: 40px; width: 10px'>\
+              <div class=r style='position: fixed'></div></div>",
+                "100 100 150 150 1",
+            ),
+            (
+                "<div style='overflow: hidden; position: relative; height: 20px'>\
+              <div style='position: relative; z-index: 1'>\
+              <div class=r style='position: fixed'></div></div></div>",
+                "100 100 150 150 1",
+            ),
+            // What hangs out of a transparent box isn't cut off
+            (
+                "<div style='opacity: .5; position: relative; width: 9px; height: 9px'>\
+              <div class=r></div></div>",
+                "100 100 150 150 0.5",
+            ),
+            (
+                "<div style='backdrop-filter: blur(4px); position: relative; height: 9px'>\
+              <div class=r></div></div>",
+                "100 100 150 150 1",
+            ),
+            // Hidden, and visible again
+            (
+                "<div style='visibility: hidden'><div class=r></div></div>",
+                "",
+            ),
+            (
+                "<div class=r style='visibility: hidden'><div class=r style='left: 9px'></div></div>",
+                "",
+            ),
+            (
+                "<div class=r style='visibility: hidden'>\
+              <div class=r style='visibility: visible'></div></div>",
+                "200 200 250 250 1",
+            ),
+            (
+                "<p style='margin: 0; font: 20px/20px serif'>a <span style='background: red; \
+              visibility: hidden'>word</span>",
+                "",
+            ),
+        ] {
+            let page = format!(
+                "<!doctype html><style>body {{ margin: 0; height: 2000px; position: relative }}
+                .r {{ position: absolute; left: 100px; top: 100px; width: 50px; height: 50px;
+                      background: red; display: block }}</style><body>{markup}"
+            );
+            let mut script = page_with(&page, "");
+            let seen = reds(&mut script);
+            let list = |(place, alpha): &(kurbo::Rect, f32)| {
+                let kurbo::Rect { x0, y0, x1, y1 } = place;
+                format!("{x0} {y0} {x1} {y1} {alpha}")
+            };
+            let said = seen.iter().map(list).collect::<Vec<_>>().join(", ");
+            if said != expected {
+                wrong.push(format!("{said:?} and not {expected:?}: {markup}"));
+            }
+            for (place, _) in seen {
+                let kurbo::Point { x, y } = place.center();
+                let hit = format!("String(document.elementFromPoint({x}, {y}).className)");
+                if !asked(&mut script, &hit).contains("\"r\"") {
+                    wrong.push(format!("not hit at {x} {y}: {markup}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn unseen_animations_are_noticed() {
+        let unseen = |inside: &str| {
+            let markup = format!(
+                "<!doctype html><style>
+                @keyframes turn {{ to {{ transform: rotate(360deg) }} }}
+                @keyframes blink {{ 0%, 90% {{ opacity: 0 }} 91%, to {{ opacity: 1 }} }}
+                @keyframes come {{ from {{ transform: translateX(-2000px) }} to {{ transform: none }} }}
+                body {{ margin: 0; height: 3000px; position: relative }}
+                .m {{ position: absolute; left: 100px; top: 100px; width: 50px; height: 50px;
+                      background: red; animation: turn 1s linear infinite }}
+                .on {{ position: absolute; left: 0; top: 0; width: 400px; height: 400px }}
+                </style><body>{inside}"
+            );
+            let mut script = page_with(&markup, "");
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(5));
+                script.poll(None);
+                script.inner_mut().resolve_at_frame_time();
+            }
+            let mut document = script.inner_mut();
+            assert!(document.is_animating(), "{inside}");
+            blitz_paint::paint_layers(&mut document, 800, 600, 600.0).moves_unseen
+        };
+        let mut wrong = Vec::new();
+        for (expected, inside) in [
+            (false, "<div class=m></div>"),
+            (false, "<span class=m style='position: static'>text</span>"),
+            // Out of view, also in the part that is painted for scrolling, or cut off
+            (true, "<div class=m style='top: 900px'></div>"),
+            (true, "<div class=m style='left: -300px'></div>"),
+            (
+                true,
+                "<div class=on style='overflow: hidden; height: 60px'><div class=m></div></div>",
+            ),
+            (
+                false,
+                "<div class=on style='overflow: hidden; height: 101px'><div class=m></div></div>",
+            ),
+            // Hidden with what is around it
+            (
+                true,
+                "<div style='visibility: hidden'><div class=m></div></div>",
+            ),
+            (true, "<div style='opacity: 0'><div class=m></div></div>"),
+            (
+                false,
+                "<div style='visibility: hidden'><div class=m style='visibility: visible'></div></div>",
+            ),
+            (
+                false,
+                "<div style='visibility: hidden'><div class=m><p style='visibility: visible'>x</div></div>",
+            ),
+            (
+                true,
+                "<div style='visibility: hidden'><svg width=50 height=50><path class=m d='M0 0h9v9z'/></svg></div>",
+            ),
+            (
+                false,
+                "<svg width=50 height=50><path class=m d='M0 0h9v9z'/></svg>",
+            ),
+            // About to appear
+            (false, "<div class=m style='animation-name: blink'></div>"),
+            (false, "<div class=m style='animation-name: come'></div>"),
+            (false, "<div class=m style='visibility: hidden'></div>"),
+            // Covered
+            (
+                true,
+                "<div class=m></div><div class=on style='background: #fff'></div>",
+            ),
+            (
+                true,
+                "<div class=m></div><div class=on style='background: #fff; border-radius: 20px'></div>",
+            ),
+            (
+                true,
+                "<div class=on style='overflow: hidden; border-radius: 9px'><div class=m></div><div class=on style='background: #fff'></div></div>",
+            ),
+            (
+                false,
+                "<div class=on style='background: #fff'></div><div class=m></div>",
+            ),
+            (
+                false,
+                "<div class=m></div><div class=on style='background: #fff; pointer-events: none; opacity: .9'></div>",
+            ),
+            (
+                false,
+                "<div class=m></div><div class=on style='background: #fffe'></div>",
+            ),
+            (
+                false,
+                "<div class=m></div><div class=on style='background: #fff; width: 120px'></div>",
+            ),
+            (
+                false,
+                "<div class=m></div><div class=on style='background: #fff; width: 152px; height: 152px; border-radius: 76px'></div>",
+            ),
+            (
+                false,
+                "<div class=m></div><div class=on style='background: #fff; clip-path: polygon(0 0, 100% 0, 100% 100%, 30% 28%, 0 100%)'></div>",
+            ),
+            (
+                false,
+                "<div class=m></div><div style='width: 120px; height: 400px; overflow: hidden; position: relative'><div class=on style='background: #fff'></div></div>",
+            ),
+            (
+                false,
+                "<div class=m></div><div class=on style='background: #fff'></div><div class=m style='top: 300px'></div>",
+            ),
+            // Something else goes on that scripts may wait for
+            (
+                false,
+                "<div class=m style='top: 900px'></div><div class=m style='top: 900px; animation-iteration-count: 9'></div>",
+            ),
+            (
+                false,
+                "<div class=m style='top: 900px; animation-delay: 5s'></div>",
+            ),
+        ] {
+            if unseen(inside) != expected {
+                wrong.push(format!("not {expected}: {inside}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn remembered_properties_follow_every_change() {
         // Two families of objects go through the same changes. The code that reads one of them

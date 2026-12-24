@@ -53,8 +53,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLockReadGuard, RwLockWriteGu
 use std::task::{Context as TaskContext, Waker};
 use std::time::Duration;
 use style::Atom;
-use style::animation::{AnimationSetKey, DocumentAnimationSet};
+use style::animation::{
+    Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, KeyframesIterationState,
+};
 use style::attr::{AttrIdentifier, AttrValue};
+use style::computed_values::visibility::T as Visibility;
 use style::computed_value_flags::ComputedValueFlags;
 use style::data::{ElementData as StyloElementData, ElementStyles};
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -3008,22 +3011,88 @@ impl BaseDocument {
     }
 
     pub fn is_animating(&self) -> bool {
+        self.has_canvas
+            | self.has_active_animations
+            | self.subdoc_is_animating
+            | !self.custom_widget_nodes_are_still()
+            | (self.scroll_animation != ScrollAnimationState::None)
+            | self.scrollbars_animating()
+    }
+
+    /// The boxes that endless animations change, if nothing else moves, and whether each stays
+    /// hidden with what is around it. Such an animation has no end that a script could wait for, so
+    /// it can take bigger steps while nobody sees it.
+    pub fn endless_motion(&self) -> Option<Vec<(NodeId, bool)>> {
+        if !self.has_active_animations
+            || self.has_canvas
+            || self.subdoc_is_animating
+            || self.scroll_animation != ScrollAnimationState::None
+            || self.scrollbars_animating()
+            || !self.custom_widget_nodes_are_still()
+        {
+            return None;
+        }
+        let sets = self.animations.sets.read();
+        let mut moving = Vec::new();
+        for (key, set) in sets.iter().filter(|(_, set)| set.needs_animation_ticks()) {
+            let is_endless = |animation: &Animation| match animation.state {
+                AnimationState::Running => {
+                    matches!(animation.iteration_state, KeyframesIterationState::Infinite(_))
+                }
+                AnimationState::Pending => false,
+                _ => true,
+            };
+            let transitions = &set.transitions;
+            if !set.animations.iter().all(is_endless)
+                || transitions.iter().any(|it| {
+                    matches!(it.state, AnimationState::Pending | AnimationState::Running)
+                })
+            {
+                return None;
+            }
+            let node_id = NodeId::from_u64(key.node.id() as u64);
+            let is_hidden = |id: NodeId| {
+                let styles = self.nodes.get(id).and_then(|node| node.primary_styles());
+                styles.is_some_and(|styles| styles.clone_visibility() != Visibility::Visible)
+            };
+            let parent = self.nodes.get(node_id)?.parent;
+            // The animation may be about to show it, but not what is around it.
+            let stays_hidden = is_hidden(node_id) && parent.is_some_and(is_hidden);
+            moving.push((self.box_of(node_id)?, stays_hidden));
+        }
+        Some(moving)
+    }
+
+    /// The nearest element with a box of its own that contains what this one shows.
+    fn box_of(&self, node_id: NodeId) -> Option<NodeId> {
+        let parent_of = |id: NodeId| self.nodes.get(id)?.parent;
+        let above = std::iter::successors(Some(node_id), |id| parent_of(*id));
+        // A drawing is painted as a whole.
+        let drawing = above
+            .filter(|id| self.nodes[*id].data.is_element_with_tag_name(&local_name!("svg")))
+            .last();
+        if drawing.is_some() {
+            return drawing;
+        }
+        let mut around = std::iter::successors(Some(node_id), |id| parent_of(*id));
+        around.find(|id| {
+            self.nodes[*id].primary_styles().is_some_and(|styles| {
+                let display = styles.clone_display();
+                !display.is_contents() && !display.is_inline_flow()
+            })
+        })
+    }
+
+    fn custom_widget_nodes_are_still(&self) -> bool {
         #[cfg(feature = "custom-widget")]
-        let custom_widget_is_animating = self.custom_widget_nodes.iter().any(|&node_id| {
+        return !self.custom_widget_nodes.iter().any(|&node_id| {
             self.nodes[node_id]
                 .element_data()
                 .and_then(|el| el.custom_widget_data())
                 .is_some_and(|data| data.widget.requires_redraw())
         });
         #[cfg(not(feature = "custom-widget"))]
-        let custom_widget_is_animating = false;
-
-        self.has_canvas
-            | self.has_active_animations
-            | self.subdoc_is_animating
-            | custom_widget_is_animating
-            | (self.scroll_animation != ScrollAnimationState::None)
-            | self.scrollbars_animating()
+        true
     }
 
     /// Whether `node_id` currently has any running or pending CSS animations or

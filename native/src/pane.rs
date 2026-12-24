@@ -48,6 +48,8 @@ const REST: Duration = Duration::from_secs(2);
 const UNSURE_PACE: Duration = Duration::from_millis(250);
 /// Animations always get a frame this often, however long the page takes to paint.
 const ANIMATION_PACE: Duration = Duration::from_micros(16_600);
+/// How often an animation that nobody sees moves on, in case it comes into view.
+const UNSEEN_PACE: Duration = Duration::from_millis(250);
 /// How often a hidden page that changes works out its layout.
 const HIDDEN_PACE: Duration = Duration::from_secs(1);
 /// How long the picture of a hidden page is kept, for when somebody comes right back.
@@ -602,6 +604,8 @@ struct Runner {
     seen: u64,
     /// Something ran since then, but the page hasn't changed.
     is_unsure: bool,
+    /// Only endless animations go on, and none of them could be seen in the last picture.
+    moves_unseen: bool,
     /// The last scroll step of the window that the page has done.
     heard: u64,
     /// How long making the last picture took.
@@ -794,7 +798,7 @@ impl Runner {
                 return false;
             }
         }
-        self.is_unsure = false;
+        let is_unsure = std::mem::take(&mut self.is_unsure);
         if self.shown {
             if self.shared.waiting.load(Ordering::SeqCst) {
                 return false;
@@ -802,7 +806,7 @@ impl Runner {
         } else if self.resolved.elapsed() < HIDDEN_PACE {
             return false;
         }
-        self.shared.dirty.store(false, Ordering::SeqCst);
+        let was_dirty = self.shared.dirty.swap(false, Ordering::SeqCst);
         if std::mem::take(&mut self.resized) {
             self.page.resized();
         }
@@ -813,7 +817,9 @@ impl Runner {
         let now = self.page.now();
         self.page.resolve_and_settle(now, Some(&self.waker));
         let look = self.fit_bar(now);
-        self.seen = self.page.inner().changes();
+        let changes = self.page.inner().changes();
+        let looks_same = !was_dirty && !is_unsure && self.painted && self.seen == changes;
+        self.seen = changes;
         if self.started.elapsed() > LOADING {
             self.named = None;
         }
@@ -832,6 +838,7 @@ impl Runner {
             }
         }
         let scale = self.view.scale_f64();
+        let had_unseen = self.moves_unseen;
         let picture = {
             let mut document = self.page.inner_mut();
             let (width, height) = document.viewport().window_size;
@@ -840,6 +847,10 @@ impl Runner {
             // Enough to go on scrolling while the page is busy.
             let margin = if to > from { f64::from(height) } else { 0.0 };
             let layers = blitz_paint::paint_layers(&mut document, width, height, margin);
+            self.moves_unseen = layers.moves_unseen;
+            if looks_same && had_unseen && self.moves_unseen {
+                return true;
+            }
             let parts = layers.parts.into_iter();
             Picture {
                 parts: parts.map(|(part, still)| (Arc::new(part), still)).collect(),
@@ -864,6 +875,9 @@ impl Runner {
     /// The time from one frame of an animation to the next. A spinner on a big page would take all
     /// of the thread's time otherwise.
     fn animation_pace(&self) -> Duration {
+        if self.moves_unseen {
+            return UNSEEN_PACE;
+        }
         (self.cost * 3).min(ANIMATION_PACE)
     }
 
@@ -1021,6 +1035,7 @@ fn live(
             resolved: Instant::now(),
             seen: 0,
             is_unsure: false,
+            moves_unseen: false,
             heard: 0,
             cost: Duration::ZERO,
             named: Some(0.0),

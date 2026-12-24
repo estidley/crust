@@ -5,6 +5,7 @@ use kurbo::{Affine, Rect};
 use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
 use std::sync::Arc;
+use style::computed_values::visibility::T as Visibility;
 
 use crate::color::{Color, ToColorColor as _};
 use crate::text_decorations::{
@@ -13,6 +14,12 @@ use crate::text_decorations::{
     resolve_decoration_entry,
 };
 use crate::FONT_EMBOLDEN_ENABLED;
+
+fn is_visible(doc: &BaseDocument, node_id: NodeId) -> bool {
+    let node = doc.get_node(node_id);
+    node.and_then(|node| node.primary_styles())
+        .is_none_or(|styles| styles.get_inherited_box().visibility == Visibility::Visible)
+}
 
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
@@ -51,7 +58,7 @@ pub(crate) fn draw_inline_backgrounds<'a>(
                 .background_color
                 .resolve_to_absolute(&current_color)
                 .as_srgb_color();
-            if bg_color == Color::TRANSPARENT {
+            if bg_color == Color::TRANSPARENT || !is_visible(doc, node_id) {
                 continue;
             }
 
@@ -194,6 +201,14 @@ pub(crate) fn stroke_text<'a>(
                 .unwrap_or((Color::BLACK, None));
             let fill_color = brush_override.unwrap_or(fill_color);
             let shadows = shadows.filter(|_| brush_override.is_none());
+            // A part of the text can be hidden, or be visible in a hidden element.
+            if !is_visible(doc, style.brush.id) {
+                run_records.push(RunRecord {
+                    fill_color: Color::TRANSPARENT,
+                    shadows: None,
+                });
+                continue;
+            }
             line_has_shadows |= shadows.is_some();
             run_records.push(RunRecord {
                 fill_color,
@@ -282,6 +297,9 @@ pub(crate) fn stroke_text<'a>(
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+            if record.fill_color.components[3] == 0.0 {
+                continue;
+            }
             draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
         }
 

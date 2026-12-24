@@ -131,6 +131,9 @@ pub struct Node {
     /// stacking context on its last (non-skipped) paint-tree build. Replayed
     /// when the subtree is skipped as clean. Empty for stacking-context roots.
     pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
+    /// Whether something in here is painted that is positioned against a box further out. It can be
+    /// anywhere.
+    pub holds_escaping: Cell<bool>,
 
     // Flags
     pub flags: NodeFlags,
@@ -467,6 +470,7 @@ impl Node {
             shadow: None,
             layout_parent: Cell::new(None),
             oof_containing_block: Cell::new(None),
+            holds_escaping: Cell::new(false),
             layout_children: RefCell::new(None),
             hoisted_children: RefCell::new(ThinVec::new()),
             anonymous_blocks: ThinVec::new(),
@@ -1555,21 +1559,15 @@ impl Node {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
 
-        // Don't hit on visbility:hidden elements
-        if let Some(style) = self.primary_styles() {
-            if matches!(
-                style.clone_visibility(),
-                Visibility::Hidden | Visibility::Collapse
-            ) {
-                return None;
-            }
-        }
-
         // pointer-events:none makes this element transparent to hits, but its
-        // descendants are still tested (one may restore pointer-events:auto).
+        // descendants are still tested (one may restore pointer-events:auto). The same goes for
+        // hidden elements.
         let pointer_events_none = self
             .primary_styles()
-            .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
+            .is_some_and(|style| {
+                style.clone_pointer_events() == PointerEvents::None
+                    || style.clone_visibility() != Visibility::Visible
+            });
 
         let mut x = x - self.final_layout().location.x + self.scroll_offset().x as f32;
         let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
@@ -1629,7 +1627,13 @@ impl Node {
                 // Both the point (after the scroll adjustment above) and the
                 // bbox are in this node's unscrolled content coordinates.
                 let bbox = sc.hoisted_content_bbox(self.tree(), self.id, scale);
-                x >= bbox.left && x <= bbox.right && y >= bbox.top && y <= bbox.bottom
+                let is_inside =
+                    x >= bbox.left && x <= bbox.right && y >= bbox.top && y <= bbox.bottom;
+                let holds_escaping = |id| {
+                    let child = self.tree().get(id);
+                    child.is_some_and(|child| child.holds_escaping.get())
+                };
+                is_inside || sc.children.iter().any(|child| holds_escaping(child.node_id))
             }
             None => false,
         };
@@ -1643,6 +1647,8 @@ impl Node {
             && y >= (overflow.y0 / scale) as f32
             && y <= (overflow.y1 / scale) as f32;
 
+        let holds_escaping = self.holds_escaping.get();
+        let matches_hoisted_content = matches_hoisted_content || holds_escaping;
         if !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow {
             return None;
         }
@@ -1680,7 +1686,11 @@ impl Node {
                     let Some(child) = self.tree().get(hoisted_child.node_id) else {
                         continue;
                     };
-                    let pos = hoisted_child.position(self.tree(), self.id);
+                    let mut pos = hoisted_child.position(self.tree(), self.id);
+                    if hoisted_child.escapes {
+                        pos.x += self.scroll_offset().x as f32;
+                        pos.y += self.scroll_offset().y as f32;
+                    }
                     let x = x - pos.x;
                     let y = y - pos.y;
                     if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
@@ -1726,7 +1736,11 @@ impl Node {
                     let Some(child) = self.tree().get(hoisted_child.node_id) else {
                         continue;
                     };
-                    let pos = hoisted_child.position(self.tree(), self.id);
+                    let mut pos = hoisted_child.position(self.tree(), self.id);
+                    if hoisted_child.escapes {
+                        pos.x += self.scroll_offset().x as f32;
+                        pos.y += self.scroll_offset().y as f32;
+                    }
                     let x = x - pos.x;
                     let y = y - pos.y;
                     if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {

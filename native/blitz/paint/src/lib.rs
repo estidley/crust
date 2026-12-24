@@ -10,6 +10,7 @@ mod filters;
 mod gradient;
 mod kurbo_css;
 mod layers;
+mod motion;
 mod render;
 mod sizing;
 mod text;
@@ -183,6 +184,8 @@ pub struct Layers {
     pub wheels: Vec<(kurbo::Rect, bool)>,
     /// The color behind everything.
     pub back: Option<Color>,
+    /// Whether only endless animations go on, and none of them can be seen.
+    pub moves_unseen: bool,
 }
 
 /// Paints a page with `margin` more pixels above and below what is visible.
@@ -196,10 +199,17 @@ pub fn paint_layers(doc: &mut BaseDocument, width: u32, height: u32, margin: f64
     let mut painter = BlitzDomPainter::new(doc, 1.0, width, height, 0.0, 0.0, &widgets);
     painter.margin = margin;
     painter.apart = Some(render::Apart::default());
+    let moving = doc.endless_motion();
+    for &(id, stays_hidden) in moving.iter().flatten() {
+        let known = painter.moving.entry(id).or_insert(true);
+        *known &= stays_hidden;
+    }
     painter.paint_scene(&mut scene);
     let apart = painter.apart.take().unwrap_or_default();
     blitz_dom::node::frame_painted();
+    let moves_unseen = moving.is_some() && !motion::is_seen(&scene.commands, width, height);
     Layers {
+        moves_unseen,
         parts: split(scene),
         wheels: apart.wheels.into_inner(),
         back: apart.back.get(),
@@ -224,6 +234,12 @@ fn split(scene: Scene) -> Vec<(Scene, bool)> {
             RenderCommand::PopLayer => {
                 layers = layers.saturating_sub(1);
                 None
+            }
+            RenderCommand::Fill(fill)
+                if fill.transform == render::motion_mark(true)
+                    || fill.transform == render::motion_mark(false) =>
+            {
+                continue;
             }
             RenderCommand::Fill(fill) if fill.transform == begins => Some(true),
             RenderCommand::Fill(fill) if fill.transform == ends => Some(false),

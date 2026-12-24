@@ -42,7 +42,7 @@ use style::{
     },
 };
 
-use kurbo::{self, Affine, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
+use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
 use peniko::{self, BlendMode, Fill, ImageData, ImageSampler};
 use style::computed_values::direction::T as Direction;
 use style::computed_values::isolation::T as Isolation;
@@ -148,6 +148,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) margin: f64,
     /// Set when the parts that don't scroll with the page are wanted apart.
     pub(crate) apart: Option<Apart>,
+    /// What endless animations change, and whether that stays hidden.
+    pub(crate) moving: HashMap<NodeId, bool>,
 }
 
 /// Notes about the parts of a page, taken while it is painted.
@@ -160,6 +162,11 @@ pub(crate) struct Apart {
     pub(crate) wheels: RefCell<Vec<(Rect, bool)>>,
     /// The color behind everything.
     pub(crate) back: Cell<Option<Color>>,
+}
+
+/// Marks where something that an animation moves begins or ends.
+pub(crate) fn motion_mark(begins: bool) -> Affine {
+    Affine::translate((f64::MAX, if begins { 2.0 } else { -2.0 }))
 }
 
 /// Marks where a part that stays begins or ends. `paint_layers` takes the marks out again.
@@ -237,6 +244,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             custom_widget_scenes,
             margin: 0.0,
             apart: None,
+            moving: HashMap::new(),
         }
     }
 
@@ -601,6 +609,66 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
+        let motion = self.moving.get(&node_id);
+        if let Some(stays_hidden) = motion {
+            let places = if *stays_hidden {
+                BezPath::new()
+            } else {
+                self.places_of_motion(node_id, parent_style_transform)
+            };
+            self.mark_motion(scene, true, &places);
+        }
+        self.render_still_element(scene, node_id, parent_style_transform, clip_rect);
+        if motion.is_some() {
+            self.mark_motion(scene, false, &BezPath::new());
+        }
+    }
+
+    fn mark_motion(&self, scene: &mut impl PaintScene, begins: bool, places: &BezPath) {
+        let color = Color::TRANSPARENT;
+        let mark = motion_mark(begins);
+        scene.fill(Fill::NonZero, mark, color, None, places, AntiAliasing::Enabled);
+    }
+
+    /// Where a moving element is, with and without its transform.
+    fn places_of_motion(&self, node_id: NodeId, parent_style_transform: Affine) -> BezPath {
+        let mut places = BezPath::new();
+        let node = &self.dom.as_ref().tree()[node_id];
+        let taffy::Layout { size, location, .. } = *node.final_layout();
+        let scaled = |x: f32, y: f32| (f64::from(x) * self.scale, f64::from(y) * self.scale);
+        let border_box = Rect::from_origin_size(Point::ORIGIN, scaled(size.width, size.height));
+        let area = node.scrollable_overflow().union(border_box);
+        let still = parent_style_transform * Affine::translate(scaled(location.x, location.y));
+        for transform in [self.node_transform(node, parent_style_transform), still] {
+            let area = transform.transform_rect_bbox(area);
+            if area.is_finite() {
+                places.extend((area - Vec2::new(self.initial_x, self.initial_y)).path_elements(0.1));
+            }
+        }
+        places
+    }
+
+    /// Whether an element around this one lets nothing be seen, although this one is painted
+    /// outside of it, because it is positioned against something further out.
+    fn is_in_transparent_box(&self, node: &Node) -> bool {
+        let Some(block) = node.oof_containing_block.get() else {
+            return false;
+        };
+        let tree = self.dom.as_ref().tree();
+        let parent_of = |id: &NodeId| tree.get(*id)?.layout_parent.get();
+        std::iter::successors(node.layout_parent.get(), parent_of)
+            .take_while(|id| *id != block)
+            .filter_map(|id| tree.get(id)?.primary_styles())
+            .any(|styles| styles.get_effects().opacity == 0.0)
+    }
+
+    fn render_still_element(
+        &self,
+        scene: &mut impl PaintScene,
+        node_id: NodeId,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) {
         let node = &self.dom.as_ref().tree()[node_id];
 
         // Only draw elements with a style
@@ -621,14 +689,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         }
 
-        // Hide elements with a visibility style other than visible
-        if styles.get_inherited_box().visibility != StyloVisibility::Visible {
-            return;
-        }
+        // A hidden element paints nothing itself, but what is in it can be visible again.
+        let is_visible = styles.get_inherited_box().visibility == StyloVisibility::Visible;
 
         let effects = styles.get_effects();
         let opacity = effects.opacity;
-        if opacity == 0.0 {
+        if opacity == 0.0 || self.is_in_transparent_box(node) {
             return;
         }
         let has_opacity = opacity < 1.0;
@@ -670,14 +736,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             y: -self.initial_y,
         }) * transform;
         let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(border_box));
+        let holds_escaping = node.holds_escaping.get();
 
         // Cull elements that fall entirely outside the current clip rectangle. In addition to
         // the viewport, `clip_rect` is narrowed by any ancestor scrollport (see below), so this
         // also culls elements scrolled out of view inside a clipping/scrolling container.
-        if screen_bbox.x1 < clip_rect.x0
-            || screen_bbox.x0 > clip_rect.x1
-            || screen_bbox.y1 < clip_rect.y0
-            || screen_bbox.y0 > clip_rect.y1
+        if !holds_escaping
+            && (screen_bbox.x1 < clip_rect.x0
+                || screen_bbox.x0 > clip_rect.x1
+                || screen_bbox.y1 < clip_rect.y0
+                || screen_bbox.y0 > clip_rect.y1)
         {
             return;
         }
@@ -703,7 +771,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         let clip_area = content_box_size.width * content_box_size.height;
         let overflow_area =
             node.scrollable_overflow().width() * node.scrollable_overflow().height();
-        if should_clip && clip_area < 0.01 && overflow_area < 0.01 {
+        if !holds_escaping && should_clip && clip_area < 0.01 && overflow_area < 0.01 {
             return;
         }
 
@@ -770,14 +838,42 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
         );
 
-        let paints_own_box = !node.is_inline_with_only_block_children();
+        let paints_own_box = is_visible && !node.is_inline_with_only_block_children();
 
-        cx.draw_outline(scene);
-        if paints_own_box {
-            cx.draw_outset_box_shadow(scene);
-        }
+        // Everything that belongs to the element, also what hangs out of its box. How far shadows
+        // and outlines reach isn't part of the overflow.
+        let effect_area = if holds_escaping {
+            self.painted_rect()
+        } else {
+            let reach = 100.0 * self.scale;
+            let area = transform.transform_rect_bbox(overflow.union(border_box));
+            area.inflate(reach, reach).intersect(self.painted_rect())
+        };
+        let border_box = cx.frame.border_box_path().bounding_box();
+        let backdrop_filter = convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
+        self.layer_manager.maybe_with_layer(
+            scene,
+            is_visible && backdrop_filter.is_some(),
+            BlendMode::default(),
+            opacity,
+            cx.transform,
+            &cx.frame.border_box_path(),
+            None,
+            backdrop_filter,
+            |_| {},
+        );
+        let opacity_layer_pushed = self.layer_manager.maybe_push_layer(
+            scene,
+            has_opacity,
+            BlendMode::default(),
+            opacity,
+            Affine::IDENTITY,
+            &effect_area,
+            None,
+            None,
+        );
 
-        // clip-path clip ayer
+        // clip-path clip layer
         self.layer_manager.maybe_with_layer(
             scene,
             has_clip_path,
@@ -788,6 +884,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
             None,
             |scene| {
+                if is_visible {
+                    cx.draw_outline(scene);
+                }
+                if paints_own_box {
+                    cx.draw_outset_box_shadow(scene);
+                }
+
                 // If the element has a CSS `mask`, then push an isolation layer for the
                 // masked content. The mask is applied when the layer is popped below.
                 let mask_layer_pushed = cx.maybe_push_css_mask_layer(scene);
@@ -795,10 +898,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 // Save it so that the mask can be drawn untransformed by scroll offsets.
                 let unscrolled_transform = cx.transform;
 
-                let border_box = cx.frame.border_box_path().bounding_box();
                 let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
-                let backdrop_filter =
-                    convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
 
                 // Adjust effect layer clip by filter expansion area
                 //
@@ -813,36 +913,36 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .map(|f| f.expansion_rect())
                     .unwrap_or(Rect::ZERO);
 
-                let mut effect_layer_clip = border_box;
+                let mut effect_layer_clip = effect_area;
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
                 effect_layer_clip.x1 += filter_expansion_area.x1;
                 effect_layer_clip.y1 += filter_expansion_area.y1;
 
-                // Opacity/Filter layer if box has opacity or a filter.
-                // Clipped to border-box as it needs to include the background and borders.
+                // Filter layer if box has a filter.
                 self.layer_manager.maybe_with_layer(
                     scene,
-                    has_opacity || filter.is_some() || backdrop_filter.is_some(),
+                    filter.is_some(),
                     BlendMode::default(),
-                    opacity,
-                    cx.transform,
+                    1.0,
+                    Affine::IDENTITY,
                     &effect_layer_clip,
                     filter,
-                    backdrop_filter,
+                    None,
                     |scene| {
                         if paints_own_box {
                             cx.draw_background(scene);
                             cx.draw_inset_box_shadow(scene);
                         }
-                        cx.draw_table_row_backgrounds(scene);
-                        cx.draw_table_borders(scene);
+                        if is_visible {
+                            cx.draw_table_row_backgrounds(scene);
+                            cx.draw_table_borders(scene);
+                        }
                         if paints_own_box {
                             cx.draw_border(scene);
                         }
                         cx.stroke_devtools(scene);
 
-                        // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = if is_text_input {
                             &cx.frame.text_input_clip_shape()
                         } else {
@@ -867,28 +967,34 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 };
 
                                 cx.transform = self.scrolled_transform(node, cx.transform);
-                                cx.draw_image(scene);
-                                #[cfg(feature = "svg")]
-                                cx.draw_svg(scene);
-                                #[cfg(feature = "custom-widget")]
-                                cx.draw_custom_widget(scene);
-                                cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
-                                cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
+                                if is_visible {
+                                    cx.draw_image(scene);
+                                    #[cfg(feature = "svg")]
+                                    cx.draw_svg(scene);
+                                    #[cfg(feature = "custom-widget")]
+                                    cx.draw_custom_widget(scene);
+                                    cx.draw_sub_document(scene);
+                                    cx.draw_input(scene);
+                                    cx.draw_text_input_text(scene, content_position);
+                                }
+                                cx.draw_inline_layout(scene, content_position, is_visible);
+                                if is_visible {
+                                    cx.draw_marker(scene, content_position);
+                                }
                                 cx.draw_children(scene, cx.transform, child_clip_rect);
                             },
                         );
 
+                        cx.draw_escaping_children(scene, unscrolled_transform, clip_rect);
+
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
                         #[cfg(feature = "scrollbars")]
-                        {
+                        if is_visible {
                             cx.transform = unscrolled_transform;
                             cx.draw_scrollbars(scene);
                         }
-                        if should_clip && node.takes_wheel() {
+                        if is_visible && should_clip && node.takes_wheel() {
                             self.note_wheel(child_clip_rect);
                         }
                     },
@@ -900,6 +1006,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             },
         );
 
+        self.layer_manager
+            .maybe_pop_layer(scene, opacity_layer_pushed);
         self.layer_manager
             .maybe_pop_layer(scene, blend_layer_pushed);
         self.layer_manager
@@ -1168,7 +1276,7 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {
+    fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point, is_visible: bool) {
         if self.node.flags.is_inline_root() {
             let text_layout = self.element
                 .inline_layout_data
@@ -1196,8 +1304,8 @@ impl ElementCx<'_, '_> {
                 self.node.id,
             );
 
-            for &(start, end, is_now) in self.context.found.get(&self.node.id).into_iter().flatten()
-            {
+            let found = self.context.found.get(&self.node.id);
+            for &(start, end, is_now) in found.filter(|_| is_visible).into_iter().flatten() {
                 // The page may have changed since.
                 if end <= text_layout.text.len() {
                     let text = self.style.clone_color().as_srgb_color();
@@ -1208,7 +1316,8 @@ impl ElementCx<'_, '_> {
             }
 
             // Render text selection highlight (if any) using cached selection ranges
-            if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
+            let selected = self.context.selection_ranges.get(&self.node.id);
+            if let Some(&(sel_start, sel_end)) = selected.filter(|_| is_visible) {
                 crate::text::draw_text_selection(
                     scene,
                     &text_layout.layout,
@@ -1401,6 +1510,24 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// Paints what is positioned against something further out than this stacking context.
+    fn draw_escaping_children(
+        &self,
+        scene: &mut impl PaintScene,
+        transform: Affine,
+        clip_rect: Rect,
+    ) {
+        let Some(hoisted) = &self.node.stacking_context else {
+            return;
+        };
+        let escaping = hoisted.pos_z_hoisted_children().filter(|child| child.escapes);
+        for child in escaping {
+            let position = child.position(self.node.tree(), self.node.id);
+            let offset = Vec2::new(position.x.into(), position.y.into()) * self.scale;
+            self.render_child(scene, child.node_id, transform.pre_translate(offset), clip_rect);
+        }
+    }
+
     fn draw_children(
         &self,
         scene: &mut impl PaintScene,
@@ -1412,10 +1539,12 @@ impl ElementCx<'_, '_> {
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
+                let mut pos = kurbo::Vec2::new(position.x.into(), position.y.into());
+                if hoisted_child.escapes {
+                    let scrolled = *self.node.scroll_offset();
+                    pos += kurbo::Vec2::new(scrolled.x, scrolled.y);
+                }
+                let pos = pos * self.scale;
                 self.render_child(
                     scene,
                     hoisted_child.node_id,
@@ -1455,7 +1584,8 @@ impl ElementCx<'_, '_> {
 
         // Positive z_index hoisted nodes
         if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.pos_z_hoisted_children() {
+            let inside = hoisted.pos_z_hoisted_children().filter(|child| !child.escapes);
+            for hoisted_child in inside {
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
                     x: position.x as f64 * self.scale,

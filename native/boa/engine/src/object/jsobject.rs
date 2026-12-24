@@ -5,7 +5,7 @@
 use super::{
     JsPrototype, NativeObject, Object, ObjectData, PrivateName, PropertyMap,
     internal_methods::{InternalObjectMethods, ORDINARY_INTERNAL_METHODS},
-    shape::RootShape,
+    shape::{RootShape, slot::SlotAttributes},
 };
 use crate::{
     Context, JsData, JsResult, JsString, JsSymbol, JsValue,
@@ -1012,6 +1012,32 @@ impl<T: NativeObject> JsObject<T> {
         P: Into<PropertyDescriptor>,
     {
         self.insert(key.into(), property)
+    }
+
+    /// Whether this object itself has a property with exactly this getter.
+    pub(crate) fn has_own_getter(&self, key: &PropertyKey, getter: &JsObject) -> bool {
+        self.has_own_slot(key, getter, SlotAttributes::has_get)
+    }
+
+    /// Whether this object itself has a property with exactly this value.
+    pub(crate) fn has_own_value(&self, key: &PropertyKey, value: &JsObject) -> bool {
+        self.has_own_slot(key, value, |attributes| !attributes.is_accessor_descriptor())
+    }
+
+    fn has_own_slot(
+        &self,
+        key: &PropertyKey,
+        expected: &JsObject,
+        fits: impl FnOnce(SlotAttributes) -> bool,
+    ) -> bool {
+        let object = self.borrow();
+        let properties = object.properties();
+        properties.shape.lookup(key).is_some_and(|slot| {
+            fits(slot.attributes)
+                && properties.storage[slot.index as usize]
+                    .as_object()
+                    .is_some_and(|value| JsObject::equals(&value, expected))
+        })
     }
 
     /// It determines if Object is a callable function with a `[[Call]]` internal method.

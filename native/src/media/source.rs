@@ -8,10 +8,11 @@ use boa_engine::object::builtins::{JsArray, JsArrayBuffer, JsUint8Array};
 use boa_engine::{Context, JsArgs, JsData, JsResult, JsValue};
 use boa_gc::{Finalize, Trace};
 use serde_json::json;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Condvar, Mutex};
 use windows::Win32::Foundation::{E_NOTIMPL, S_OK};
 use windows::Win32::Media::MediaFoundation as mf;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows_core::{BOOL, BSTR, HRESULT, IUnknown, Interface, OutRef, Ref, Result, implement};
 
 /// The address that stands for "ask me for the source".
@@ -166,8 +167,17 @@ fn new_source(ear: Opened) -> Result<mf::IMFMediaSourceExtension> {
 
 /// takes(kind): whether pages may hand over pieces of this kind.
 pub fn takes(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    /// What Windows said before. It asks the graphics card each time, and `YouTube` asks 57 times.
-    static KNOWN: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+    let kind = word(arguments, 0, context)?;
+    Ok((!kind.trim().is_empty() && plays(essence(&kind))).into())
+}
+
+/// Whether Windows can play pieces of the kind with this `essence`.
+///
+/// The first question about each codec takes 50 ms, because Windows asks the graphics card.
+fn plays(kind: String) -> bool {
+    /// What Windows said before, or `None` while it's being asked.
+    static KNOWN: Mutex<BTreeMap<String, Option<bool>>> = Mutex::new(BTreeMap::new());
+    static ANSWERED: Condvar = Condvar::new();
     thread_local! {
         static JUDGE: Option<mf::IMFMediaSourceExtension> = new_source(Opened {
             player: 0,
@@ -176,15 +186,17 @@ pub fn takes(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsRes
         })
         .ok();
     }
-    let kind = word(arguments, 0, context)?;
-    if kind.trim().is_empty() {
-        return Ok(false.into());
+    let mut known = KNOWN.lock().expect("no panics while held");
+    loop {
+        match known.get(&kind) {
+            Some(Some(good)) => return *good,
+            Some(None) => known = ANSWERED.wait(known).expect("no panics while held"),
+            None => break,
+        }
     }
-    let kind = essence(&kind);
-    let known = || KNOWN.lock().expect("no panics while held");
-    if let Some(good) = known().get(&kind) {
-        return Ok((*good).into());
-    }
+    known.insert(kind.clone(), None);
+    drop(known);
+
     let question = BSTR::from(&kind);
     let judge = |judge: &Option<mf::IMFMediaSourceExtension>| {
         // SAFETY: a plain question.
@@ -193,8 +205,61 @@ pub fn takes(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsRes
             .is_some_and(|judge| unsafe { judge.IsTypeSupported(&question).as_bool() })
     };
     let good = JUDGE.with(judge);
-    known().insert(kind, good);
-    Ok(good.into())
+    let mut known = KNOWN.lock().expect("no panics while held");
+    known.insert(kind, Some(good));
+    ANSWERED.notify_all();
+    good
+}
+
+/// Asks Windows about the kinds of video that a script names, if it's one that will ask. A script
+/// takes a while to be read, so the answers often are there when it wants them.
+pub fn look_ahead(script: &str) {
+    if !script.contains("isTypeSupported") {
+        return;
+    }
+    let kinds = kinds_in(script);
+    if !kinds.is_empty() {
+        let thread = std::thread::Builder::new().name("ask what plays".into());
+        let ask = move || {
+            // SAFETY: once per thread, before anything that needs it.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            for kind in kinds {
+                plays(kind);
+            }
+        };
+        // Without it, the page asks and waits.
+        let _ = thread.spawn(ask);
+    }
+}
+
+/// The kinds of video and sound with codecs that stand in a script, such as
+/// `video/mp4; codecs="avc1.42001E"`.
+fn kinds_in(script: &str) -> BTreeSet<String> {
+    /// More than any script needs.
+    const MOST: usize = 40;
+    const NEAR: usize = 60;
+    let kind = |(at, codecs): (usize, &str)| {
+        let before = &script[script.floor_char_boundary(at.saturating_sub(NEAR))..at];
+        let start = before.rfind("video/").max(before.rfind("audio/"))?;
+        let container = before[start..].strip_suffix("; ")?;
+        let rest = &script[at + codecs.len()..];
+        let rest = rest[..rest.floor_char_boundary(NEAR)].trim_start_matches('\\');
+        let (codecs, _) = rest.strip_prefix('"')?.split_once(['"', '\\'])?;
+        let is_plain = |text: &str, more: &str| {
+            let good = |letter: char| letter.is_ascii_alphanumeric() || more.contains(letter);
+            !text.is_empty() && text.chars().all(good)
+        };
+        (is_plain(container, "/-") && is_plain(codecs, ".,- "))
+            .then(|| essence(&format!("{container}; codecs=\"{codecs}\"")))
+    };
+    let mut kinds = BTreeSet::new();
+    for found in script.match_indices("codecs=") {
+        kinds.extend(kind(found));
+        if kinds.len() == MOST {
+            break;
+        }
+    }
+    kinds
 }
 
 /// The parts of a kind that decide whether it can play. Browsers ignore parameters they don't
@@ -366,4 +431,27 @@ pub fn fill(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResu
         }
     };
     Ok(done.is_ok().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_name_the_kinds_they_will_ask_about() {
+        let script = r#"
+            const ask = (kind) => MediaSource.isTypeSupported(kind);
+            ask('video/webm; codecs="vp9"'); ask('video/webm; codecs="vp9"; width=3840');
+            ask("audio/mp4; codecs=\"mp4a.40.2\""); ask('video/mp4; codecs="avc1.42001E, mp4a.40.2"');
+            ask(`video/mp4; codecs="${codec}"`); ask('video/mp4; codecs=' + codec);
+            ask("ééééééééééééééééééééééééééééééééé codecs="); ask('codecs="vp9"');
+        "#;
+        let kinds: Vec<_> = kinds_in(script).into_iter().collect();
+        let expected = [
+            r#"audio/mp4; codecs="mp4a.40.2""#,
+            r#"video/mp4; codecs="avc1.42001E, mp4a.40.2""#,
+            r#"video/webm; codecs="vp9""#,
+        ];
+        assert_eq!(kinds, expected);
+    }
 }

@@ -1331,6 +1331,69 @@ mod tests {
         errors[0].to_string()
     }
 
+    /// Searches that nobody interferes with take short cuts. They have to find the same, and the
+    /// same as V8, whose results give the sum below.
+    #[test]
+    fn regular_expressions_find_the_same_with_and_without_short_cuts() {
+        let code = r##"(() => {
+            const own = RegExp.prototype.exec;
+            const patterns = ['a', 'b*', '(a)|(b)', '(?<first>a)(?<second>x)?', '^.', '$', '\\bw\\w+',
+                '[^a-z]+', '(.)\\1', 'é', 'ü|a', '(?:)', 'k', '\\s*,\\s*', '(?<=a)b', '[À-ÿ]', '.'];
+            const texts = ['', 'abab', 'banana, bandana , w\u00f6rter words', 'aa\nbb', 'é a ü', 'SKs',
+                '\ud83d\ude0a a\ud83d', 'xaxbx', 'word'];
+            const kinds = ['', 'g', 'y', 'gy', 'i', 'gi', 'u', 'gu', 'iu', 'giu', 'd', 'gd', 's', 'gm', 'v'];
+            const news = ['', '-', '[$&]', '$1$2', "$`|$'", '$<first>', '$$', '\u00e9', '\u4e2d',
+                (...all) => JSON.stringify(all)];
+            const tell = (found) => found && JSON.stringify([[...found], Object.keys(found), found.index,
+                found.input, found.groups, found.indices, found.indices && found.indices.groups]);
+            const all = (make) => {
+                const told = [];
+                for (const pattern of patterns) for (const kind of kinds) for (const text of texts) {
+                    const rx = make(pattern, kind);
+                    for (let i = 0; i < 3; i += 1) told.push(tell(rx.exec(text)), rx.lastIndex, rx.test(text), rx.lastIndex);
+                    told.push(rx.flags, JSON.stringify(text.match(rx)), rx.lastIndex, text.search(rx));
+                    told.push(JSON.stringify([text.split(rx), text.split(rx, 2)]));
+                    for (const by of news) told.push(text.replace(rx, by), rx.lastIndex);
+                    if (kind.includes('g')) told.push([...text.matchAll(rx)].map(tell).join());
+                }
+                return told;
+            };
+            const short = all((pattern, kind) => new RegExp(pattern, kind));
+            const long = all((pattern, kind) => {
+                const rx = new RegExp(pattern, kind);
+                rx.exec = function (text) { return own.call(this, text); };
+                return rx;
+            });
+            const wrong = short.findIndex((one, i) => one !== long[i]);
+            let sum = 0;
+            for (const letter of JSON.stringify(short)) sum = Math.imul(sum, 31) + letter.codePointAt(0) | 0;
+            return JSON.stringify([short.length === long.length, sum, wrong, short[wrong], long[wrong]]);
+        })()"##;
+        let told = answer(code);
+        assert!(told.contains("[true,1635977842,-1,null,null]"), "{told}");
+
+        let code = r#"(() => {
+            const log = [];
+            log.push('2026-12-24'.replace(/(\d+)-(\d+)-(\d+)/, '$3.$2.$1'), 'a-b-c'.replace(/-/g, '+'));
+            log.push('aBc'.replace(/b/i, (found, at, text) => found + at + text), 'x'.replace(/y/, 'z'));
+            log.push('a1b22'.match(/\d+/g).join(), 'abc'.match(/x/g), /(?<year>\d+)/.exec('in 2026').groups.year);
+            log.push(/./gimsuy.flags, /./dv.flags, Object.keys(/a/.exec('a')).join());
+            const sticky = /a/y; sticky.test('ba'); log.push(sticky.lastIndex);
+            Object.defineProperty(RegExp.prototype, 'global', { get: () => true, configurable: true });
+            log.push(/./.flags);
+            const frozen = Object.freeze(/a/g);
+            try { frozen.test('a'); log.push('fine'); } catch (error) { log.push(error.name); }
+            class Few extends Array {}
+            log.push(Few.from([1, 2]).map((x) => x) instanceof Few, [1, 2].map((x) => x) instanceof Few);
+            Object.defineProperty(Array, Symbol.species, { get: () => Few, configurable: true });
+            log.push([1, 2].filter((x) => x) instanceof Few);
+            return log.join('|');
+        })()"#;
+        let expected = r#"24.12.2026|a+b+c|aB1aBcc|x|1,22||2026|gimsuy|dv|0,index,input,groups|0|g|TypeError|true|false|true"#;
+        let told = answer(code);
+        assert!(told.contains(expected), "{told}");
+    }
+
     #[test]
     fn elements_only_have_the_members_of_their_kind() {
         for code in [

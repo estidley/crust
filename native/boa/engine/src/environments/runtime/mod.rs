@@ -136,6 +136,31 @@ impl EnvironmentStack {
         Some(&current.env)
     }
 
+    /// The value of a variable, if finding it needs nothing but going up the chain. `None` if
+    /// there is more to it, such as `with`, `eval`, or a variable that has no value yet.
+    #[inline]
+    pub(crate) fn value(&self, locator: &BindingLocator) -> Option<JsValue> {
+        let BindingLocatorScope::Stack(index) = locator.scope() else {
+            return None;
+        };
+        let tip = self.last()?.as_declarative()?;
+        if tip.poisoned() || tip.with() {
+            return None;
+        }
+        let environment = self.get(index as usize)?.as_declarative()?;
+        let index = locator.binding_index();
+        let bindings = match environment.kind() {
+            DeclarativeEnvironmentKind::Lexical(environment) => environment.bindings(),
+            DeclarativeEnvironmentKind::Function(environment)
+                if !environment.is_deleted_binding(index) =>
+            {
+                environment.bindings()
+            }
+            _ => return None,
+        };
+        bindings.borrow().get(index as usize)?.clone()
+    }
+
     /// Where a variable is stored, if only a direct `eval` can change that.
     pub(crate) fn place(&self, locator: &BindingLocator) -> Option<*const JsValue> {
         let BindingLocatorScope::Stack(index) = locator.scope() else {

@@ -647,6 +647,15 @@ impl Vm {
         self.frames.pop()
     }
 
+    /// Forgets the current frame. Moving it out only to drop it takes longer.
+    #[inline]
+    pub(crate) fn drop_frame(&mut self) {
+        // Don't drop the dummy frame (index 0).
+        debug_assert!(self.frames.len() > 1);
+        self.shadow_stack.drop_last();
+        self.frames.truncate(self.frames.len() - 1);
+    }
+
     /// Handles an exception thrown at position `pc`.
     ///
     /// Returns `true` if the exception was handled, `false` otherwise.
@@ -882,7 +891,7 @@ impl Context {
         }
 
         self.vm.stack.push(result);
-        self.vm.pop_frame().expect("frame must exist");
+        self.vm.drop_frame();
         ControlFlow::Continue(())
     }
 

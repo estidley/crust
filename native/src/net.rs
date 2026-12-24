@@ -5,6 +5,7 @@ use crate::bridge::Postman;
 use crate::cookies::Cookies;
 use crate::database;
 use crate::downloads::{self, Downloads};
+use crate::media;
 use crate::page::{Order, Orders};
 use crate::shields::Shields;
 use crate::storage::Storage;
@@ -884,6 +885,7 @@ impl Code {
             return done(Self::Text(text));
         }
         let read = move || {
+            media::look_ahead(&text);
             let parsed = catch_unwind(AssertUnwindSafe(|| ParsedScript::parse(&text)));
             done(match parsed {
                 Ok(Some(parsed)) => Self::Parsed(Box::new(parsed)),

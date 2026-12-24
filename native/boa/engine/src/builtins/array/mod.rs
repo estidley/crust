@@ -82,7 +82,8 @@ impl IntrinsicObject for Array {
         let symbol_iterator = JsSymbol::iterator();
         let symbol_unscopables = JsSymbol::unscopables();
 
-        let get_species = BuiltInBuilder::callable(realm, Self::get_species)
+        let get_species = realm.intrinsics().objects().array_species().clone();
+        let get_species = BuiltInBuilder::callable_with_object(realm, get_species.into(), Self::get_species)
             .name(js_string!("get [Symbol.species]"))
             .build();
 
@@ -491,6 +492,15 @@ impl Array {
 
         // 5. If Type(C) is Object, then
         let c = if let Some(c) = c.as_object() {
+            // `Array` stands for itself unless somebody changed it, and then this is step 8.
+            let intrinsics = context.intrinsics();
+            let species = intrinsics.objects().array_species();
+            if c == intrinsics.constructors().array().constructor()
+                && c.has_own_getter(&JsSymbol::species().into(), species)
+            {
+                return Self::array_create(length, None, context);
+            }
+
             // 5.a. Set C to ? Get(C, @@species).
             let c = c.get(JsSymbol::species(), context)?;
             // 5.b. If C is null, set C to undefined.

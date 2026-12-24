@@ -1110,6 +1110,15 @@ pub struct IntrinsicObjects {
     /// The `next` functions of the iterators of arrays, maps and sets, in this order.
     list_iterator_next: [JsFunction; 3],
 
+    /// `RegExp.prototype.exec`.
+    regexp_exec: JsFunction,
+
+    /// The getters of `RegExp.prototype` that `flags` asks, in its order.
+    regexp_flags: [JsFunction; 8],
+
+    /// The getter `Array[Symbol.species]`.
+    array_species: JsFunction,
+
     /// [`%GeneratorFunction.prototype.prototype%`](https://tc39.es/ecma262/#sec-properties-of-generator-prototype)
     generator: JsObject,
 
@@ -1181,6 +1190,9 @@ impl IntrinsicObjects {
             array_prototype_to_string: JsFunction::empty_intrinsic_function(false),
             iterator_prototypes: IteratorPrototypes::default(),
             list_iterator_next: std::array::from_fn(|_| JsFunction::empty_intrinsic_function(false)),
+            regexp_exec: JsFunction::empty_intrinsic_function(false),
+            regexp_flags: std::array::from_fn(|_| JsFunction::empty_intrinsic_function(false)),
+            array_species: JsFunction::empty_intrinsic_function(false),
             generator: JsObject::with_null_proto(),
             async_generator: JsObject::with_null_proto(),
             atomics: JsObject::with_null_proto(),
@@ -1226,6 +1238,21 @@ impl IntrinsicObjects {
     /// The `next` functions of the iterators of arrays, maps and sets, in this order.
     pub(crate) const fn list_iterator_next(&self) -> &[JsFunction; 3] {
         &self.list_iterator_next
+    }
+
+    /// `RegExp.prototype.exec`.
+    pub(crate) const fn regexp_exec(&self) -> &JsFunction {
+        &self.regexp_exec
+    }
+
+    /// The getters of `RegExp.prototype` that `flags` asks, in its order.
+    pub(crate) const fn regexp_flags(&self) -> &[JsFunction; 8] {
+        &self.regexp_flags
+    }
+
+    /// The getter `Array[Symbol.species]`.
+    pub(crate) const fn array_species(&self) -> &JsFunction {
+        &self.array_species
     }
 
     /// Gets the [`%Array.prototype.toString%`][spec] intrinsic function.
@@ -1424,6 +1451,7 @@ pub(crate) struct ObjectTemplates {
 
     regexp: ObjectTemplate,
     regexp_without_proto: ObjectTemplate,
+    regexp_match: ObjectTemplate,
 
     unmapped_arguments: ObjectTemplate,
     mapped_arguments: ObjectTemplate,
@@ -1475,6 +1503,11 @@ impl ObjectTemplates {
 
         let mut regexp_without_proto = ObjectTemplate::new(root_shape);
         regexp_without_proto.property(js_string!("lastIndex").into(), Attribute::WRITABLE);
+
+        let mut regexp_match = array.clone();
+        for name in [js_string!("index"), js_string!("input"), js_string!("groups")] {
+            regexp_match.property(name.into(), Attribute::all());
+        }
 
         let mut regexp = regexp_without_proto.clone();
         regexp.set_prototype(constructors.regexp().prototype());
@@ -1598,6 +1631,7 @@ impl ObjectTemplates {
             boolean,
             regexp,
             regexp_without_proto,
+            regexp_match,
             unmapped_arguments,
             mapped_arguments,
             function_with_prototype,
@@ -1707,6 +1741,17 @@ impl ObjectTemplates {
     /// 2. `__proto__`: `RegExp.prototype`
     pub(crate) const fn regexp_without_proto(&self) -> &ObjectTemplate {
         &self.regexp_without_proto
+    }
+
+    /// Cached template of what `RegExp.prototype.exec` returns.
+    ///
+    /// Transitions, after those of an array:
+    ///
+    /// 1. `"index"`: (`WRITABLE`, `CONFIGURABLE`, `ENUMERABLE`)
+    /// 2. `"input"`: (`WRITABLE`, `CONFIGURABLE`, `ENUMERABLE`)
+    /// 3. `"groups"`: (`WRITABLE`, `CONFIGURABLE`, `ENUMERABLE`)
+    pub(crate) const fn regexp_match(&self) -> &ObjectTemplate {
+        &self.regexp_match
     }
 
     /// Cached unmapped arguments object template.

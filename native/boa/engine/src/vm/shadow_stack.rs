@@ -171,6 +171,11 @@ impl ShadowStack {
             .push(ShadowEntry::Bytecode { pc: 0, source_info });
     }
 
+    /// Like [`Self::pop`], for callers that don't need it.
+    pub(crate) fn drop_last(&mut self) {
+        self.stack.truncate(self.stack.len().saturating_sub(1));
+    }
+
     pub(crate) fn pop(&mut self) -> Option<ShadowEntry> {
         self.stack.pop()
     }

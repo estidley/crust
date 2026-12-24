@@ -2649,6 +2649,9 @@ pub(crate) fn get_substitution(
     replacement: &JsString,
     context: &mut Context,
 ) -> JsResult<JsString> {
+    if !replacement.contains(b'$') {
+        return Ok(replacement.clone());
+    }
     let mut buf = [0; 2];
     // 1. Assert: Type(matched) is String.
 

@@ -21,6 +21,7 @@ use boa_gc::{Finalize, Trace};
 use feed::{Feed, Reel};
 use screen::Screen;
 use serde_json::json;
+pub use source::look_ahead;
 use source::{Desk, Slot};
 use std::collections::HashMap;
 use std::rc::Rc;

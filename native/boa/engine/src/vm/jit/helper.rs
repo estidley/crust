@@ -34,10 +34,10 @@ static JOBS: LazyLock<Option<Sender<Job>>> = LazyLock::new(|| {
         for mut job in receiver {
             let is_written = write(&mut job.context, &*job.isa);
             // Nobody listens anymore if the page was closed.
-            let _ = job.reply.send(Written {
+            drop(job.reply.send(Written {
                 number: job.number,
                 context: is_written.then_some(job.context),
-            });
+            }));
         }
     };
     let thread = thread::Builder::new().name("compile scripts".into()).stack_size(8 << 20);

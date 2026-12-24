@@ -84,6 +84,8 @@ const IDLE_GARBAGE: usize = 1 << 20;
 /// How long a page has to have nothing to do before that. Collecting means looking at everything
 /// that is alive, and while a page loads, the gaps between two answers are shorter than that.
 pub const QUIET: Duration = Duration::from_millis(300);
+/// Some pages always have something to do. Their garbage can't wait for a quiet moment.
+const LATEST: Duration = Duration::from_secs(10);
 
 /// How long after a click or a key a page may open another tab.
 const CLICK_LASTS: Duration = Duration::from_secs(3);
@@ -487,6 +489,7 @@ async fn build(
         arrivals,
         is_starting: !block_scripts,
         busy_until: Some(Instant::now()),
+        tidied: Instant::now(),
         tab,
         turn,
         slice: None,
@@ -648,6 +651,8 @@ pub struct Page {
     is_starting: bool,
     /// When it did something last, until its garbage is collected.
     busy_until: Option<Instant>,
+    /// When its garbage was collected last.
+    tidied: Instant,
     tab: u64,
     turn: u64,
     slice: Option<Slice>,
@@ -1097,13 +1102,16 @@ impl Document for Page {
         }
         if ran {
             self.after_scripts();
-        } else if !changed
-            && self
-                .busy_until
-                .is_some_and(|until| until.elapsed() >= QUIET)
-        {
-            // Without this, garbage left by page load stays until enough new allocations happen.
+        }
+        let is_quiet = self
+            .busy_until
+            .is_some_and(|until| until.elapsed() >= QUIET);
+        if is_quiet {
             self.busy_until = None;
+        }
+        if is_quiet || self.tidied.elapsed() >= LATEST {
+            // Without this, garbage left by page load stays until enough new allocations happen.
+            self.tidied = Instant::now();
             boa_gc::collect_when_idle(IDLE_GARBAGE);
         }
         ran || changed
@@ -2158,20 +2166,26 @@ mod tests {
                 move || told.set(told.get() + 1)
             }));
             let begun = script.inner().frame_time();
+            script
+                .inner_mut()
+                .resolve_frame(begun + Duration::from_millis(1));
+            let layouts = script.inner().layouts();
             for frame in 1..=frames {
                 let now = begun + Duration::from_millis(16) * frame;
                 script.inner_mut().resolve_frame(now);
             }
-            told.get()
+            (told.get(), script.inner().layouts() - layouts)
         };
         // 960 ms of a spinner.
-        let turning = calls("turn 1s linear infinite", 60);
+        let (turning, layouts) = calls("turn 1s linear infinite", 60);
+        assert_eq!(layouts, 0);
         assert!((8..=12).contains(&turning), "{turning}");
         // Sizes are followed at once.
-        let growing = calls("grow 1s linear infinite", 60);
+        let (growing, layouts) = calls("grow 1s linear infinite", 60);
         assert!(growing >= 58, "{growing}");
+        assert!(layouts >= 58, "{layouts}");
         // It is over before the next look is due, but the last place counts.
-        let short = calls("turn 50ms linear 1 forwards", 10);
+        let (short, _) = calls("turn 50ms linear 1 forwards", 10);
         assert_eq!(short, 1);
     }
 
@@ -2195,6 +2209,7 @@ mod tests {
             .inner_mut()
             .resolve_frame(begun + Duration::from_millis(64));
         let before = script.inner().changes();
+        script.inner_mut().poll_subdocuments(None);
         script.eval("it.getBoundingClientRect()");
         assert_eq!(script.inner().changes(), before);
     }

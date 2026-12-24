@@ -427,6 +427,10 @@ pub struct BaseDocument {
     pub(crate) has_active_animations: bool,
     /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
     pub(crate) has_canvas: bool,
+    /// The space that the current layout is for.
+    pub(crate) laid_out_in: Option<taffy::Size<f32>>,
+    /// How often the document was laid out.
+    pub(crate) layouts: u64,
     /// Whether there are subdocuments that are animating (so we should re-render every frame)
     pub(crate) subdoc_is_animating: bool,
 
@@ -668,6 +672,8 @@ impl BaseDocument {
             has_active_animations: false,
             subdoc_is_animating: false,
             has_canvas: false,
+            laid_out_in: None,
+            layouts: 0,
             sub_document_nodes: HashSet::new(),
             iframe_loads: HashMap::new(),
 
@@ -1292,7 +1298,7 @@ impl BaseDocument {
         for node_id in self.sub_document_nodes.iter().copied() {
             let Some(sub_doc) = self
                 .nodes
-                .get_mut(node_id)
+                .get_mut_for_content(node_id)
                 .and_then(|node| node.subdoc_mut())
             else {
                 continue;
@@ -2147,7 +2153,8 @@ impl BaseDocument {
     pub(crate) fn update_placeholders(&mut self) {
         let mut fields = std::mem::take(&mut self.text_fields);
         fields.retain(|&node_id| {
-            let Some(node) = self.nodes.get_mut(node_id) else {
+            // Looking doesn't count as a change. Asking for a node to change does.
+            let Some(node) = self.nodes.get(node_id) else {
                 return false;
             };
             let Some(input) = node.element_data().and_then(|el| el.text_input_data()) else {
@@ -2157,10 +2164,11 @@ impl BaseDocument {
             let known = input.placeholder.as_ref().map(|known| &known.text);
             let is_new = known != text.as_ref();
             let shown = text.is_some() && input.editor.raw_text().is_empty();
-            if is_new {
+            let was_shown = node.element_state().contains(ElementState::PLACEHOLDER_SHOWN);
+            if is_new && let Some(node) = self.nodes.get_mut(node_id) {
                 node.insert_damage(ALL_DAMAGE);
             }
-            if shown != node.element_state().contains(ElementState::PLACEHOLDER_SHOWN) {
+            if shown != was_shown {
                 self.snapshot_node_and(node_id, ElementState::PLACEHOLDER_SHOWN, |node| {
                     if let Some(element) = node.element_data_mut() {
                         element
@@ -2992,6 +3000,11 @@ impl BaseDocument {
     /// Frame time relative to the document origin, so animation state survives a clock rebase.
     pub(crate) fn frame_elapsed(&self) -> Duration {
         self.frame_time - self.time_origin
+    }
+
+    /// How often the document was laid out so far.
+    pub fn layouts(&self) -> u64 {
+        self.layouts
     }
 
     pub fn is_animating(&self) -> bool {

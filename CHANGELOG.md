@@ -1,5 +1,13 @@
 # Changes
 
+## Next
+
+- Pages at rest take less work. Timers that change nothing no longer make a page paint, animations that
+  only turn, move or fade something no longer lay out the whole page, and on pages that take long to
+  paint they run at about 60 frames a second instead of taking all the time there is.
+- Pages that always have something to do clean up their memory every 10 seconds.
+- The window no longer lays itself out each time it looks after the page in it.
+
 ## v0.1.8
 
 - YouTube gets the full speed of the connection. Pages get what they load while the rest is still on
@@ -7,8 +15,9 @@
   much slower than it is. What a page no longer wants is stopped.
 - HDR videos play in the same version as in Chrome. YouTube took Crust for a television with HDR and
   sent less detail.
-- A page with a video or a frame in it rests when nothing happens. Each picture of the video made the
-  page compare the places of all its parts, which kept one core busy on YouTube.
+- A page with a video or a frame in it does less while nothing happens. Each picture of the video made
+  the page compare the places of all its parts. YouTube still keeps about one core busy, because its
+  hidden spinner makes the whole page paint again and again.
 - YouTube's icons and its "Join" button show. Pages hear how much time is really left when they ask
   for a quiet moment, and buttons that ask for no width are as wide as their text.
 - If the picture of a video stands still while its clock goes on, it gets going again.

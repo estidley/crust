@@ -250,6 +250,15 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       no `WritableStream` or `TransformStream`.
 - [ ] Now and then (once in 25 starts) the picture of a video stood still while its clock went on.
       `push_if_stuck` in `src/media/mod.rs` gets it going again; the reason isn't known.
+- [ ] YouTube at rest still takes 0.8 to 1 core (test build, 24 Dec), and Wikipedia about 0.9: a
+      spinner behind the preview picture, and a pulsing dot. The page's own thread rests now
+      (`animation_pace` in `src/pane.rs`, `keeps_layout` in `blitz/dom/src/resolve.rs`). What is
+      left on Wikipedia is mostly the window's thread, which draws the whole picture for each step
+      of an animation. Only what moves should be drawn again, and nothing if it can't be seen.
+- [ ] **First:** in most runs YouTube's memory grows by about 15 to 20 MB a second while its page just
+      sits there (0.1.8: 3 of 4 runs, 1.3 to 2 GB within 35 seconds). Its buttons have no icons then.
+      When the icons are there, memory stays level. The changes after 0.1.8 don't help. Look for
+      what YouTube's idle jobs wait for. Don't publish before this is fixed.
 - [ ] Quality that changes while playing, seeking, captions, and the keyboard's media keys.
 - [ ] Sound from scripts (Web Audio), for games and music sites.
 - [ ] Picture-in-picture.

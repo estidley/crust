@@ -44,6 +44,10 @@ const STACK: usize = 256 << 20;
 /// How long a page without anything to do sleeps at most. Pictures that left the screen are
 /// forgotten after some time, which nothing else reminds it of.
 const REST: Duration = Duration::from_secs(2);
+/// How soon a page is painted again when something ran in it that doesn't seem to have changed it.
+const UNSURE_PACE: Duration = Duration::from_millis(250);
+/// Animations always get a frame this often, however long the page takes to paint.
+const ANIMATION_PACE: Duration = Duration::from_micros(16_600);
 /// How often a hidden page that changes works out its layout.
 const HIDDEN_PACE: Duration = Duration::from_secs(1);
 /// How long the picture of a hidden page is kept, for when somebody comes right back.
@@ -594,6 +598,10 @@ struct Runner {
     started: Instant,
     painted: bool,
     resolved: Instant,
+    /// How often it had changed when it was painted.
+    seen: u64,
+    /// Something ran since then, but the page hasn't changed.
+    is_unsure: bool,
     /// The last scroll step of the window that the page has done.
     heard: u64,
     /// How long making the last picture took.
@@ -630,7 +638,12 @@ impl Runner {
         let first = self.page.run_first_scripts();
         if first == ScriptStep::Ran || self.page.poll(Some(Context::from_waker(&self.waker))) {
             busy = true;
-            self.shared.dirty.store(true, Ordering::SeqCst);
+            // Most timers of a page at rest change nothing.
+            if first == ScriptStep::Ran || self.page.inner().changes() != self.seen {
+                self.shared.dirty.store(true, Ordering::SeqCst);
+            } else {
+                self.is_unsure = true;
+            }
         }
         busy | self.paint()
     }
@@ -773,9 +786,15 @@ impl Runner {
             });
         }
         let is_animating = self.shown && self.page.inner().is_animating();
-        if !is_animating && !self.shared.dirty.load(Ordering::SeqCst) {
-            return false;
+        if !self.shared.dirty.load(Ordering::SeqCst) {
+            let has_waited = |pace: Duration| self.resolved.elapsed() >= pace;
+            let is_due = (is_animating && has_waited(self.animation_pace()))
+                || (self.is_unsure && has_waited(UNSURE_PACE));
+            if !is_due {
+                return false;
+            }
         }
+        self.is_unsure = false;
         if self.shown {
             if self.shared.waiting.load(Ordering::SeqCst) {
                 return false;
@@ -794,6 +813,7 @@ impl Runner {
         let now = self.page.now();
         self.page.resolve_and_settle(now, Some(&self.waker));
         let look = self.fit_bar(now);
+        self.seen = self.page.inner().changes();
         if self.started.elapsed() > LOADING {
             self.named = None;
         }
@@ -841,6 +861,12 @@ impl Runner {
         true
     }
 
+    /// The time from one frame of an animation to the next. A spinner on a big page would take all
+    /// of the thread's time otherwise.
+    fn animation_pace(&self) -> Duration {
+        (self.cost * 3).min(ANIMATION_PACE)
+    }
+
     /// Gives the page a scrollbar if it needs one, or takes it away.
     fn fit_bar(&mut self, now: Timestamp) -> Option<ScrollbarColor> {
         let space = (BAR * f64::from(self.view.hidpi_scale)).round() as u32;
@@ -866,9 +892,19 @@ impl Runner {
     fn rest(&self) {
         let hidden_change = !self.shown && self.shared.dirty.load(Ordering::SeqCst);
         let waits_for_styles = !self.painted && self.shown;
+        // The window wakes the page when it has shown the last picture.
+        let is_animating = self.shown
+            && !self.shared.waiting.load(Ordering::SeqCst)
+            && self.page.inner().is_animating();
+        let left = |pace: Duration| {
+            let left = pace.saturating_sub(self.resolved.elapsed());
+            left.max(Duration::from_millis(1))
+        };
         thread::park_timeout(match () {
             () if hidden_change => HIDDEN_PACE,
             () if waits_for_styles => Duration::from_millis(100),
+            () if is_animating => left(self.animation_pace()),
+            () if self.is_unsure => left(UNSURE_PACE),
             () if self.page.has_garbage() => page::QUIET,
             () => REST,
         });
@@ -983,6 +1019,8 @@ fn live(
             started: Instant::now(),
             painted: false,
             resolved: Instant::now(),
+            seen: 0,
+            is_unsure: false,
             heard: 0,
             cost: Duration::ZERO,
             named: Some(0.0),

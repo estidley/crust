@@ -100,6 +100,7 @@ impl BaseDocument {
         }
         let before = self.nodes.changes();
         let changed = self.settled.is_none_or(|(changes, _)| changes != before);
+        let has_new_device = !self.pending_device_changes.is_empty();
         self.undisplayed_styles.get_mut().clear();
 
         self.resolve_scroll_animation();
@@ -137,8 +138,22 @@ impl BaseDocument {
         let laid_out = damage.contains(style::selector_parser::RestyleDamage::RELAYOUT);
         timer.record_time("damage");
 
+        // Animations that only turn, move or fade something leave the layout as it is. Going over
+        // all of a big page to find that out takes longer than the rest of such a frame.
+        let space = self.initial_block_size();
+        let rebuilt = CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT;
+        let keeps_layout = !changed
+            && !laid_out
+            && !has_new_device
+            && !damage.intersects(rebuilt)
+            && self.incremental_layout
+            && self.deferred_construction_nodes.is_empty()
+            && self.laid_out_in == Some(space);
+
         // Fix up tree for layout (insert anonymous blocks as necessary, etc)
-        self.resolve_layout_children();
+        if !keeps_layout {
+            self.resolve_layout_children();
+        }
         #[cfg(debug_assertions)]
         self.assert_layout_parents_consistent();
         timer.record_time("construct");
@@ -151,7 +166,11 @@ impl BaseDocument {
         timer.record_time("pconstruct");
 
         // Next we resolve layout with the data resolved by stlist
-        self.resolve_layout();
+        if !keeps_layout {
+            self.resolve_layout();
+            self.laid_out_in = Some(space);
+            self.layouts += 1;
+        }
         self.clamp_viewport_scroll();
         self.clamp_scroll_animation();
         self.place_sticky();

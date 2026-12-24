@@ -1099,6 +1099,8 @@ impl Document for Page {
             | self.script.poll(context);
         if ran || changed {
             self.busy_until = Some(Instant::now());
+        } else {
+            boa_engine::script::forget_compiled();
         }
         if ran {
             self.after_scripts();

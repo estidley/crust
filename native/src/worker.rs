@@ -180,6 +180,7 @@ fn run(
         if !ran {
             // Without this, what the last piece of work left behind stays until the next piece
             // of work allocates enough, which may never come.
+            boa_engine::script::forget_compiled();
             boa_gc::collect_when_idle(IDLE_GARBAGE);
             thread::park();
         }

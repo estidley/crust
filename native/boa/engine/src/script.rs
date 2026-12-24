@@ -8,6 +8,7 @@
 //! [spec]: https://tc39.es/ecma262/#sec-scripts
 //! [script]: https://tc39.es/ecma262/#sec-script-records
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -81,6 +82,19 @@ impl ParsedScript {
             interner,
         })
     }
+}
+
+thread_local! {
+    /// Scripts that were compiled, as the parser read them. Nobody needs them any more.
+    static COMPILED: RefCell<Vec<ScriptPhase>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Frees what the parser made of the scripts that this thread has compiled.
+///
+/// For a script of a few megabytes that takes tens of milliseconds, right before it can run. So
+/// it waits until the thread has nothing else to do.
+pub fn forget_compiled() {
+    drop(COMPILED.take());
 }
 
 impl std::fmt::Debug for Script {
@@ -287,7 +301,11 @@ impl Script {
             Gc::new(compiler.finish())
         };
 
-        *self.inner.phase.borrow_mut() = ScriptPhase::Codeblock(cb.clone());
+        let compiled = ScriptPhase::Codeblock(cb.clone());
+        let read = std::mem::replace(&mut *self.inner.phase.borrow_mut(), compiled);
+        if matches!(read, ScriptPhase::Ast(..)) {
+            COMPILED.with_borrow_mut(|compiled| compiled.push(read));
+        }
 
         Ok(cb)
     }

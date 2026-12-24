@@ -1,7 +1,10 @@
 # Changes
 
-## Next
+## v0.1.9
 
+- YouTube's memory no longer grows while its page just sits there. Crust told pages that things inside
+  a hidden part were in view, so YouTube went on loading comments that nobody could see: 15 to 20 MB
+  more each second in most visits, and no time left for its icons.
 - Pages at rest take less work. Timers that change nothing no longer make a page paint, animations that
   only turn, move or fade something no longer lay out the whole page, and on pages that take long to
   paint they run at about 60 frames a second instead of taking all the time there is.

@@ -2666,6 +2666,33 @@ mod tests {
     }
 
     #[test]
+    fn what_a_parent_hides_is_not_in_view() {
+        let markup = "<div id=never style='display:none'><p id=a>A</p></div>\
+                      <div id=once><section><p id=b>B</p></section></div>";
+        let said = after_frames(
+            markup,
+            &[
+                "var get = (id) => document.getElementById(id);
+                 var watcher = new IntersectionObserver((all) => {
+                     for (const one of all) log.push(one.target.id + ':' + one.isIntersecting);
+                 });
+                 watcher.observe(get('a')); watcher.observe(get('b'));",
+                "get('once').style.display = 'none'",
+                "log.push(get('a').getClientRects().length + get('b').getClientRects().length)",
+                "get('never').style.display = 'block'",
+                "get('once').style.display = 'block'",
+            ],
+        );
+        let wanted = ["a:false b:true", "b:false", "0", "a:true", "b:true"];
+        for (said, wanted) in said.iter().zip(wanted) {
+            assert!(
+                said.contains(&format!("\"{wanted}\"")),
+                "{said}, not {wanted}"
+            );
+        }
+    }
+
+    #[test]
     fn observers_hear_about_changed_text() {
         let code = "(() => {
             const text = document.createTextNode('a');

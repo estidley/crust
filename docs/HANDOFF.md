@@ -255,10 +255,8 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       (`animation_pace` in `src/pane.rs`, `keeps_layout` in `blitz/dom/src/resolve.rs`). What is
       left on Wikipedia is mostly the window's thread, which draws the whole picture for each step
       of an animation. Only what moves should be drawn again, and nothing if it can't be seen.
-- [ ] **First:** in most runs YouTube's memory grows by about 15 to 20 MB a second while its page just
-      sits there (0.1.8: 3 of 4 runs, 1.3 to 2 GB within 35 seconds). Its buttons have no icons then.
-      When the icons are there, memory stays level. The changes after 0.1.8 don't help. Look for
-      what YouTube's idle jobs wait for. Don't publish before this is fixed.
+- [x] YouTube's memory stays level at rest, and its icons always show. What a parent hides has no
+      boxes (`has_boxes` in `blitz/dom/src/node/node.rs`), so observers don't see it. *Claude*
 - [ ] Quality that changes while playing, seeking, captions, and the keyboard's media keys.
 - [ ] Sound from scripts (Web Audio), for games and music sites.
 - [ ] Picture-in-picture.

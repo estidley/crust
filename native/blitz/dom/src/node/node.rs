@@ -2224,8 +2224,11 @@ impl Node {
     /// Does the node generate any boxes? (e.g. `getClientRects()` returns an empty
     /// list for boxless nodes, such as `display: none`, `display: contents`, or
     /// detached elements)
+    ///
+    /// What an ancestor hides has no styles at all, so elements without styles have no boxes.
     pub fn has_boxes(&self) -> bool {
         self.flags.is_in_document()
+            && (self.element_data().is_none() || self.primary_styles().is_some())
             && !self.display_style().is_some_and(|display| {
                 matches!(
                     display.inside(),

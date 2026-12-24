@@ -272,7 +272,10 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
 - [ ] **Next for speed:** the wrappers in `src/web` around `createElement` and `appendChild`. *Claude*
 - [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
       takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
-      takes as long as before. Chrome wasn't measured alongside. *Claude*
+      takes as long as before. Next to Chrome, 15 rounds: window 82 ms (Chrome 261), first
+      page 716 (993), script test 52 (54), of which loop 20 (29), sort 9 (16), text 11 (6), dom 9 (1).
+      Memory, one round: example.com 112 MB (195), Hacker News 117 (206), the Rust book 139 (216), a
+      GitHub page 296 (295), a page with workers 131 (210). *Claude*
 - [ ] Compare versions with `compare.py speed --only rust` in turns. Single runs of `measure.py` differ
       by 10 ms with what else the PC does. *Claude*
 - [ ] Speed of 0.1.9 on 24 Dec, Chrome in brackets (`tools/compare/measure.py`, 15 rounds): window 82 ms

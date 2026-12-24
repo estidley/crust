@@ -620,6 +620,13 @@ impl Context {
         self.vm.compiler = enabled;
     }
 
+    /// Lets another thread do most of the compiling, so that scripts don't wait for it. When the
+    /// compiled code starts to run is up to chance then.
+    #[inline]
+    pub fn set_compiler_thread(&mut self, enabled: bool) {
+        self.vm.compiler_thread = enabled;
+    }
+
     /// Returns `true` if this context can be suspended by an `Atomics.wait` call.
     #[inline]
     #[must_use]

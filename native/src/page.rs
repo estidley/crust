@@ -1497,6 +1497,36 @@ mod tests {
         assert!(said.contains(wanted), "{said}");
     }
 
+    #[test]
+    fn loops_go_on_while_their_machine_code_is_written() {
+        let mut script = empty_page();
+        // What the loops work with changes while the code for them is on its way, and after.
+        script.eval(
+            "const sum = (list, from) => { let x = from; for (let i = 0; i < list.length; i++) x += list[i]; return x };\
+             const whole = Array.from({ length: 5000 }, (_, i) => i), halves = whole.map((i) => i / 2);\
+             const texts = ['a', 'b', 'c'], said = new Set();\
+             const round = () => {\
+                 const big = whole.map((i) => 2 ** 31 - i);\
+                 let nested = 0, thrown = 0;\
+                 for (let i = 0; i < 60; i++) for (let j = 0; j < 60; j++) nested += (i ^ j) % 7;\
+                 for (let i = 0; i < 900; i++) { try { if (i % 3 == 0) throw i; } catch (n) { thrown += n; } }\
+                 return [sum(whole, 0), sum(halves, 0), sum(texts, ''), sum(big, 0), sum([], 5), nested, thrown].join();\
+             };\
+             const end = performance.now() + 300;\
+             for (let i = 0; i < 40 || performance.now() < end; i++) said.add(round());",
+        );
+        assert!(script.take_js_errors().is_empty());
+        let nested: u32 = (0..60)
+            .flat_map(|i| (0..60).map(move |j| (i ^ j) % 7))
+            .sum();
+        let wanted = format!(
+            "1 12497500,6248750,abc,{},5,{nested},134550",
+            (1_u64 << 31) * 5000 - 12_497_500
+        );
+        let told = asked(&mut script, "said.size + ' ' + [...said][0]");
+        assert!(told.contains(&wanted), "{told}, not {wanted}");
+    }
+
     fn asked(script: &mut ScriptDocument, code: &str) -> String {
         script.take_js_errors();
         script.eval(&format!("throw String({code})"));

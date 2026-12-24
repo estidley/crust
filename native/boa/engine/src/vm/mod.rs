@@ -101,6 +101,7 @@ pub struct Vm {
 
     /// Whether scripts may be compiled to machine code.
     pub(crate) compiler: bool,
+    pub(crate) compiler_thread: bool,
 
     #[cfg(feature = "trace")]
     pub(crate) trace: bool,
@@ -429,6 +430,7 @@ impl Vm {
             shadow_stack: ShadowStack::default(),
             jit: None,
             compiler: true,
+            compiler_thread: false,
             #[cfg(feature = "trace")]
             trace: false,
             #[cfg(feature = "trace")]

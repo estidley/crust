@@ -10,8 +10,12 @@
 //!
 //! Both assume that numbers are integers until they aren't. Then the interpreter takes over where
 //! the machine code was, and the code is compiled again without that assumption.
+//!
+//! Compiling a loop takes milliseconds. Another thread can do most of that, while the interpreter
+//! goes on with the loop.
 
 mod emit;
+mod helper;
 mod plan;
 mod run;
 
@@ -30,19 +34,22 @@ use crate::{
 use boa_gc::Gc;
 use cranelift_codegen::{
     ir::{AbiParam, Signature, types::I64},
-    isa::CallConv,
+    isa::{CallConv, OwnedTargetIsa},
     settings::{self, Configurable},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Module, default_libcall_names};
+use cranelift_module::{Module, ModuleReloc, default_libcall_names};
 use rustc_hash::FxHashMap;
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
     ops::ControlFlow,
     rc::Rc,
-    sync::atomic::{self, AtomicU32},
+    sync::{
+        atomic::{self, AtomicU32},
+        mpsc,
+    },
 };
 
 pub(crate) use run::Target as Compiled;
@@ -106,6 +113,8 @@ struct Loop {
     /// Keeps the address, which loops are found by, from being used again.
     _code: Gc<CodeBlock>,
     entry: Option<LoopEntry>,
+    /// The number of the job that writes its code.
+    job: Option<u64>,
     /// What the registers have to hold.
     kinds: Vec<Kind>,
     levels: Levels,
@@ -116,15 +125,35 @@ struct Loop {
     iterations: u64,
 }
 
+impl Loop {
+    fn set_entry(&mut self, entry: Option<*const u8>) {
+        // SAFETY: Code for loops takes the context, the registers and the count.
+        self.entry =
+            entry.map(|entry| unsafe { std::mem::transmute::<*const u8, LoopEntry>(entry) });
+        self.given_up = entry.is_none();
+    }
+}
+
 pub(crate) struct Jit {
     module: Option<JITModule>,
+    isa: OwnedTargetIsa,
     builder: FunctionBuilderContext,
+    /// What the other thread is writing, by the number of the job.
+    jobs: FxHashMap<u64, Job>,
+    last_job: u64,
+    written: (mpsc::Sender<helper::Written>, mpsc::Receiver<helper::Written>),
     loops: FxHashMap<(usize, u32), Loop>,
     functions: Vec<Rc<Target>>,
     /// The code refers to these by address.
     exits: Vec<Vec<Box<Exit>>>,
     /// How the interpreter ended inside a loop's code.
     record: Option<CompletionRecord>,
+}
+
+/// A loop that waits for its code.
+struct Job {
+    key: (usize, u32),
+    exits: Vec<Box<Exit>>,
 }
 
 impl std::fmt::Debug for Jit {
@@ -165,8 +194,15 @@ impl Jit {
             .finish(settings::Flags::new(flags))
             .ok()?;
         Some(Self {
-            module: Some(JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()))),
+            module: Some(JITModule::new(JITBuilder::with_isa(
+                isa.clone(),
+                default_libcall_names(),
+            ))),
+            isa,
             builder: FunctionBuilderContext::new(),
+            jobs: FxHashMap::default(),
+            last_job: 0,
+            written: mpsc::channel(),
             loops: FxHashMap::default(),
             functions: Vec::new(),
             exits: Vec::new(),
@@ -185,7 +221,8 @@ impl Jit {
         context.vm.jit.as_deref_mut()
     }
 
-    fn compile(
+    /// Describes the machine code for a part of a script. [`helper::write`] makes it from that.
+    fn describe(
         &mut self,
         code: &CodeBlock,
         entry: u32,
@@ -194,8 +231,8 @@ impl Jit {
         levels: &Levels,
         frame: Frame<'_>,
         owner: Owner,
-    ) -> Option<*const u8> {
-        let module = self.module.as_mut()?;
+    ) -> Option<(cranelift_codegen::Context, Vec<Box<Exit>>)> {
+        let module = self.module.as_ref()?;
         let target = module.target_config();
         let convention = target.default_call_conv;
         let mut context = module.make_context();
@@ -220,11 +257,62 @@ impl Jit {
             self.builder = FunctionBuilderContext::new();
             return None;
         };
+        Some((context, exits))
+    }
+
+    /// Makes written code callable.
+    fn install(
+        &mut self,
+        context: &cranelift_codegen::Context,
+        exits: Vec<Box<Exit>>,
+    ) -> Option<*const u8> {
+        let module = self.module.as_mut()?;
+        let code = &context.compiled_code()?.buffer;
         let id = module.declare_anonymous_function(&context.func.signature).ok()?;
-        module.define_function(id, &mut context).ok()?;
+        let relocations = code.relocs().iter();
+        let relocations = relocations
+            .map(|relocation| ModuleReloc::from_mach_reloc(relocation, &context.func, id))
+            .collect::<Vec<_>>();
+        let alignment = u64::from(code.min_alignment);
+        module.define_function_bytes(id, alignment, code.data(), &relocations).ok()?;
         module.finalize_definitions().ok()?;
         self.exits.push(exits);
         Some(module.get_finalized_function(id))
+    }
+
+    /// Lets the other thread write the code of a loop. Gives everything back if there is none.
+    fn write_apart(
+        &mut self,
+        key: (usize, u32),
+        context: cranelift_codegen::Context,
+        exits: Vec<Box<Exit>>,
+    ) -> Result<u64, (cranelift_codegen::Context, Vec<Box<Exit>>)> {
+        let number = self.last_job + 1;
+        let reply = self.written.0.clone();
+        match helper::start(number, context, self.isa.clone(), reply) {
+            Ok(()) => {
+                self.last_job = number;
+                self.jobs.insert(number, Job { key, exits });
+                Ok(number)
+            }
+            Err(context) => Err((context, exits)),
+        }
+    }
+
+    /// Takes what the other thread has finished.
+    fn take_written(&mut self) {
+        while let Ok(written) = self.written.1.try_recv() {
+            let Some(job) = self.jobs.remove(&written.number) else {
+                continue;
+            };
+            let entry = written.context.and_then(|context| self.install(&context, job.exits));
+            if let Some(compiled) = self.loops.get_mut(&job.key)
+                && compiled.job == Some(written.number)
+            {
+                compiled.job = None;
+                compiled.set_entry(entry);
+            }
+        }
     }
 
     fn left_loop(&mut self, key: (usize, u32), cause: Cause, learn: impl FnOnce(&mut Levels)) {
@@ -267,9 +355,16 @@ pub(crate) fn enter_loop(context: &mut Context) -> ControlFlow<CompletionRecord>
             kind => *kind == kind_of(value),
         })
     };
+    // Looking takes longer than an iteration.
+    if count % 16 == 1
+        && let Some(jit) = &mut context.vm.jit
+        && !jit.jobs.is_empty()
+    {
+        jit.take_written();
+    }
     let compiled = context.vm.jit.as_ref().and_then(|jit| jit.loops.get(&key));
     let entry = match compiled {
-        Some(compiled) if compiled.given_up => None,
+        Some(compiled) if compiled.given_up || compiled.job.is_some() => None,
         Some(compiled)
             if compiled.entry.is_some()
                 && fits(compiled, &context.vm.stack.stack[start..start + registers]) =>
@@ -327,6 +422,7 @@ fn compile_loop(context: &mut Context, key: (usize, u32)) -> Option<LoopEntry> {
     let code = frame.code_block.clone();
     let registers = code.register_count as usize;
     let start = frame.rp as usize;
+    let apart = context.vm.compiler_thread;
     let mut state = State { kinds: Vec::new(), stored: u64::MAX, plain: 0 };
     for (i, value) in context.vm.stack.stack[start..start + registers].iter().enumerate().take(64) {
         state.kinds.push(kind_of(value));
@@ -339,6 +435,7 @@ fn compile_loop(context: &mut Context, key: (usize, u32)) -> Option<LoopEntry> {
     let compiled = jit.loops.entry(key).or_insert_with(|| Loop {
         _code: code.clone(),
         entry: None,
+        job: None,
         kinds: Vec::new(),
         levels: Levels::default(),
         versions: 0,
@@ -362,7 +459,7 @@ fn compile_loop(context: &mut Context, key: (usize, u32)) -> Option<LoopEntry> {
     }
     let levels = compiled.levels.clone();
 
-    let entry = Plan::new(&code, key.1, state.clone(), &levels, None).and_then(|plan| {
+    let described = Plan::new(&code, key.1, state.clone(), &levels, None).and_then(|plan| {
         let live = plan.blocks.get(&key.1)?.live;
         for (i, kind) in state.kinds.iter_mut().enumerate() {
             if live >> i & 1 == 0 {
@@ -370,14 +467,29 @@ fn compile_loop(context: &mut Context, key: (usize, u32)) -> Option<LoopEntry> {
             }
         }
         let owner = Owner::Loop(key.0, key.1);
-        jit.compile(&code, key.1, &state, &plan, &levels, Frame::Loop, owner)
+        jit.describe(&code, key.1, &state, &plan, &levels, Frame::Loop, owner)
     });
+    let written = match described {
+        Some((context, exits)) if apart => jit.write_apart(key, context, exits),
+        Some(described) => Err(described),
+        None => {
+            jit.loops.get_mut(&key)?.set_entry(None);
+            return None;
+        }
+    };
+    let (entry, job) = match written {
+        Ok(job) => (None, Some(job)),
+        Err((mut context, exits)) => {
+            let is_written = helper::write(&mut context, &*jit.isa);
+            (is_written.then(|| jit.install(&context, exits)).flatten(), None)
+        }
+    };
     let compiled = jit.loops.get_mut(&key)?;
-    // SAFETY: Code for loops takes the context, the registers and the count.
-    compiled.entry =
-        entry.map(|entry| unsafe { std::mem::transmute::<*const u8, LoopEntry>(entry) });
-    compiled.given_up = compiled.entry.is_none();
+    compiled.set_entry(entry);
     compiled.kinds = state.kinds;
+    compiled.job = job;
+    // It isn't known yet.
+    compiled.given_up &= job.is_none();
     compiled.entry
 }
 
@@ -491,8 +603,12 @@ fn compile_function(target: &Target, context: &mut Context) -> Option<()> {
         targets: &targets,
     };
     let owner = Owner::Function(std::ptr::from_ref(target));
-    let entry =
-        Jit::of(context)?.compile(&code, 0, &state, &plan, &levels, frame, owner)?;
+    let jit = Jit::of(context)?;
+    let (mut written, exits) = jit.describe(&code, 0, &state, &plan, &levels, frame, owner)?;
+    if !helper::write(&mut written, &*jit.isa) {
+        return None;
+    }
+    let entry = jit.install(&written, exits)?;
     target.entry.set(entry);
     target.environment.set(environment);
     Some(())

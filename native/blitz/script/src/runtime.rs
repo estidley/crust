@@ -117,6 +117,7 @@ impl ScriptRuntime {
             .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
             .build()
             .expect("failed to build JS context");
+        context.set_compiler_thread(true);
         context.insert_data(ctx.clone());
 
         Console::register_with_logger(LogCrateLogger, &mut context)

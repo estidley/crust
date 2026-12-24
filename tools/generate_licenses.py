@@ -128,7 +128,7 @@ def main():
         "| adblock-rust (`brave/adblock-rust`) | `crates/blocker` | MPL-2.0 |",
         "| Blitz (`native/blitz` patched copy) | `native/` | MIT OR Apache-2.0 (license files kept in `native/blitz/`) |",
         "| Boa (`native/boa` patched copy) | `native/` | Unlicense OR MIT (license files kept in `native/boa/`) |",
-        "| Vello / AnyRender (`native/vello-window`) | `native/` | MIT OR Apache-2.0 |",
+        "| Vello / AnyRender (`native/vello-encoding`, `native/vello-window`) | `native/` | MIT OR Apache-2.0 |",
         "| Stylo (`stylo`) | `native/` | MPL-2.0 |",
         "| Wasmtime (`wasmtime`) | `native/` | Apache-2.0 WITH LLVM-exception |",
         "| Graviola (`graviola`, `rustls-graviola`) | `native/` | Apache-2.0 OR ISC OR MIT-0 |",

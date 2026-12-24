@@ -1,7 +1,7 @@
 # Its own workspace, because it replaces parts of Blitz and Boa with the changed
 # copies next to it.
 [workspace]
-exclude = ["blitz", "boa", "taffy"]
+exclude = ["blitz", "boa", "taffy", "vello-encoding"]
 
 [package]
 name = "crust-native"
@@ -102,6 +102,8 @@ stylo_taffy = { path = "blitz/stylo_taffy" }
 # How boxes are laid out, with room for items that hide what overflows.
 taffy = { path = "taffy" }
 anyrender_vello = { path = "vello-window" }
+# Prepares the hinting of a font when a letter needs it, not for every picture.
+vello_encoding = { path = "vello-encoding" }
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,20 @@
+# Part of Vello, https://github.com/linebender/vello, with changes for Crust.
+[package]
+name = "vello_encoding"
+version = "0.12.1"
+description = "Vello types that represent the data that needs to be rendered."
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/linebender/vello"
+edition = "2024"
+publish = false
+
+[features]
+bump_estimate = []
+
+[dependencies]
+bytemuck = { version = "1.25.0", features = ["derive"] }
+guillotiere = { version = "0.7.0", default-features = false, features = ["std"] }
+hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher"] }
+peniko = "0.6.1"
+skrifa = { version = "0.50.0", default-features = false, features = ["autohint_shaping", "std"] }
+smallvec = "1.15.1"

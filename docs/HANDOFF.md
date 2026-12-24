@@ -379,6 +379,7 @@ the billing block that keeps GitHub's automatic checks from running.
 | `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
 | `native/taffy` | How boxes are laid out, with changes to flexible boxes that hide what overflows and to how far pages reach |
 | `native/vello-window` | What draws the window, from AnyRender, with only the shaders Crust uses |
+| `native/vello-encoding` | What turns drawings and letters into data for the graphics card, from Vello |
 | `tools/compare` | Opens test pages in Crust and in Google Chrome, and compares them |
 
 `native/` is a workspace of its own, so run its commands from that folder.
@@ -387,7 +388,7 @@ The files in `native/src/web` become one big function, in the order that `WEB` i
 `native/src/page.rs` gives. They share one scope, so every name at the top level
 of a file has to be unique.
 
-`native/boa`, `native/blitz`, `native/taffy` and `native/vello-window` hold only the parts that Crust
+`native/boa`, `native/blitz`, `native/taffy`, `native/vello-encoding` and `native/vello-window` hold only the parts that Crust
 changes. The rest
 comes from the exact versions pinned in `native/Cargo.toml`. Edit the copies in
 place. To move to a newer version, change the pinned version and carry the

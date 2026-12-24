@@ -26,7 +26,7 @@ struct Machine {
     running: Cell<Option<*mut StoreContextMut<'static, ()>>>,
     /// What a script threw while WebAssembly waited for it.
     thrown: RefCell<Option<JsError>>,
-    modules: RefCell<Vec<Module>>,
+    modules: RefCell<Vec<(Module, Rc<[u32]>)>>,
     memories: RefCell<Vec<Shown>>,
     tables: RefCell<Vec<Table>>,
     globals: RefCell<Vec<Global>>,
@@ -144,7 +144,12 @@ impl Machine {
         Ok(())
     }
 
-    fn function_object(self: &Rc<Self>, function: Func, context: &mut Context) -> JsObject {
+    fn function_object(
+        self: &Rc<Self>,
+        function: Func,
+        number: Option<u32>,
+        context: &mut Context,
+    ) -> JsObject {
         let (address, kind) =
             self.with(|mut store| (function.to_raw(&mut store).addr(), function.ty(&store)));
         if let Some(object) = self.functions.borrow().objects.get(&address) {
@@ -155,7 +160,7 @@ impl Machine {
                 Machine::of(context).call(held.0, arguments, context)
             };
         let call = NativeFunction::from_copy_closure_with_captures(call, Held(function));
-        let name = self.functions.borrow().objects.len().to_string();
+        let name = number.map_or_else(String::new, |number| number.to_string());
         let object: JsObject = FunctionObjectBuilder::new(context.realm(), call)
             .name(JsString::from(name))
             .length(kind.params().len())
@@ -321,7 +326,7 @@ impl Machine {
             Plain::F64(value) => value.into(),
             Plain::Extern(value) => value.unwrap_or(JsValue::null()),
             Plain::Func(None) => JsValue::null(),
-            Plain::Func(Some(function)) => self.function_object(function, context).into(),
+            Plain::Func(Some(function)) => self.function_object(function, None, context).into(),
         })
     }
 
@@ -613,13 +618,52 @@ fn bytes(arguments: &[JsValue], context: &mut Context) -> JsResult<Vec<u8>> {
     Ok(data[start..start + length].to_vec())
 }
 
+/// The numbers that a module gives to what it exports, in the order of its exports. Functions are
+/// called after them.
+fn export_numbers(module: &[u8]) -> Option<Vec<u32>> {
+    fn number(bytes: &mut &[u8]) -> Option<u32> {
+        let mut number = 0;
+        for shift in (0..32).step_by(7) {
+            let (&byte, rest) = bytes.split_first()?;
+            *bytes = rest;
+            number |= u32::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Some(number);
+            }
+        }
+        None
+    }
+    const EXPORTS: u8 = 7;
+    let mut rest = module.get(8..)?;
+    while let Some((&kind, after)) = rest.split_first() {
+        rest = after;
+        let length = number(&mut rest)? as usize;
+        let mut section = rest.get(..length)?;
+        rest = &rest[length..];
+        if kind == EXPORTS {
+            let count = number(&mut section)?;
+            return (0..count)
+                .map(|_| {
+                    let name = number(&mut section)? as usize;
+                    // After the name comes a byte for the kind.
+                    section = section.get(name + 1..)?;
+                    number(&mut section)
+                })
+                .collect();
+        }
+    }
+    Some(Vec::new())
+}
+
 fn compile(
     machine: &Rc<Machine>,
     arguments: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let module = Module::from_binary(engine(), &bytes(arguments, context)?).map_err(failed)?;
-    machine.modules.borrow_mut().push(module);
+    let bytes = bytes(arguments, context)?;
+    let module = Module::from_binary(engine(), &bytes).map_err(failed)?;
+    let numbers = export_numbers(&bytes).unwrap_or_default().into();
+    machine.modules.borrow_mut().push((module, numbers));
     Ok((machine.modules.borrow().len() as u32 - 1).into())
 }
 
@@ -638,7 +682,7 @@ fn describe(
     arguments: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let module = machine.modules.borrow()[index(arguments, context)?].clone();
+    let (module, _) = machine.modules.borrow()[index(arguments, context)?].clone();
     let imports: Vec<_> = module
         .imports()
         .map(|import| {
@@ -663,7 +707,7 @@ fn instantiate(
     arguments: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let module = machine.modules.borrow()[index(arguments, context)?].clone();
+    let (module, numbers) = machine.modules.borrow()[index(arguments, context)?].clone();
     let given = arguments
         .get_or_undefined(1)
         .as_object()
@@ -704,9 +748,11 @@ fn instantiate(
             .collect()
     });
     let mut shown = Vec::with_capacity(exports.len());
-    for export in exports {
+    for (place, export) in exports.into_iter().enumerate() {
         shown.push(match export {
-            Extern::Func(function) => machine.function_object(function, context).into(),
+            Extern::Func(function) => machine
+                .function_object(function, numbers.get(place).copied(), context)
+                .into(),
             Extern::Global(global) => machine.number_of(&machine.globals, global, same_global),
             Extern::Table(table) => machine.number_of(&machine.tables, table, same_table),
             Extern::Memory(memory) => {

@@ -1462,6 +1462,20 @@ mod tests {
     }
 
     #[test]
+    fn functions_from_wasm_are_called_after_their_number() {
+        // Takes a function, has one of its own, and exports that one, which is number 1, as `f`.
+        let code = "(() => {
+            const bytes = '0061736d01000000010401600000020701016101620000\
+                           0302010007050101660001 0a040102000b'.replace(' ', '');
+            const module = new WebAssembly.Module(Uint8Array.fromHex?.(bytes)
+                ?? Uint8Array.from(bytes.match(/../g), (byte) => parseInt(byte, 16)));
+            return new WebAssembly.Instance(module, { a: { b() {} } }).exports.f.name;
+        })()";
+        let said = answer(code);
+        assert!(said.contains("\"1\""), "{said}");
+    }
+
+    #[test]
     fn promises_go_on_after_each_listener() {
         let markup = "<body style='margin:0'><div id=box style='height:100px'></div>";
         let code = "globalThis.log = [];

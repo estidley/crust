@@ -4,6 +4,7 @@
 
 - What a promise waits for goes on after each listener of a click, a key or a database event, as in
   other browsers. Before, it had to wait for the last listener.
+- Functions that WebAssembly exports are called after their number in the module.
 
 ## v0.1.9
 

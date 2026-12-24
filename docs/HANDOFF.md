@@ -270,6 +270,9 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       use checks that no prototype on the way changed. `remembered_properties_follow_every_change` in
       `src/page.rs` compares it with code that remembers nothing. *Claude*
 - [ ] **Next for speed:** the wrappers in `src/web` around `createElement` and `appendChild`. *Claude*
+- [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
+      takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
+      takes as long as before. Chrome wasn't measured alongside. *Claude*
 - [ ] Compare versions with `compare.py speed --only rust` in turns. Single runs of `measure.py` differ
       by 10 ms with what else the PC does. *Claude*
 - [ ] Speed of 0.1.9 on 24 Dec, Chrome in brackets (`tools/compare/measure.py`, 15 rounds): window 82 ms

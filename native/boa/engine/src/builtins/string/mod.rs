@@ -93,29 +93,29 @@ impl IntrinsicObject for String {
                 Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             )
             .static_method(Self::raw, js_string!("raw"), 1)
-            .static_method(Self::from_char_code, js_string!("fromCharCode"), 1)
-            .static_method(Self::from_code_point, js_string!("fromCodePoint"), 1)
-            .method(Self::char_at, js_string!("charAt"), 1)
-            .method(Self::char_code_at, js_string!("charCodeAt"), 1)
-            .method(Self::code_point_at, js_string!("codePointAt"), 1)
-            .method(Self::to_string, js_string!("toString"), 0)
-            .method(Self::concat, js_string!("concat"), 1)
-            .method(Self::repeat, js_string!("repeat"), 1)
-            .method(Self::slice, js_string!("slice"), 2)
-            .method(Self::starts_with, js_string!("startsWith"), 1)
-            .method(Self::ends_with, js_string!("endsWith"), 1)
-            .method(Self::includes, js_string!("includes"), 1)
-            .method(Self::index_of, js_string!("indexOf"), 1)
+            .plain_static_method(Self::from_char_code, js_string!("fromCharCode"), 1)
+            .plain_static_method(Self::from_code_point, js_string!("fromCodePoint"), 1)
+            .plain_method(Self::char_at, js_string!("charAt"), 1)
+            .plain_method(Self::char_code_at, js_string!("charCodeAt"), 1)
+            .plain_method(Self::code_point_at, js_string!("codePointAt"), 1)
+            .plain_method(Self::to_string, js_string!("toString"), 0)
+            .plain_method(Self::concat, js_string!("concat"), 1)
+            .plain_method(Self::repeat, js_string!("repeat"), 1)
+            .plain_method(Self::slice, js_string!("slice"), 2)
+            .plain_method(Self::starts_with, js_string!("startsWith"), 1)
+            .plain_method(Self::ends_with, js_string!("endsWith"), 1)
+            .plain_method(Self::includes, js_string!("includes"), 1)
+            .plain_method(Self::index_of, js_string!("indexOf"), 1)
             .method(Self::is_well_formed, js_string!("isWellFormed"), 0)
-            .method(Self::last_index_of, js_string!("lastIndexOf"), 1)
+            .plain_method(Self::last_index_of, js_string!("lastIndexOf"), 1)
             .method(Self::locale_compare, js_string!("localeCompare"), 1)
             .method(Self::r#match, js_string!("match"), 1)
             .method(Self::normalize, js_string!("normalize"), 0)
-            .method(Self::pad_end, js_string!("padEnd"), 1)
-            .method(Self::pad_start, js_string!("padStart"), 1)
-            .method(Self::trim, js_string!("trim"), 0)
-            .method(Self::to_case::<false>, js_string!("toLowerCase"), 0)
-            .method(Self::to_case::<true>, js_string!("toUpperCase"), 0)
+            .plain_method(Self::pad_end, js_string!("padEnd"), 1)
+            .plain_method(Self::pad_start, js_string!("padStart"), 1)
+            .plain_method(Self::trim, js_string!("trim"), 0)
+            .plain_method(Self::to_case::<false>, js_string!("toLowerCase"), 0)
+            .plain_method(Self::to_case::<true>, js_string!("toUpperCase"), 0)
             .method(Self::to_well_formed, js_string!("toWellFormed"), 0)
             .method(
                 Self::to_locale_case::<false>,
@@ -127,15 +127,15 @@ impl IntrinsicObject for String {
                 js_string!("toLocaleUpperCase"),
                 0,
             )
-            .method(Self::substring, js_string!("substring"), 2)
+            .plain_method(Self::substring, js_string!("substring"), 2)
             .method(Self::split, js_string!("split"), 2)
-            .method(Self::value_of, js_string!("valueOf"), 0)
+            .plain_method(Self::value_of, js_string!("valueOf"), 0)
             .method(Self::match_all, js_string!("matchAll"), 1)
             .method(Self::replace, js_string!("replace"), 2)
             .method(Self::replace_all, js_string!("replaceAll"), 2)
             .method(Self::iterator, JsSymbol::iterator(), 0)
             .method(Self::search, js_string!("search"), 1)
-            .method(Self::at, js_string!("at"), 1);
+            .plain_method(Self::at, js_string!("at"), 1);
 
         #[cfg(feature = "annex-b")]
         let builder = {
@@ -150,7 +150,7 @@ impl IntrinsicObject for String {
                     trim_right,
                     Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
                 )
-                .method(Self::substr, js_string!("substr"), 2)
+                .plain_method(Self::substr, js_string!("substr"), 2)
                 .method(Self::anchor, js_string!("anchor"), 1)
                 .method(Self::big, js_string!("big"), 0)
                 .method(Self::blink, js_string!("blink"), 0)

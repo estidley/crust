@@ -1476,6 +1476,32 @@ mod tests {
     }
 
     #[test]
+    fn numbers_become_text() {
+        let numbers = "[0, -0, 7, -7, 2147483647, -2147483648, 2147483648, 4294967295, 4294967296,
+            9007199254740991, -9007199254740991, 1e21, 0.1, -1.5, 123456.789, NaN, -Infinity]";
+        let said = answer(&format!(
+            "{numbers}.map((n) => [n.toString(), `${{n}}`, n + '', n.toString(36)].join('/')).join(' ')"
+        ));
+        let wanted = "0/0/0/0 0/0/0/0 7/7/7/7 -7/-7/-7/-7 \
+             2147483647/2147483647/2147483647/zik0zj \
+             -2147483648/-2147483648/-2147483648/-zik0zk \
+             2147483648/2147483648/2147483648/zik0zk \
+             4294967295/4294967295/4294967295/1z141z3 \
+             4294967296/4294967296/4294967296/1z141z4 \
+             9007199254740991/9007199254740991/9007199254740991/2gosa7pa2gv \
+             -9007199254740991/-9007199254740991/-9007199254740991/-2gosa7pa2gv ";
+        assert!(said.contains(wanted), "{said}");
+        for wanted in [
+            "1e+21/1e+21/1e+21/",
+            "0.1/0.1/0.1/",
+            "-1.5/-1.5/-1.5/-1.i",
+            "NaN/NaN/NaN/NaN",
+        ] {
+            assert!(said.contains(wanted), "{said}");
+        }
+    }
+
+    #[test]
     fn promises_go_on_after_each_listener() {
         let markup = "<body style='margin:0'><div id=box style='height:100px'></div>";
         let code = "globalThis.log = [];

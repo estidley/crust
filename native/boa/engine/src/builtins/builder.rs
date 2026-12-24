@@ -213,7 +213,7 @@ impl BuiltInConstructorWithPrototype<'_> {
 
     /// Adds a new static method to the builtin object.
     pub(crate) fn static_method<B>(
-        mut self,
+        self,
         function: NativeFunctionPointer,
         binding: B,
         length: usize,
@@ -221,11 +221,31 @@ impl BuiltInConstructorWithPrototype<'_> {
     where
         B: Into<FunctionBinding>,
     {
-        let binding = binding.into();
-        let function = BuiltInBuilder::callable(self.realm, function)
-            .name(binding.name)
-            .length(length)
-            .build();
+        let function = BuiltInBuilder::callable(self.realm, function);
+        self.static_method_of(function, binding.into(), length)
+    }
+
+    /// Adds a static method that is called the short way. See [`NativeFunction::plain`].
+    pub(crate) fn plain_static_method<B>(
+        self,
+        function: NativeFunctionPointer,
+        binding: B,
+        length: usize,
+    ) -> Self
+    where
+        B: Into<FunctionBinding>,
+    {
+        let function = BuiltInBuilder::callable(self.realm, function).plain();
+        self.static_method_of(function, binding.into(), length)
+    }
+
+    fn static_method_of(
+        mut self,
+        function: BuiltInCallable<'_>,
+        binding: FunctionBinding,
+        length: usize,
+    ) -> Self {
+        let function = function.name(binding.name).length(length).build();
 
         debug_assert!(
             !self
@@ -293,7 +313,7 @@ impl BuiltInConstructorWithPrototype<'_> {
 
     /// Adds a new method to the constructor's prototype.
     pub(crate) fn method<B>(
-        mut self,
+        self,
         function: NativeFunctionPointer,
         binding: B,
         length: usize,
@@ -301,11 +321,31 @@ impl BuiltInConstructorWithPrototype<'_> {
     where
         B: Into<FunctionBinding>,
     {
-        let binding = binding.into();
-        let function = BuiltInBuilder::callable(self.realm, function)
-            .name(binding.name)
-            .length(length)
-            .build();
+        let function = BuiltInBuilder::callable(self.realm, function);
+        self.method_of(function, binding.into(), length)
+    }
+
+    /// Adds a method that is called the short way. See [`NativeFunction::plain`].
+    pub(crate) fn plain_method<B>(
+        self,
+        function: NativeFunctionPointer,
+        binding: B,
+        length: usize,
+    ) -> Self
+    where
+        B: Into<FunctionBinding>,
+    {
+        let function = BuiltInBuilder::callable(self.realm, function).plain();
+        self.method_of(function, binding.into(), length)
+    }
+
+    fn method_of(
+        mut self,
+        function: BuiltInCallable<'_>,
+        binding: FunctionBinding,
+        length: usize,
+    ) -> Self {
+        let function = function.name(binding.name).length(length).build();
 
         debug_assert!(
             !self

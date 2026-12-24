@@ -77,13 +77,13 @@ impl IntrinsicObject for Map {
                 Self::NAME,
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             )
-            .method(Self::clear, js_string!("clear"), 0)
-            .method(Self::delete, js_string!("delete"), 1)
+            .plain_method(Self::clear, js_string!("clear"), 0)
+            .plain_method(Self::delete, js_string!("delete"), 1)
             .method(Self::for_each, js_string!("forEach"), 1)
-            .method(Self::get, js_string!("get"), 1)
-            .method(Self::has, js_string!("has"), 1)
+            .plain_method(Self::get, js_string!("get"), 1)
+            .plain_method(Self::has, js_string!("has"), 1)
             .method(Self::keys, js_string!("keys"), 0)
-            .method(Self::set, js_string!("set"), 2)
+            .plain_method(Self::set, js_string!("set"), 2)
             .method(Self::values, js_string!("values"), 0)
             .method(Self::get_or_insert, js_string!("getOrInsert"), 2)
             .method(

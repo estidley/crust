@@ -81,16 +81,16 @@ impl IntrinsicObject for Number {
                 realm.intrinsics().objects().parse_float(),
                 Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             )
-            .static_method(Self::number_is_finite, js_string!("isFinite"), 1)
-            .static_method(Self::number_is_nan, js_string!("isNaN"), 1)
-            .static_method(Self::is_safe_integer, js_string!("isSafeInteger"), 1)
-            .static_method(Self::number_is_integer, js_string!("isInteger"), 1)
-            .method(Self::to_exponential, js_string!("toExponential"), 1)
-            .method(Self::to_fixed, js_string!("toFixed"), 1)
+            .plain_static_method(Self::number_is_finite, js_string!("isFinite"), 1)
+            .plain_static_method(Self::number_is_nan, js_string!("isNaN"), 1)
+            .plain_static_method(Self::is_safe_integer, js_string!("isSafeInteger"), 1)
+            .plain_static_method(Self::number_is_integer, js_string!("isInteger"), 1)
+            .plain_method(Self::to_exponential, js_string!("toExponential"), 1)
+            .plain_method(Self::to_fixed, js_string!("toFixed"), 1)
             .method(Self::to_locale_string, js_string!("toLocaleString"), 0)
-            .method(Self::to_precision, js_string!("toPrecision"), 1)
-            .method(Self::to_string, js_string!("toString"), 1)
-            .method(Self::value_of, js_string!("valueOf"), 0)
+            .plain_method(Self::to_precision, js_string!("toPrecision"), 1)
+            .plain_method(Self::to_string, js_string!("toString"), 1)
+            .plain_method(Self::value_of, js_string!("valueOf"), 0)
             .build();
     }
 
@@ -563,6 +563,7 @@ impl Number {
     // https://chromium.googlesource.com/v8/v8/+/refs/heads/master/src/numbers/conversions.cc#1230
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_js_string_radix(mut value: f64, radix: u8) -> JsString {
+        const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
         assert!(radix >= 2);
         assert!(radix <= 36);
         assert!(value.is_finite());
@@ -573,10 +574,17 @@ impl Number {
             let mut rest = value.abs() as u64;
             let mut digits = [0; 54];
             let mut start = digits.len();
+            // Short numbers are the rule, and short divisions are faster.
+            while rest > u64::from(u32::MAX) {
+                start -= 1;
+                digits[start] = DIGITS[(rest % u64::from(radix)) as usize];
+                rest /= u64::from(radix);
+            }
+            let mut rest = rest as u32;
             loop {
                 start -= 1;
-                digits[start] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(rest % u64::from(radix)) as usize];
-                rest /= u64::from(radix);
+                digits[start] = DIGITS[(rest % u32::from(radix)) as usize];
+                rest /= u32::from(radix);
                 if rest == 0 {
                     break;
                 }

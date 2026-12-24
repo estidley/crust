@@ -143,12 +143,12 @@ impl IntrinsicObject for Set {
                 None,
                 Attribute::CONFIGURABLE,
             )
-            .method(Self::add, js_string!("add"), 1)
-            .method(Self::clear, js_string!("clear"), 0)
-            .method(Self::delete, js_string!("delete"), 1)
+            .plain_method(Self::add, js_string!("add"), 1)
+            .plain_method(Self::clear, js_string!("clear"), 0)
+            .plain_method(Self::delete, js_string!("delete"), 1)
             .method(Self::entries, js_string!("entries"), 0)
             .method(Self::for_each, js_string!("forEach"), 1)
-            .method(Self::has, js_string!("has"), 1)
+            .plain_method(Self::has, js_string!("has"), 1)
             .method(Self::difference, js_string!("difference"), 1)
             .method(Self::intersection, js_string!("intersection"), 1)
             .method(Self::is_disjoint_from, js_string!("isDisjointFrom"), 1)

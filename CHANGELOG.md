@@ -1,10 +1,12 @@
 # Changes
 
-## Next
+## v0.1.10
 
 - What a promise waits for goes on after each listener of a click, a key or a database event, as in
   other browsers. Before, it had to wait for the last listener.
 - Functions that WebAssembly exports are called after their number in the module.
+- Scripts call the most used functions for text, numbers, lists, maps and page elements the short way,
+  which only `Math` had. A call that does little takes half the time. Whole numbers become text faster.
 
 ## v0.1.9
 

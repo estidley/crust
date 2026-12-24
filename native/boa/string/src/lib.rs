@@ -834,8 +834,24 @@ macro_rules! impl_from_number_for_js_string {
 
 impl_from_number_for_js_string!(
     itoa => i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, isize, usize
-    ryu_js => f32, f64
+    ryu_js => f32
 );
+
+impl From<f64> for JsString {
+    #[inline]
+    fn from(value: f64) -> Self {
+        // Most numbers are whole, and those need no search for the shortest fraction.
+        #[allow(clippy::cast_possible_truncation, reason = "compared right after")]
+        let whole = value as i32;
+        #[allow(clippy::float_cmp, reason = "has to be the same number")]
+        if f64::from(whole) == value {
+            return whole.into();
+        }
+        JsString::from_slice_skip_interning(JsStr::latin1(
+            ryu_js::Buffer::new().format(value).as_bytes(),
+        ))
+    }
+}
 
 impl From<&[u16]> for JsString {
     #[inline]

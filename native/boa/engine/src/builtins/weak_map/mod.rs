@@ -43,10 +43,10 @@ impl IntrinsicObject for WeakMap {
                 Self::NAME,
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             )
-            .method(Self::delete, js_string!("delete"), 1)
-            .method(Self::get, js_string!("get"), 1)
-            .method(Self::has, js_string!("has"), 1)
-            .method(Self::set, js_string!("set"), 2)
+            .plain_method(Self::delete, js_string!("delete"), 1)
+            .plain_method(Self::get, js_string!("get"), 1)
+            .plain_method(Self::has, js_string!("has"), 1)
+            .plain_method(Self::set, js_string!("set"), 2)
             .method(Self::get_or_insert, js_string!("getOrInsert"), 2)
             .method(
                 Self::get_or_insert_computed,

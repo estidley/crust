@@ -249,7 +249,7 @@ pub(crate) fn define_method(
     body: NativeFnPtr,
     context: &mut Context,
 ) {
-    let function = FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(body))
+    let function = FunctionObjectBuilder::new(context.realm(), NativeFunction::plain(body))
         .name(JsString::from(name))
         .length(length)
         .build();
@@ -275,13 +275,13 @@ pub(crate) fn define_accessor(
     context: &mut Context,
 ) {
     let getter = getter.map(|g| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(g))
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::plain(g))
             .name(JsString::from(format!("get {name}")))
             .length(0)
             .build()
     });
     let setter = setter.map(|s| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(s))
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::plain(s))
             .name(JsString::from(format!("set {name}")))
             .length(1)
             .build()

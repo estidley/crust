@@ -39,9 +39,9 @@ impl IntrinsicObject for WeakSet {
                 Self::NAME,
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             )
-            .method(Self::add, js_string!("add"), 1)
-            .method(Self::delete, js_string!("delete"), 1)
-            .method(Self::has, js_string!("has"), 1)
+            .plain_method(Self::add, js_string!("add"), 1)
+            .plain_method(Self::delete, js_string!("delete"), 1)
+            .plain_method(Self::has, js_string!("has"), 1)
             .build();
     }
 }

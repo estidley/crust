@@ -217,11 +217,10 @@ pub fn give_to_pages() {
         .into_iter()
         .chain(bytes::TOOLS)
         {
-            let built =
-                FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(func))
-                    .name(js_string!(name))
-                    .length(len)
-                    .build();
+            let built = FunctionObjectBuilder::new(context.realm(), NativeFunction::plain(func))
+                .name(js_string!(name))
+                .length(len)
+                .build();
             tools.set(js_string!(name), built, false, context)?;
         }
 

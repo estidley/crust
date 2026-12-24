@@ -2123,6 +2123,39 @@ mod tests {
     }
 
     #[test]
+    fn buttons_that_ask_for_no_width_show_their_text() {
+        let markup = "<body style='margin:0;font:16px Arial'><style>.shape { display: flex }\
+            .button { display: flex; flex: 1 1 1e-9px; min-width: 0; padding: 0 16px; box-sizing: border-box;\
+            white-space: nowrap } .text { overflow: hidden; text-overflow: ellipsis }</style>\
+            <span id=plain>Join this</span><br>\
+            <div id=one style='display:inline-block'><div class=shape><div class=button>\
+                <div class=text id=text>Join this</div></div></div></div>\
+            <div style='width:60px'><div id=tight style='display:inline-block'><div class=shape>\
+                <div class=button><div class=text>Join this</div></div></div></div></div>\
+            <div id=wide class=shape style='width:300px'><div class=button id=grown>Join</div></div>";
+        let mut script = page_with(markup, "");
+        let said = asked(
+            &mut script,
+            "((w) => [Math.abs(w('text') - w('plain')) < 1, Math.abs(w('one') - w('plain') - 32) < 1,\
+                w('tight'), w('grown')].join())((id) => document.getElementById(id).getBoundingClientRect().width)",
+        );
+        assert!(said.contains("true,true,60,300"), "{said}");
+    }
+
+    #[test]
+    fn pages_hear_how_much_idle_time_is_left() {
+        let said = after_frames(
+            "<body></body>",
+            &[
+                "requestIdleCallback((idle) => { const first = idle.timeRemaining(); const end = performance.now() + 5;\
+                    while (performance.now() < end); const then = idle.timeRemaining();\
+                    log.push(first > 40 && first <= 50, then < first - 4, idle.didTimeout) })",
+            ],
+        );
+        assert!(said[0].contains("true true false"), "{said:?}");
+    }
+
+    #[test]
     fn constructors_know_their_surroundings() {
         let mut script = empty_page();
         script.eval(

@@ -1475,6 +1475,26 @@ fn determine_container_main_size(
     let dir = constants.dir;
     let main_content_box_inset = constants.content_box_inset.main_axis_sum(constants.dir);
 
+    // Crust: a container that is as wide as its content makes room for what its items show, also if they
+    // ask for no width of their own (`flex: 1`), as far as there is room.
+    let room = available_space.main(dir).into_option().filter(|_| {
+        let grows_from_nothing = |item: &FlexItem| {
+            let own = (item.padding + item.border).main_axis_sum(dir);
+            item.flex_grow > 0.0 && item.size.main(dir).is_none() && item.flex_basis < own + 1.0
+        };
+        constants.is_row
+            && constants.node_outer_size.main(dir).is_none()
+            && matches!(&*lines, [line] if line.items.iter().any(grows_from_nothing))
+    });
+    let room = room.map(|room| {
+        let least = |item: &FlexItem| item.resolved_minimum_main_size + item.margin.main_axis_sum(dir);
+        let items = &lines[0].items;
+        let gaps = sum_axis_gaps(constants.gap.main(dir), items.len());
+        room.max(items.iter().map(least).sum::<f32>() + gaps + main_content_box_inset)
+    });
+    let available_space =
+        if room.is_some() { available_space.with_main(dir, AvailableSpace::MaxContent) } else { available_space };
+
     let outer_main_size: f32 = constants.node_outer_size.main(constants.dir).unwrap_or_else(|| {
         match available_space.main(dir) {
             AvailableSpace::Definite(main_axis_available_space) => {
@@ -1789,6 +1809,7 @@ fn determine_container_main_size(
     });
 
     let outer_main_size = outer_main_size
+        .maybe_min(room)
         .maybe_clamp(constants.min_size.main(constants.dir), constants.max_size.main(constants.dir))
         .max(main_content_box_inset - constants.scrollbar_gutter.main(constants.dir));
 

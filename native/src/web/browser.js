@@ -255,7 +255,11 @@
             const copy = structuredClone(data);
             later(() => globalThis.dispatchEvent(new MessageEvent("message", { data: copy, origin: here.origin, source: globalThis })));
         },
-        requestIdleCallback: (task) => setTimeout(() => task({ didTimeout: false, timeRemaining: () => 10 }), 1),
+        requestIdleCallback: (task) => setTimeout(() => {
+            // Pages wait for the next time if what's left is less than they need, so this has to be true.
+            const end = performance.now() + 50;
+            task({ didTimeout: false, timeRemaining: () => Math.max(0, end - performance.now()) });
+        }, 1),
         cancelIdleCallback: (id) => clearTimeout(id),
         reportError(error) { later(() => { throw error; }); },
     };

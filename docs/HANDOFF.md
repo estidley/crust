@@ -260,11 +260,18 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
 - [ ] Once in 25 starts of 0.1.9 YouTube's player stayed empty (white) while the rest of the page was
       there, after 60 seconds. It didn't happen in 9 starts of 0.1.8, which is too few to tell.
 - [ ] Correctness against Chrome (`compare.py`, the 12 pages of `STD_PAGES`): 245 of 259 answers are the
-      same (94.6%, 91.7% before 0.1.3). What is left: 9 canvas answers differ by at most 1 in 255,
-      `toneMapping` is missing from a canvas's attributes, and a quarter pixel and an empty canvas without
-      transparency differ on purpose. One list of WebGL functions still has to be looked at. *Claude*
-- [ ] `NativeFunction::plain` is the short way to call a builtin function. Joining text (60 ns a step),
-      `createElement` and `appendChild` are the slowest steps of the script test now. *Claude*
+      same (94.6%, 91.7% before 0.1.3). What is left: 8 canvas answers
+      differ by at most 1, `toneMapping` is missing from a canvas's attributes, and a quarter pixel (64,
+      Chrome 127) and an empty canvas without transparency (black, Chrome clear) differ. Not looked at
+      yet: "alpha and modes" (canvas), "functions on the interfaces" (webgl), and the width of the page
+      in "boxes" (shadow). In "behave", Crust passes all 46 and Chrome 44. *Claude*
+- [ ] **Next for speed:** the inline caches (`boa/engine/src/vm/inline_cache`) know properties of the
+      object and of its direct prototype only. Those of page elements are two to four prototypes up, so
+      each use of `className` or `textContent` searches all of them: about 40% of the dom part of the
+      script test. A deeper cache has to notice when any prototype on the way changes. After that, the
+      wrappers in `src/web` around page functions (18%). *Claude*
+- [ ] Compare versions with `compare.py speed --only rust` in turns. Single runs of `measure.py` differ
+      by 10 ms with what else the PC does. *Claude*
 - [ ] Speed of 0.1.9 on 24 Dec, Chrome in brackets (`tools/compare/measure.py`, 15 rounds): window 82 ms
       (267), first page done 732 (1243), script test 59 (55), of that text 14 (6) and dom 12 (1).
       Memory, one round: example.com 112 MB (199), Hacker News 118 (200), the Rust book 139 (212), a

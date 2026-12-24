@@ -1502,6 +1502,33 @@ mod tests {
     }
 
     #[test]
+    fn sums_stay_right_once_they_are_compiled() {
+        let code = "(() => {
+            const values = ['a', 1, -5, 0.5, null, undefined, true, 'é', '😀', { valueOf: () => 7 }, [2]];
+            const sum = (a, b) => a + b;
+            const plain = (a, b) => (0, eval)('(a, b) => a + b')(a, b);
+            let long = '', wrong = 0;
+            for (let i = 0; i < 60000; i++) {
+                const a = values[i % 11], b = values[(i * 7 + (i / 11 | 0)) % 11];
+                const both = sum(a, b);
+                if (i % 200 === 0 && !Object.is(both, plain(a, b))) wrong++;
+                const before = long;
+                long += i.toString(36) + i + i.toString();
+                if (i % 5000 === 0 && !long.startsWith(before)) wrong++;
+            }
+            let same = 0;
+            for (let i = 0, at = 0; i < 60000; i++) {
+                const part = `${i.toString(36)}${i}${i}`;
+                same += long.startsWith(part, at);
+                at += part.length;
+            }
+            return [wrong, same].join();
+        })()";
+        let said = answer(code);
+        assert!(said.contains("\"0,60000\""), "{said}");
+    }
+
+    #[test]
     fn promises_go_on_after_each_listener() {
         let markup = "<body style='margin:0'><div id=box style='height:100px'></div>";
         let code = "globalThis.log = [];

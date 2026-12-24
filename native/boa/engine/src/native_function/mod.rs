@@ -159,7 +159,7 @@ impl std::fmt::Debug for NativeFunction {
 impl NativeFunction {
     /// Whether this is exactly that function, without anything captured.
     pub(crate) fn is(&self, function: NativeFunctionPointer) -> bool {
-        matches!(self.inner, Inner::PointerFn(this) if std::ptr::fn_addr_eq(this, function))
+        matches!(self.inner, Inner::PointerFn(this) | Inner::Plain(this) if std::ptr::fn_addr_eq(this, function))
     }
 
     /// Creates a `NativeFunction` from a function pointer.

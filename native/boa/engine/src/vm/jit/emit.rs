@@ -588,6 +588,11 @@ impl Emitter<'_, '_> {
                 let arguments = [(I64, registers), (I64, cache), (I64, at), (I64, count)];
                 self.interpreter(values, run::set_property as *const (), &arguments)?
             }
+            Instruction::Add { dst, lhs, rhs } => {
+                let registers = self.registers([dst, lhs, rhs]);
+                let arguments = [(I64, registers), (I64, at), (I64, count)];
+                self.interpreter(values, run::add as *const (), &arguments)?
+            }
             Instruction::GetPropertyByValue { dst, key, receiver, object }
                 if register(receiver) == register(object) =>
             {

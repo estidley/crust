@@ -371,6 +371,17 @@ pub(super) extern "C" fn get_element(context: &mut Context, registers: u64, at: 
     step(context, at, count)
 }
 
+/// Joins text. Any other sum is left to `step`.
+pub(super) extern "C" fn add(context: &mut Context, registers: u64, at: u64, count: u64) -> u64 {
+    let [dst, a, b, ..] = registers.to_le_bytes().map(usize::from);
+    let joined = context.vm.get_register(a).join(context.vm.get_register(b));
+    if let Some(joined) = joined {
+        context.vm.set_register(dst, joined.into());
+        return base(context);
+    }
+    step(context, at, count)
+}
+
 fn known_element(key: usize, object: usize, context: &Context) -> Option<JsValue> {
     let index = u32::try_from(context.vm.get_register(key).as_i32()?).ok()?;
     let object = context.vm.get_register(object).object_ref()?;
@@ -420,14 +431,23 @@ fn call_short(count: usize, context: &mut Context) -> Option<JsResult<()>> {
     };
     let function = function.object_ref()?;
     let function = function.downcast_ref::<NativeFunctionObject>()?;
-    let result = if let Some(plain) = function.plain(context) {
+    // Whole numbers are what most scripts make text of.
+    let radix = match arguments {
+        [] => Some(10),
+        [radix] => radix.as_i32().filter(|radix| (2..=36).contains(radix)),
+        _ => None,
+    };
+    let result = if let (Some(number), Some(radix)) = (this.as_i32(), radix)
+        && function.f.is(Number::to_string)
+    {
+        if radix == 10 {
+            JsValue::new(crate::JsString::from(number))
+        } else {
+            JsValue::new(Number::to_js_string_radix(f64::from(number), radix as u8))
+        }
+    } else if let Some(plain) = function.plain(context) {
         drop(function);
         return call_plain(plain, count, context);
-    } else if function.f.is(Number::to_string) {
-        let [radix] = arguments else { return None };
-        let radix = radix.as_i32().filter(|radix| (2..=36).contains(radix))?;
-        let number = this.as_i32()?;
-        JsValue::new(Number::to_js_string_radix(f64::from(number), radix as u8))
     } else if function.f.is(Array::push) {
         JsValue::new(fast::push(&this.as_object()?, arguments, context)?)
     } else {

@@ -10,6 +10,25 @@ use crate::{
 };
 
 impl JsValue {
+    /// Joins two strings, or a string and a whole number. Returns `None` for anything else.
+    pub(crate) fn join(&self, other: &Self) -> Option<crate::JsString> {
+        #[cfg(not(feature = "jsvalue-enum"))]
+        if let Some(string) = self.0.join(&other.0) {
+            return Some(string);
+        }
+        match (self.variant(), other.variant()) {
+            #[cfg(feature = "jsvalue-enum")]
+            (JsVariant::String(a), JsVariant::String(b)) => Some(a.append(b.as_str())),
+            (JsVariant::String(a), JsVariant::Integer32(b)) => {
+                Some(a.append(crate::JsString::from(b).as_str()))
+            }
+            (JsVariant::Integer32(a), JsVariant::String(b)) => {
+                Some(crate::JsString::from(a).append(b.as_str()))
+            }
+            _ => None,
+        }
+    }
+
     /// Perform the binary `+` operator on the value and return the result.
     pub fn add(&self, other: &Self, context: &mut Context) -> JsResult<Self> {
         #[cfg(not(feature = "jsvalue-enum"))]

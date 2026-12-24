@@ -869,6 +869,7 @@ impl Runner {
         thread::park_timeout(match () {
             () if hidden_change => HIDDEN_PACE,
             () if waits_for_styles => Duration::from_millis(100),
+            () if self.page.has_garbage() => page::QUIET,
             () => REST,
         });
     }

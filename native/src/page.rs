@@ -81,6 +81,9 @@ const MOST_VALUES: usize = 1 << 20;
 const MOST_SAVED: usize = 10_000_000;
 /// How much a page may allocate before it collects its garbage when it has nothing to do.
 const IDLE_GARBAGE: usize = 1 << 20;
+/// How long a page has to have nothing to do before that. Collecting means looking at everything
+/// that is alive, and while a page loads, the gaps between two answers are shorter than that.
+pub const QUIET: Duration = Duration::from_millis(300);
 
 /// How long after a click or a key a page may open another tab.
 const CLICK_LASTS: Duration = Duration::from_secs(3);
@@ -483,6 +486,7 @@ async fn build(
         held: Some(Vec::new()),
         arrivals,
         is_starting: !block_scripts,
+        busy_until: Some(Instant::now()),
         tab,
         turn,
         slice: None,
@@ -642,6 +646,8 @@ pub struct Page {
     arrivals: Arc<Arrivals>,
     /// Some of them haven't run yet.
     is_starting: bool,
+    /// When it did something last, until its garbage is collected.
+    busy_until: Option<Instant>,
     tab: u64,
     turn: u64,
     slice: Option<Slice>,
@@ -682,6 +688,11 @@ impl Page {
         &self.title
     }
 
+    /// Whether it did something since its garbage was collected.
+    pub fn has_garbage(&self) -> bool {
+        self.busy_until.is_some()
+    }
+
     /// Its scripts can arrive before it's polled for the first time.
     pub fn wake_with(&self, waker: &Waker) {
         self.mailbox.wake_with(waker);
@@ -710,6 +721,7 @@ impl Page {
         };
         self.is_starting = step != ScriptStep::Done;
         if any {
+            self.busy_until = Some(Instant::now());
             self.after_scripts();
             return ScriptStep::Ran;
         }
@@ -1080,10 +1092,18 @@ impl Document for Page {
             self.slice.as_ref(),
         ) | self.report_layout()
             | self.script.poll(context);
+        if ran || changed {
+            self.busy_until = Some(Instant::now());
+        }
         if ran {
             self.after_scripts();
-        } else if !changed {
+        } else if !changed
+            && self
+                .busy_until
+                .is_some_and(|until| until.elapsed() >= QUIET)
+        {
             // Without this, garbage left by page load stays until enough new allocations happen.
+            self.busy_until = None;
             boa_gc::collect_when_idle(IDLE_GARBAGE);
         }
         ran || changed

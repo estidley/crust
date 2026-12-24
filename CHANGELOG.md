@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- Pages clean up their memory when they have been quiet for a moment, not in every short gap while
+  they load.
+
 ## v0.1.7
 
 - Pages appear before all of their scripts have run. Only scripts in the head hold up the first

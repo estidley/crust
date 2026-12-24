@@ -203,7 +203,7 @@
         const settle = (asked, error, result, event) => {
             Object.assign(own(asked), { done: true, error: error ?? null, result });
             const told = event ?? (error ? new Event("error", { bubbles: true, cancelable: true }) : new Event("success"));
-            const kept = dispatch(asked, told);
+            const kept = dispatchAlone(asked, told);
             return { kept, threw: state.get(told).threw };
         };
 
@@ -309,7 +309,7 @@
         };
         const finish = (transaction) => {
             end(transaction, true);
-            dispatch(transaction, new Event("complete"));
+            dispatchAlone(transaction, new Event("complete"));
             own(transaction).after?.(true);
             leave(own(transaction).db);
         };
@@ -322,7 +322,7 @@
             if (details.mode === "versionchange") Object.assign(own(details.db), { schema: JSON.parse(details.before), closing: true });
             later(() => {
                 for (const { asked } of queue) settle(asked, wrong("AbortError", "The transaction was stopped"));
-                dispatch(transaction, new Event("abort", { bubbles: true }));
+                dispatchAlone(transaction, new Event("abort", { bubbles: true }));
                 details.after?.(false);
                 leave(details.db);
             });

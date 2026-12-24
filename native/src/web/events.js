@@ -145,6 +145,16 @@
             else complain(error);
         }
     };
+    // Whether an event comes from the browser while no script of the page runs. What promises
+    // wait for goes on after each of its listeners then, not after the last one.
+    let alone = false;
+    const listen = (...about) => {
+        const before = alone;
+        alone = false;
+        run(...about);
+        alone = before;
+        if (alone) tools.runJobs();
+    };
     const call = (target, event, phase, capture) => {
         const own = state.get(event);
         own.current = target;
@@ -153,13 +163,13 @@
             if (own.stoppedNow) return;
             if (entry.capture !== capture) continue;
             if (entry.once) target.removeEventListener(event.type, entry.callback, entry.capture);
-            run(entry.callback, target, event);
+            listen(entry.callback, target, event);
         }
         const handler = capture ? null : target[`on${event.type}`];
         if (typeof handler !== "function" || own.stoppedNow) return;
         // The window's own handler for errors is the only one that gets their parts.
         const parts = target === globalThis && event instanceof ErrorEvent;
-        run(parts ? () => {
+        listen(parts ? () => {
             const { message, filename, lineno, colno, error } = event;
             if (handler.call(target, message, filename, lineno, colno, error) === true) event.preventDefault();
         } : () => { if (handler.call(target, event) === false) event.preventDefault(); }, target, event);
@@ -184,6 +194,12 @@
         own.current = null;
         own.phase = 0;
         return !own.prevented;
+    };
+    /** Sends an event from the browser itself. Only for when no script of the page runs. */
+    const dispatchAlone = (target, event) => {
+        const before = alone;
+        alone = true;
+        try { return dispatch(target, event); } finally { alone = before; }
     };
     // The engine keeps its own list for real clicks and keys. The one above is
     // for events that scripts send.

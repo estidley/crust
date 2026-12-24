@@ -336,6 +336,10 @@ impl ScriptRuntime {
                 if let Err(error) = listener.callback.call(&current, &event, context) {
                     report_js_error(&ctx, context, "event listener", &error);
                 }
+                // No script is running around this one, so its promises go on right away.
+                if let Err(error) = context.run_promise_jobs() {
+                    report_js_error(&ctx, context, "event microtasks", &error);
+                }
                 if event_ref(&event_obj, &|event| event.stopped_immediate.get()) {
                     break;
                 }
@@ -355,6 +359,9 @@ impl ScriptRuntime {
                     }
                     Ok(_) => {}
                     Err(error) => report_js_error(&ctx, context, "event listener", &error),
+                }
+                if let Err(error) = context.run_promise_jobs() {
+                    report_js_error(&ctx, context, "event microtasks", &error);
                 }
             }
 

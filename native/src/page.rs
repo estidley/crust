@@ -1462,6 +1462,30 @@ mod tests {
     }
 
     #[test]
+    fn promises_go_on_after_each_listener() {
+        let markup = "<body style='margin:0'><div id=box style='height:100px'></div>";
+        let code = "globalThis.log = [];
+            const box = document.getElementById('box');
+            const note = (name) => () => {
+                log.push(name);
+                Promise.resolve().then(() => log.push(name + ' later'));
+            };
+            box.addEventListener('click', note('one'));
+            box.addEventListener('click', note('two'));
+            box.onclick = note('three');
+            document.body.addEventListener('click', note('four'));";
+        let mut script = page_with(markup, code);
+        click(&mut script, 50.0, 50.0);
+        let said = asked(&mut script, "log.splice(0).join()");
+        let wanted = "one,one later,two,two later,three,three later,four,four later";
+        assert!(said.contains(wanted), "{said}");
+
+        // The script that sends an event goes on before any promise does.
+        let said = asked(&mut script, "(box.click(), log.splice(0).join())");
+        assert!(said.contains("\"one,two,three,four\""), "{said}");
+    }
+
+    #[test]
     fn clicks_go_in_and_then_out() {
         let markup = "<body style='margin:0'>
             <button id='b' style='display:block;width:200px;height:200px'>b</button>

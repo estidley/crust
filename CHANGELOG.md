@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- What a promise waits for goes on after each listener of a click, a key or a database event, as in
+  other browsers. Before, it had to wait for the last listener.
+
 ## v0.1.9
 
 - YouTube's memory no longer grows while its page just sits there. Crust told pages that things inside

@@ -94,6 +94,12 @@ fn observe_layout(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
     Ok(JsValue::undefined())
 }
 
+/// Lets promises go on now. Only for when no script of the page runs.
+fn run_jobs(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    context.run_promise_jobs()?;
+    Ok(JsValue::undefined())
+}
+
 /// `sighting(target, root, top, right, bottom, left, parts, whole)`: how much of the target shows
 /// inside the root, from 0 to 1, or -1 if they don't touch. The bits of `parts` tell which margins
 /// are parts of the root's size. With `whole`, gives the place and size of the target, of the
@@ -201,6 +207,7 @@ pub fn give_to_pages() {
             ("takeBuffer", 1usize, take_buffer),
             ("fillRandom", 3usize, fill_random),
             ("observeLayout", 0usize, observe_layout),
+            ("runJobs", 0usize, run_jobs),
             ("sighting", 8usize, sighting),
             ("observedSize", 1usize, observed_size),
             ("undetectable", 1usize, undetectable),

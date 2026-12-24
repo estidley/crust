@@ -461,7 +461,7 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
 }
 
 const DATABASE_SCRIPT: &str = concat!(
-    "(function(shelf, site, add, extend, later, pack, unpack, parents, dispatch, state) { \"use strict\";\n",
+    "(function(shelf, site, add, extend, later, pack, unpack, parents, dispatch, dispatchAlone, state) { \"use strict\";\n",
     include_str!("web/database.js"),
     "\n})",
 );

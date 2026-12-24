@@ -47,7 +47,7 @@
             if (dbLoaded) return;
             dbLoaded = true;
             const shelf = tools.database();
-            shelf.script(shelf, site, add, extend, later, pack, unpack, parents, dispatch, state);
+            shelf.script(shelf, site, add, extend, later, pack, unpack, parents, dispatch, dispatchAlone, state);
         };
         for (const name of [
             "indexedDB", "IDBFactory", "IDBDatabase", "IDBObjectStore", "IDBIndex",

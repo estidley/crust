@@ -511,6 +511,12 @@ impl Context {
         self.job_executor().run_jobs(self)
     }
 
+    /// Runs the promise jobs that wait, also from within a running job.
+    #[inline]
+    pub fn run_promise_jobs(&mut self) -> JsResult<()> {
+        self.job_executor().run_promise_jobs(self)
+    }
+
     /// Abstract operation [`ClearKeptObjects`][clear].
     ///
     /// Clears all objects maintained alive by calls to the [`AddToKeptObjects`][add] abstract

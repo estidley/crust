@@ -804,6 +804,14 @@ pub trait JobExecutor: Any {
     /// Runs all jobs in the executor.
     fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()>;
 
+    /// Runs the promise jobs that wait, and those that they lead to, but no others.
+    ///
+    /// Executors whose [`JobExecutor::run_jobs`] can't be called from a running job should
+    /// override this with something that can.
+    fn run_promise_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
+        self.run_jobs(context)
+    }
+
     /// Asynchronously runs all jobs in the executor.
     ///
     /// By default forwards to [`JobExecutor::run_jobs`]. Implementors using async should override this
@@ -946,6 +954,18 @@ impl JobExecutor for SimpleJobExecutor {
         future::block_on(self.run_jobs_async(&RefCell::new(context)))
     }
 
+    fn run_promise_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
+        while !self.stop.load(Ordering::Relaxed) {
+            let job = self.promise_jobs.borrow_mut().pop_front();
+            let Some(job) = job else { break };
+            if let Err(err) = job.call(context) {
+                self.clear();
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
     async fn run_jobs_async(self: Rc<Self>, context: &RefCell<&mut Context>) -> JsResult<()>
     where
         Self: Sized,
@@ -1025,8 +1045,11 @@ impl JobExecutor for SimpleJobExecutor {
                 return Err(err);
             }
 
-            let jobs = mem::take(&mut *self.promise_jobs.borrow_mut());
-            for job in jobs {
+            // They stay in the queue until their turn, as one of them can run the others.
+            let count = self.promise_jobs.borrow().len();
+            for _ in 0..count {
+                let job = self.promise_jobs.borrow_mut().pop_front();
+                let Some(job) = job else { break };
                 if let Err(err) = job.call(&mut context.borrow_mut()) {
                     self.clear();
                     return Err(err);

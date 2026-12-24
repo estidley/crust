@@ -1,7 +1,17 @@
 # Changes
 
-## Next
+## v0.1.8
 
+- YouTube gets the full speed of the connection. Pages get what they load while the rest is still on
+  its way (`ReadableStream`). Before, they got it all at the end, and YouTube took the connection for
+  much slower than it is. What a page no longer wants is stopped.
+- HDR videos play in the same version as in Chrome. YouTube took Crust for a television with HDR and
+  sent less detail.
+- A page with a video or a frame in it rests when nothing happens. Each picture of the video made the
+  page compare the places of all its parts, which kept one core busy on YouTube.
+- YouTube's icons and its "Join" button show. Pages hear how much time is really left when they ask
+  for a quiet moment, and buttons that ask for no width are as wide as their text.
+- If the picture of a video stands still while its clock goes on, it gets going again.
 - Pages clean up their memory when they have been quiet for a moment, not in every short gap while
   they load.
 

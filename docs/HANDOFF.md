@@ -244,6 +244,12 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
 
 - [x] Video that scripts put together (`MediaSource`), decoded by Windows on the
       graphics card. YouTube needs it for every video. *Claude*
+- [x] YouTube picks the quality that it picks in Chrome, up to 2160p at 60 frames a second without a
+      dropped one. Downloads reach scripts in pieces (`ReadableStream`, `src/bridge.rs`). *Claude*
+- [ ] `XMLHttpRequest` still gives everything at the end, `fetch` can't send streams, and there is
+      no `WritableStream` or `TransformStream`.
+- [ ] Now and then (once in 25 starts) the picture of a video stood still while its clock went on.
+      `push_if_stuck` in `src/media/mod.rs` gets it going again; the reason isn't known.
 - [ ] Quality that changes while playing, seeking, captions, and the keyboard's media keys.
 - [ ] Sound from scripts (Web Audio), for games and music sites.
 - [ ] Picture-in-picture.

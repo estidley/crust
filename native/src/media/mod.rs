@@ -279,6 +279,8 @@ impl Player {
             easel: None,
             last: -1,
             step: 0,
+            waits: None,
+            pushes: 0,
         };
         let thread = thread::Builder::new().name("crust-media".to_owned());
         let thread = thread.spawn(move || projector.run());
@@ -507,6 +509,11 @@ impl Easel {
     }
 }
 
+/// How long the picture of a film may stand still while its clock goes on, and how often to do
+/// something about it before it's taken for how the film is.
+const STUCK: Duration = Duration::from_millis(1200);
+const MOST_PUSHES: u32 = 3;
+
 /// What the thread of a player has. It hands over files, and takes the frames.
 struct Projector {
     engine: mf::IMFMediaEngineEx,
@@ -516,6 +523,10 @@ struct Projector {
     last: i64,
     /// Minimum observed frame interval (in 100-ns ticks) for estimating drops.
     step: i64,
+    /// Since when no new frame came, and where the film was then.
+    waits: Option<(Instant, f64)>,
+    /// How often the film was set going again since the last new frame.
+    pushes: u32,
 }
 
 // SAFETY: Microsoft documents the media engine as free-threaded.
@@ -571,6 +582,7 @@ impl Projector {
         let name = format!("crust:media{}", ending_for(&kind));
         self.last = -1;
         self.step = 0;
+        (self.waits, self.pushes) = (None, 0);
         self.shared.frames.store(0, Ordering::Relaxed);
         self.shared.dropped.store(0, Ordering::Relaxed);
         // SAFETY: plain calls into Windows, with objects that live long enough.
@@ -582,6 +594,34 @@ impl Projector {
             }
             self.engine
                 .SetSourceFromByteStream(&stream, &BSTR::from(name))
+        }
+    }
+
+    /// Now and then Windows goes on with the sound and the clock of a film, but not with its
+    /// picture. Going to where the film is gets that going again.
+    fn push_if_stuck(&mut self) {
+        // SAFETY: plain questions.
+        let (rests, now) = unsafe {
+            let rests = self.engine.IsPaused().as_bool() || self.engine.IsSeeking().as_bool();
+            (rests, self.engine.GetCurrentTime())
+        };
+        // Films of one picture, or a few in a minute, have nothing to wait for.
+        if rests || self.step == 0 {
+            self.waits = None;
+            return;
+        }
+        let (since, from) = *self.waits.get_or_insert((Instant::now(), now));
+        let step = Duration::from_nanos(self.step.unsigned_abs() * 100);
+        let patience = STUCK.max(step * 10) * (self.pushes + 1);
+        let went = now - from;
+        if since.elapsed() < patience || went < patience.as_secs_f64() / 2.0 {
+            return;
+        }
+        self.waits = None;
+        if self.pushes < MOST_PUSHES {
+            self.pushes += 1;
+            // SAFETY: a plain call. If it doesn't work, the film is no worse off.
+            let _ = unsafe { self.engine.SetCurrentTime(now) };
         }
     }
 
@@ -599,6 +639,7 @@ impl Projector {
         };
         let fits = self.easel.as_ref().is_some_and(|easel| easel.size == size);
         if time < 0 || time == self.last && fits {
+            self.push_if_stuck();
             return false;
         }
         if !fits {
@@ -622,6 +663,7 @@ impl Projector {
             }
             self.shared.frames.fetch_add(1, Ordering::Relaxed);
             self.last = time;
+            (self.waits, self.pushes) = (None, 0);
             self.shared.lock().frame = Some(Arc::new(Pixels(frame)));
             self.shared.news.notify_all();
             self.shared.redraw();

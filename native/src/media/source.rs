@@ -195,7 +195,8 @@ pub fn takes(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsRes
 }
 
 /// The parts of a kind that decide whether it can play. Browsers ignore parameters they don't
-/// know, such as `width`.
+/// know, such as `width`. `eotf` is one of those: a browser that knows it counts as a television
+/// that shows HDR.
 fn essence(kind: &str) -> String {
     let mut parts = pieces(kind);
     let mut essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
@@ -203,9 +204,7 @@ fn essence(kind: &str) -> String {
         let (name, value) = part.split_once('=').unwrap_or((part, ""));
         let name = name.trim().to_ascii_lowercase();
         let value = value.trim().trim_matches('"');
-        // This is how light is stored unless a kind says otherwise.
-        let usual = name == "eotf" && value == "bt709";
-        if matches!(name.as_str(), "codecs" | "eotf") && !usual {
+        if name == "codecs" {
             essence += &format!("; {name}=\"{value}\"");
         }
     }

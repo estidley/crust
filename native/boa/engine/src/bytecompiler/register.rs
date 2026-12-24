@@ -79,31 +79,36 @@ impl Drop for Register {
 #[derive(Debug, Default)]
 pub(crate) struct RegisterAllocator {
     registers: Vec<RegisterEntry>,
+    /// All registers before this one are in use. Bundled scripts have functions with thousands of
+    /// variables, which would be looked through for every value otherwise.
+    first_free: usize,
 }
 
 impl RegisterAllocator {
     pub(crate) fn alloc(&mut self) -> Register {
-        if let Some((i, register)) = self
-            .registers
-            .iter_mut()
-            .enumerate()
-            .find(|(_, reg)| !reg.flags.is_used())
-        {
+        let free = self.registers[self.first_free..]
+            .iter()
+            .position(|register| !register.flags.is_used());
+        let index = free.map_or(self.registers.len(), |place| self.first_free + place);
+        self.first_free = index + 1;
+        if let Some(register) = self.registers.get_mut(index) {
             assert!(!register.flags.is_persistent());
 
             register.flags |= RegisterFlags::USED;
             return Register {
-                index: i as u32,
+                index: index as u32,
                 flags: register.flags,
             };
         }
 
         let flags = RegisterFlags::USED;
 
-        let index = self.registers.len() as u32;
         self.registers.push(RegisterEntry { flags });
 
-        Register { index, flags }
+        Register {
+            index: index as u32,
+            flags,
+        }
     }
 
     pub(crate) fn alloc_persistent(&mut self) -> Register {
@@ -133,6 +138,7 @@ impl RegisterAllocator {
             "Cannot deallocate unused variable"
         );
         register.flags.set(RegisterFlags::USED, false);
+        self.first_free = self.first_free.min(reg.index as usize);
 
         // NOTE: We should not drop it since, dropping it used to detect bugs.
         forget(reg);

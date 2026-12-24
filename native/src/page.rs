@@ -3,7 +3,8 @@
 use crate::bridge::{Mail, Mailbox, Wish};
 use crate::internal;
 use crate::net::{
-    Arrivals, Code, Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web, same_site,
+    Arrivals, Code, Failure, Net, Parts, READ_APART, Reply, Scripts, USER_AGENT, is_html, is_web,
+    same_site,
 };
 use crate::pane::PageShell;
 use crate::pane::Remote;
@@ -419,6 +420,14 @@ async fn build(
             }
             arrivals.arrive(address, text, is_module, move || postman.wake());
         });
+    }
+
+    // Some pages bring megabytes of data as a script. Reading it would keep the page waiting.
+    for (name, text) in script.inline_scripts() {
+        if !block_scripts && text.len() >= READ_APART && arrivals.expect(&name) {
+            let postman = mailbox.postman.clone();
+            Arc::clone(&arrivals).arrive(name, Some(text), false, move || postman.wake());
+        }
     }
 
     let site = url.origin().ascii_serialization();
@@ -1103,8 +1112,6 @@ impl Document for Page {
             | self.script.poll(context);
         if ran || changed {
             self.busy_until = Some(Instant::now());
-        } else {
-            boa_engine::script::forget_compiled();
         }
         if ran {
             self.after_scripts();
@@ -1114,6 +1121,7 @@ impl Document for Page {
             .is_some_and(|until| until.elapsed() >= QUIET);
         if is_quiet {
             self.busy_until = None;
+            boa_engine::script::forget_compiled();
         }
         if is_quiet || self.tidied.elapsed() >= LATEST {
             // Without this, garbage left by page load stays until enough new allocations happen.
@@ -1438,6 +1446,55 @@ mod tests {
         script.eval(code);
         script.inner_mut().resolve_at_frame_time();
         script
+    }
+
+    #[test]
+    fn scripts_in_a_page_can_be_read_ahead() {
+        use blitz_vibey_script::{FetchError, ParsedScript, ScriptFetcher};
+        /// Has the second script ready, and says so by changing it a bit.
+        struct Ready(RefCell<HashMap<Url, ParsedScript>>);
+        impl ScriptFetcher for Ready {
+            fn fetch(&self, url: &Url) -> Result<String, FetchError> {
+                Err(FetchError::Forbidden(url.clone()))
+            }
+            fn parsed(&self, url: &Url) -> Option<ParsedScript> {
+                self.0.borrow_mut().remove(url)
+            }
+        }
+        let markup = "<script>var log = 'a'; let own = 1;</script>\
+                      <script type=module>log += 'm';</script>\
+                      <script>log += 'b' + own;</script><script>log += 'c';</script>";
+        let script = ScriptDocument::from_markup(markup, DocumentConfig::default());
+        let texts = script.inline_scripts();
+        assert_eq!(texts.len(), 3);
+        let parsed = ParsedScript::parse("log += 'B' + own;").unwrap();
+        let ready = HashMap::from([(texts[1].0.clone(), parsed)]);
+        let mut script = script.with_fetcher(Ready(RefCell::new(ready)));
+        script.begin_scripts();
+        // It waits for the second script, like for one that is on its way.
+        let is_there = |url: &Url| *url != texts[1].0;
+        while script.run_next_script(is_there) == ScriptStep::Ran {}
+        assert!(asked(&mut script, "log").contains("Uncaught JS error in <eval>: \"a\""));
+        while script.run_next_script(|_| true) == ScriptStep::Ran {}
+        assert!(asked(&mut script, "log").contains("\"aB1cm\""));
+    }
+
+    #[test]
+    fn long_patterns_find_the_same_however_often_they_are_used() {
+        let mut script = empty_page();
+        script.eval(
+            "const words = Array.from({ length: 300 }, (_, i) => 'w' + i * 7);\
+             const make = () => new RegExp('&(?:(' + words.join('|') + ')|(#)([0-9]+)|);', 'gi');\
+             const all = (rx, text) => [...text.matchAll(rx)].map((m) => [...m, m.index].join()).join('/');\
+             const text = 'x &w7; &#12; &W2093; &w8; &;';\
+             const one = make(), first = all(one, text);\
+             const said = [first, all(one, text) === first, all(make(), text + ' '.repeat(3000)) === first];\
+             try { new RegExp('('.repeat(300)); } catch (error) { said.push(error.name); }",
+        );
+        assert!(script.take_js_errors().is_empty());
+        let said = asked(&mut script, "said.join(' ')");
+        let wanted = "&w7;,w7,,,2/&#12;,,#,12,7/&W2093;,W2093,,,13/&;,,,,26 true true SyntaxError";
+        assert!(said.contains(wanted), "{said}");
     }
 
     fn asked(script: &mut ScriptDocument, code: &str) -> String {

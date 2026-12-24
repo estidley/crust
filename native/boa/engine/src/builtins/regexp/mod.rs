@@ -28,7 +28,7 @@ use boa_parser::lexer::regex::RegExpFlags;
 use regress::{Flags, Range, Regex};
 use rustc_hash::FxHashMap;
 use thin_vec::ThinVec;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, OnceCell, RefCell}, rc::Rc};
 use std::str::FromStr;
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
@@ -47,13 +47,84 @@ enum Found {
     Match(regress::Match),
 }
 
+/// A pattern to search with.
+///
+/// Optimizing a long one can take tens of milliseconds, and scripts make many that they never use.
+/// So that waits until it is used more than once, or for a long text.
+#[derive(Debug)]
+struct Matcher {
+    pattern: JsString,
+    flags: RegExpFlags,
+    plain: Option<Regex>,
+    optimized: OnceCell<Regex>,
+    used: Cell<bool>,
+}
+
+impl Matcher {
+    const LONG_PATTERN: usize = 200;
+    const LONG_TEXT: usize = 2000;
+
+    fn new(pattern: &JsString, flags: RegExpFlags) -> JsResult<Self> {
+        let is_long = pattern.len() > Self::LONG_PATTERN;
+        let regex = Self::compile(pattern, flags, !is_long)?;
+        let (plain, optimized) = if is_long {
+            (Some(regex), OnceCell::new())
+        } else {
+            (None, OnceCell::from(regex))
+        };
+        Ok(Self {
+            pattern: pattern.clone(),
+            flags,
+            plain,
+            optimized,
+            used: Cell::new(false),
+        })
+    }
+
+    /// What to search a text of this length with.
+    fn regex(&self, length: usize) -> &Regex {
+        if let Some(optimized) = self.optimized.get() {
+            return optimized;
+        }
+        if let Some(plain) = &self.plain
+            && length < Self::LONG_TEXT
+            && !self.used.replace(true)
+        {
+            return plain;
+        }
+        self.optimized.get_or_init(|| {
+            Self::compile(&self.pattern, self.flags, true).expect("it was compiled before")
+        })
+    }
+
+    fn compile(p: &JsString, flags: RegExpFlags, optimize: bool) -> JsResult<Regex> {
+        // If u or v flag is set, fullUnicode is true — compile as full codepoints.
+        let full_unicode = flags.intersects(RegExpFlags::UNICODE | RegExpFlags::UNICODE_SETS);
+        let mut options = Flags::from(flags);
+        options.no_opt = !optimize;
+        let regex = if full_unicode {
+            Regex::from_unicode(p.code_points().map(CodePoint::as_u32), options)
+        } else {
+            // Compile as raw UTF-16 code units so that surrogate pairs
+            // (e.g. 𠮷 = [0xD842, 0xDFB7]) are matched correctly by find_from_ucs2.
+            let units: Vec<u32> = p.iter().map(u32::from).collect();
+            Regex::from_unicode(units.iter().copied(), options)
+        };
+        regex.map_err(|error| {
+            JsNativeError::syntax()
+                .with_message(format!("failed to create matcher: {}", error.text))
+                .into()
+        })
+    }
+}
+
 /// The internal representation of a `RegExp` object.
 #[derive(Debug, Clone, Trace, Finalize, JsData)]
 // Safety: `RegExp` does not contain any objects which needs to be traced, so this is safe.
 #[boa_gc(unsafe_empty_trace)]
 pub struct RegExp {
     /// Regex matcher.
-    matcher: Rc<Regex>,
+    matcher: Rc<Matcher>,
     flags: RegExpFlags,
     original_source: JsString,
     original_flags: JsString,
@@ -338,59 +409,23 @@ impl RegExp {
 
     /// The compiled form of a pattern. Scripts run the same line with a regular expression over
     /// and over, and every time that makes a new object, but the pattern stays the same.
-    fn matcher(p: &JsString, flags: RegExpFlags) -> JsResult<Rc<Regex>> {
+    fn matcher(p: &JsString, flags: RegExpFlags) -> JsResult<Rc<Matcher>> {
         const MOST: usize = 512;
         thread_local! {
-            static COMPILED: RefCell<FxHashMap<(JsString, u8), Rc<Regex>>> = RefCell::default();
+            static COMPILED: RefCell<FxHashMap<(JsString, u8), Rc<Matcher>>> = RefCell::default();
         }
 
         let key = (p.clone(), flags.bits());
         if let Some(matcher) = COMPILED.with_borrow(|compiled| compiled.get(&key).cloned()) {
             return Ok(matcher);
         }
-        let matcher = Rc::new(Self::compile_matcher(p, flags)?);
+        let matcher = Rc::new(Matcher::new(p, flags)?);
         COMPILED.with_borrow_mut(|compiled| {
             if compiled.len() >= MOST {
                 compiled.clear();
             }
             compiled.insert(key, matcher.clone());
         });
-        Ok(matcher)
-    }
-
-    fn compile_matcher(p: &JsString, flags: RegExpFlags) -> JsResult<Regex> {
-        // If u or v flag is set, fullUnicode is true — compile as full codepoints.
-        let full_unicode =
-            flags.contains(RegExpFlags::UNICODE) || flags.contains(RegExpFlags::UNICODE_SETS);
-
-        let matcher = if full_unicode {
-            // Unicode mode (u/v flag) OR pattern has named groups:
-            // compile as full Unicode codepoints.
-            Regex::from_unicode(p.code_points().map(CodePoint::as_u32), Flags::from(flags))
-                .map_err(|error| {
-                    JsNativeError::syntax()
-                        .with_message(format!("failed to create matcher: {}", error.text))
-                })?
-        } else {
-            // Non-Unicode mode with no named groups:
-            // compile as raw UTF-16 code units so that surrogate pairs
-            // (e.g. 𠮷 = [0xD842, 0xDFB7]) are matched correctly by find_from_ucs2.
-            let utf16_units = p.code_points().flat_map(|cp| {
-                let mut buf = [0u16; 2];
-                match cp {
-                    CodePoint::Unicode(c) => c
-                        .encode_utf16(&mut buf)
-                        .iter()
-                        .map(|&u| u32::from(u))
-                        .collect::<Vec<_>>(),
-                    CodePoint::UnpairedSurrogate(s) => vec![u32::from(s)],
-                }
-            });
-            Regex::from_unicode(utf16_units, Flags::from(flags)).map_err(|error| {
-                JsNativeError::syntax()
-                    .with_message(format!("failed to create matcher: {}", error.text))
-            })?
-        };
         Ok(matcher)
     }
 
@@ -1215,7 +1250,7 @@ impl RegExp {
     /// Finds the pattern at `start` or later.
     fn next_match(&self, input: &JsString, start: usize) -> Option<regress::Match> {
         // 8. Let matcher be R.[[RegExpMatcher]].
-        let matcher = &self.matcher;
+        let matcher = self.matcher.regex(input.len());
 
         // 9. If flags contains "u" or flags contains "v", let fullUnicode be true; else let fullUnicode be false.
         let unicode = RegExpFlags::UNICODE | RegExpFlags::UNICODE_SETS;

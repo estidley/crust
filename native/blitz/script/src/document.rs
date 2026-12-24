@@ -23,6 +23,8 @@ use crate::runtime::{ScriptRuntime, Slice, frame_interval};
 struct PendingScript {
     src: Option<String>,
     inline_text: String,
+    /// What the [`ScriptFetcher`] calls a script without an address.
+    name: Url,
     is_module: bool,
     /// Browsers don't show anything of a page before these have run.
     is_in_head: bool,
@@ -260,8 +262,10 @@ impl ScriptDocument {
             return ScriptStep::Done;
         };
         let is_there = |script: &PendingScript| {
-            let url = script.src.as_ref();
-            let url = url.and_then(|src| self.resolve_script_url(src));
+            let url = match &script.src {
+                Some(src) => self.resolve_script_url(src),
+                None => Some(script.name.clone()),
+            };
             url.is_none_or(|url| has_arrived(&url))
         };
         let next = if startup.blocking.front().is_some_and(is_there) {
@@ -344,7 +348,16 @@ impl ScriptDocument {
                 };
                 (code, Some(url))
             }
-            None => (script.inline_text, None),
+            None => {
+                if !script.is_module {
+                    let parsed = self.fetcher.borrow().parsed(&script.name);
+                    if let Some(parsed) = parsed {
+                        self.runtime.eval_parsed(parsed, "<inline script>");
+                        return;
+                    }
+                }
+                (script.inline_text, None)
+            }
         };
 
         if script.is_module {
@@ -381,6 +394,16 @@ impl ScriptDocument {
             })
         });
         scripts.collect()
+    }
+
+    /// The classic scripts whose text is in the document, and the names under which the
+    /// [`ScriptFetcher`] may have them parsed when it's their turn.
+    pub fn inline_scripts(&self) -> Vec<(Url, String)> {
+        let scripts = self.collect_scripts().into_iter();
+        let scripts = scripts.filter(|script| script.src.is_none() && !script.is_module);
+        scripts
+            .map(|script| (script.name, script.inline_text))
+            .collect()
     }
 
     /// Resolve a script `src` attribute against the document's base URL
@@ -552,7 +575,10 @@ impl ScriptDocument {
                             () if is_module || (has("defer") && src.is_some()) => Turn::Deferred,
                             () => Turn::Blocking,
                         };
+                        let name = Url::parse(&format!("about:inline-script-{node_id:?}"))
+                            .expect("only letters and numbers are added");
                         scripts.push(PendingScript {
+                            name,
                             src: src.map(str::to_string),
                             inline_text: node.text_content(),
                             is_module,

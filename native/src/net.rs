@@ -939,7 +939,7 @@ pub enum Code {
 }
 
 /// Smaller scripts are read faster than another thread wakes up. This is their size in bytes.
-const READ_APART: usize = 10_000;
+pub const READ_APART: usize = 10_000;
 /// Only reserved, not used up. Scripts can be nested deeply.
 const READING_STACK: usize = 256 << 20;
 
@@ -1118,7 +1118,9 @@ impl ScriptFetcher for Scripts {
         let mut ready = self.ready.lock();
         match ready.remove(url)? {
             Arrival::Here(Code::Parsed(script)) => {
-                self.current.replace(url.to_string());
+                if url.scheme() != "about" {
+                    self.current.replace(url.to_string());
+                }
                 Some(*script)
             }
             other => {

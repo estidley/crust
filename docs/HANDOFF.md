@@ -257,6 +257,13 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       of an animation. Only what moves should be drawn again, and nothing if it can't be seen.
 - [x] YouTube's memory stays level at rest, and its icons always show. What a parent hides has no
       boxes (`has_boxes` in `blitz/dom/src/node/node.rs`), so observers don't see it. *Claude*
+- [ ] Once in 25 starts of 0.1.9 YouTube's player stayed empty (white) while the rest of the page was
+      there, after 60 seconds. It didn't happen in 9 starts of 0.1.8, which is too few to tell.
+- [ ] Speed of 0.1.9 on 24 Dec, Chrome in brackets (`tools/compare/measure.py`, 15 rounds): window 82 ms
+      (267), first page done 732 (1243), script test 59 (55), of that text 14 (6) and dom 12 (1).
+      Memory, one round: example.com 112 MB (199), Hacker News 118 (200), the Rust book 139 (212), a
+      GitHub page 297 (294), a page with workers 131 (210). To do: the text and dom parts of the
+      script test, the charts in the README, and correctness against Chrome.
 - [ ] Quality that changes while playing, seeking, captions, and the keyboard's media keys.
 - [ ] Sound from scripts (Web Audio), for games and music sites.
 - [ ] Picture-in-picture.

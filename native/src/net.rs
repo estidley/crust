@@ -441,21 +441,31 @@ impl Net {
         request: Request,
         origin: Option<String>,
     ) -> Result<Reply, Failure> {
+        self.start_asking(own, request, origin).await?.whole().await
+    }
+
+    /// Like `ask`, but doesn't wait for everything the answer says.
+    pub async fn start_asking(
+        &self,
+        own: bool,
+        request: Request,
+        origin: Option<String>,
+    ) -> Result<Begun, Failure> {
         if !own {
-            return self.send(&self.guest, request, origin).await;
+            return self.begin(&self.guest, request, origin).await;
         }
         let reads = [Method::GET, Method::HEAD].contains(&request.method);
-        let reply = self.send(&self.own, request, origin.clone()).await?;
-        let next = reply.headers.get(LOCATION);
-        let next = next.filter(|_| reply.status.is_redirection());
-        let Some(next) = next.and_then(|next| reply.url.join(next.to_str().ok()?).ok()) else {
+        let reply = self.begin(&self.own, request, origin.clone()).await?;
+        let next = reply.headers().get(LOCATION);
+        let next = next.filter(|_| reply.status().is_redirection());
+        let Some(next) = next.and_then(|next| reply.url().join(next.to_str().ok()?).ok()) else {
             return Ok(reply);
         };
         if !reads || !is_web(&next) {
             return Err(Failure::NotAllowed);
         }
-        let origin = origin.unwrap_or_else(|| origin_of(&reply.url));
-        self.send(&self.guest, Request::get(next), Some(origin))
+        let origin = origin.unwrap_or_else(|| origin_of(reply.url()));
+        self.begin(&self.guest, Request::get(next), Some(origin))
             .await
     }
 
@@ -492,10 +502,7 @@ impl Net {
         request: Request,
         origin: Option<String>,
     ) -> Result<Reply, Failure> {
-        match self.begin(client, request, origin).await? {
-            Begun::Here(reply) => Ok(reply),
-            Begun::Coming(reply, _turn) => whole(reply).await,
-        }
+        self.begin(client, request, origin).await?.whole().await
     }
 
     /// Like `send`, but files that Crust can't show are saved instead.
@@ -594,10 +601,40 @@ impl Net {
 }
 
 /// The start of an answer.
-enum Begun {
+pub enum Begun {
     Here(Reply),
     /// What it says is still on its way. The site gets fewer requests at once until it is there.
     Coming(Response, OwnedSemaphorePermit),
+}
+
+impl Begun {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::Here(reply) => reply.status,
+            Self::Coming(reply, _) => reply.status(),
+        }
+    }
+
+    pub fn url(&self) -> &Url {
+        match self {
+            Self::Here(reply) => &reply.url,
+            Self::Coming(reply, _) => reply.url(),
+        }
+    }
+
+    pub fn headers(&self) -> &HeaderMap {
+        match self {
+            Self::Here(reply) => &reply.headers,
+            Self::Coming(reply, _) => reply.headers(),
+        }
+    }
+
+    pub async fn whole(self) -> Result<Reply, Failure> {
+        match self {
+            Self::Here(reply) => Ok(reply),
+            Self::Coming(reply, _turn) => whole(reply).await,
+        }
+    }
 }
 
 async fn whole(reply: Response) -> Result<Reply, Failure> {

@@ -1,7 +1,7 @@
 //! What scripts load by themselves: `fetch`, modules and `WebSocket`s. Other
 //! sites have to agree before a script can read their answers.
 
-use crate::net::{Failure, Net, Reply, describe, is_web, origin_of, same_site};
+use crate::net::{Begun, Failure, Net, Reply, describe, is_web, origin_of, same_site};
 use blitz_traits::net::{Body, Method, Request, Url};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
@@ -88,11 +88,11 @@ impl Net {
             body: None,
             cookies: true,
         };
-        self.fetch(asked, page).await?.sound()
+        self.fetch(asked, page).await?.whole().await?.sound()
     }
 
     /// Loads something a script on `page` wants to read.
-    pub async fn fetch(&self, asked: Asked, page: &Url) -> Result<Reply, Failure> {
+    pub async fn fetch(&self, asked: Asked, page: &Url) -> Result<Begun, Failure> {
         let mut request = Request::get(asked.url);
         self.check(&mut request.url, page, "xmlhttprequest")?;
         request.method = Method::from_bytes(asked.method.as_bytes()).map_err(Failure::other)?;
@@ -117,10 +117,11 @@ impl Net {
         }
         let reads = [Method::GET, Method::HEAD].contains(&request.method);
         let shown = (!same || !reads).then(|| origin.clone());
-        let reply = self.ask(same && asked.cookies, request, shown).await?;
-        let allowed = reply.url.scheme() == "data"
-            || reply.url.origin() == page.origin()
-            || lets_in(&reply.headers, &origin);
+        let own = same && asked.cookies;
+        let reply = self.start_asking(own, request, shown).await?;
+        let allowed = reply.url().scheme() == "data"
+            || reply.url().origin() == page.origin()
+            || lets_in(reply.headers(), &origin);
         allowed.then_some(reply).ok_or(Failure::NotAllowed)
     }
 
@@ -273,26 +274,35 @@ async fn talk(
 
 /// The answer as `fetch` in `web/` wants it.
 pub fn for_scripts(reply: &Reply, page: &Url) -> Value {
-    let own = page.origin() == reply.url.origin();
-    let named = words(reply.headers.get(header::ACCESS_CONTROL_EXPOSE_HEADERS));
+    let mut answer = head_for_scripts(reply.status, &reply.url, &reply.headers, page);
+    add_body(&mut answer, &reply.body);
+    answer
+}
+
+pub fn add_body(answer: &mut Value, body: &[u8]) {
+    match std::str::from_utf8(body) {
+        Ok(text) => answer["text"] = text.into(),
+        Err(_) => answer["bytes"] = latin1(body).into(),
+    }
+}
+
+/// What scripts may know about an answer before they read what it says.
+pub fn head_for_scripts(status: StatusCode, url: &Url, headers: &HeaderMap, page: &Url) -> Value {
+    let own = page.origin() == url.origin();
+    let named = words(headers.get(header::ACCESS_CONTROL_EXPOSE_HEADERS));
     let shown = |name: &str| {
         let open = own || OPEN_HEADERS.contains(&name);
         name != "set-cookie" && (open || named.iter().any(|word| word == "*" || word == name))
     };
-    let headers = reply.headers.iter();
+    let headers = headers.iter();
     let headers = headers.filter(|(name, _)| shown(name.as_str()));
     let headers = headers.map(|(name, value)| (name.as_str(), latin1(value.as_bytes())));
-    let mut answer = json!({
-        "status": reply.status.as_u16(),
-        "reason": reply.status.canonical_reason().unwrap_or_default(),
-        "url": reply.url.as_str(),
+    json!({
+        "status": status.as_u16(),
+        "reason": status.canonical_reason().unwrap_or_default(),
+        "url": url.as_str(),
         "headers": headers.collect::<Vec<_>>(),
-    });
-    match std::str::from_utf8(&reply.body) {
-        Ok(text) => answer["text"] = text.into(),
-        Err(_) => answer["bytes"] = latin1(&reply.body).into(),
-    }
-    answer
+    })
 }
 
 /// Whether a site lets scripts from `origin` read its answer.

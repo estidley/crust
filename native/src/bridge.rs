@@ -1,20 +1,23 @@
 //! Carries messages between a page's scripts and the rest of Crust.
 
-use crate::asks::{Asked, Sent, for_scripts, lets_in};
+use crate::asks::{Asked, Sent, add_body, for_scripts, head_for_scripts, latin1, lets_in};
 use crate::canvas::pictures::{self, Album, Loose};
 use crate::media;
-use crate::net::{Code, Failure, Net, Reply, origin_of};
+use crate::net::{Begun, Code, Failure, Net, Reply, describe, origin_of};
 use crate::worker::{Job, Worker};
 use blitz_dom::FontContext;
 use blitz_traits::net::{Request, Url};
 use image::ImageReader;
+use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
+use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 
 /// What scripts can ask for. `web/` has the other half.
 #[derive(Deserialize)]
@@ -46,6 +49,8 @@ pub enum Wish {
         #[serde(flatten)]
         asked: Asked,
     },
+    /// The page doesn't want the rest of what it asked for.
+    StopFetch { id: u64 },
     /// Load a script that another script added.
     Script { id: u64, url: Url },
     /// Play a file.
@@ -153,6 +158,8 @@ pub struct Mailbox {
     pub postman: Postman,
     letters: UnboundedReceiver<Mail>,
     sockets: HashMap<u64, UnboundedSender<Sent>>,
+    /// Stops what `fetch` loads.
+    fetches: HashMap<u64, oneshot::Sender<()>>,
     workers: HashMap<u64, Worker>,
     fonts: FontContext,
 }
@@ -176,6 +183,7 @@ impl Mailbox {
             postman,
             letters,
             sockets: HashMap::new(),
+            fetches: HashMap::new(),
             workers: HashMap::new(),
             fonts,
         }
@@ -193,6 +201,12 @@ impl Mailbox {
     pub fn handle(&mut self, net: &Arc<Net>, page: &Url, wish: Wish) -> Option<Wish> {
         match wish {
             Wish::Fetch { id, asked } => self.fetch(net, page, id, asked),
+            Wish::StopFetch { id } => {
+                if let Some(stop) = self.fetches.remove(&id) {
+                    // It may be over already.
+                    let _ = stop.send(());
+                }
+            }
             Wish::Script { id, url } => self.script(net, page, id, url),
             Wish::Media { room, player, url } => {
                 let net = Arc::clone(net);
@@ -251,18 +265,17 @@ impl Mailbox {
         None
     }
 
-    fn fetch(&self, net: &Arc<Net>, page: &Url, id: u64, asked: Asked) {
+    fn fetch(&mut self, net: &Arc<Net>, page: &Url, id: u64, asked: Asked) {
+        let (stop, stopped) = oneshot::channel();
+        self.fetches.retain(|_, stop| !stop.is_closed());
+        self.fetches.insert(id, stop);
         let (net, page, postman) = (Arc::clone(net), page.clone(), self.postman.clone());
         net.clone().start(async move {
-            let mut answer = match net.fetch(asked, &page).await {
-                Ok(reply) => for_scripts(&reply, &page),
-                Err(error) => json!({
-                    "error": error.to_string(),
-                    "blocked": matches!(error, Failure::Blocked),
-                }),
-            };
-            answer["id"] = id.into();
-            postman.say(answer);
+            tokio::select! {
+                () = load(&net, &page, &postman, id, asked) => {}
+                // What a page asks for on its way out still goes out.
+                Ok(()) = stopped => {}
+            }
         });
     }
 
@@ -327,4 +340,68 @@ fn picture_size(reply: &Reply) -> (u32, u32) {
     let drawing = drawing || reply.kind.as_ref().is_some_and(|kind| kind.contains("svg"));
     let size = size.or_else(|| drawing.then(|| pictures::size_of_drawing(&reply.body))?);
     size.unwrap_or_default()
+}
+
+/// How long an answer that is on its way may take to be given to the page in one piece, and how
+/// long pieces that follow each other closely are collected.
+const AT_ONCE: Duration = Duration::from_millis(10);
+const CLOSELY: Duration = Duration::from_millis(3);
+/// Pieces don't get much longer than this.
+const PIECE: usize = 256 * 1024;
+
+/// Loads something for `fetch`. Scripts get what is there while the rest is on its way.
+async fn load(net: &Net, page: &Url, postman: &Postman, id: u64, asked: Asked) {
+    let say = |mut message: Value| {
+        message["id"] = id.into();
+        postman.say(message);
+    };
+    let failed = |error: &Failure| {
+        let blocked = matches!(error, Failure::Blocked);
+        json!({ "error": error.to_string(), "blocked": blocked })
+    };
+    let (mut reply, _turn) = match net.fetch(asked, page).await {
+        Ok(Begun::Here(reply)) => return say(for_scripts(&reply, page)),
+        Ok(Begun::Coming(reply, turn)) => (reply, turn),
+        Err(error) => return say(failed(&error)),
+    };
+    let mut answer = head_for_scripts(reply.status(), reply.url(), reply.headers(), page);
+    let mut piece = Vec::new();
+    match collect(&mut reply, &mut piece, AT_ONCE).await {
+        Ok(true) => {
+            add_body(&mut answer, &piece);
+            return say(answer);
+        }
+        Ok(false) => {}
+        Err(error) => return say(failed(&error)),
+    }
+    answer["coming"] = true.into();
+    say(answer);
+    loop {
+        if !piece.is_empty() {
+            say(json!({ "piece": latin1(&piece) }));
+            piece.clear();
+        }
+        match reply.chunk().await {
+            Ok(Some(chunk)) => piece.extend_from_slice(&chunk),
+            Ok(None) => return say(json!({ "end": true })),
+            Err(error) => return say(failed(&describe(&error))),
+        }
+        if let Err(error) = collect(&mut reply, &mut piece, CLOSELY).await {
+            return say(failed(&error));
+        }
+    }
+}
+
+/// Adds what arrives until then. Says whether that was all.
+async fn collect(reply: &mut Response, to: &mut Vec<u8>, time: Duration) -> Result<bool, Failure> {
+    let until = tokio::time::Instant::now() + time;
+    while to.len() < PIECE {
+        match tokio::time::timeout_at(until, reply.chunk()).await {
+            Ok(Ok(Some(chunk))) => to.extend_from_slice(&chunk),
+            Ok(Ok(None)) => return Ok(true),
+            Ok(Err(error)) => return Err(describe(&error)),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(false)
 }

@@ -106,45 +106,213 @@
         }
         return { letters: encode(String(body)), type: "text/plain;charset=UTF-8" };
     };
+    // --- Streams -------------------------------------------------------------
+    const streams = new WeakMap();
+    const finishStream = (own) => {
+        own.state = "closed";
+        for (const asker of own.askers.splice(0)) asker.resolve({ done: true, value: undefined });
+        own.over.resolve();
+    };
+    const failStream = (own, reason) => {
+        if (own.state !== "open") return;
+        Object.assign(own, { state: "errored", reason, pieces: [], size: 0 });
+        for (const asker of own.askers.splice(0)) asker.reject(reason);
+        own.over.promise.catch(() => {});
+        own.over.reject(reason);
+    };
+    const fillStream = async (own) => {
+        if (!own.source.pull || !own.started || own.state !== "open" || own.closing) return;
+        if (!own.askers.length && own.size >= own.most) return;
+        if (own.filling) return void (own.again = true);
+        own.filling = true;
+        try { await own.source.pull(own.controller); } catch (error) { failStream(own, error); }
+        own.filling = false;
+        if (own.again) {
+            own.again = false;
+            fillStream(own);
+        }
+    };
+    const readStream = (own) => {
+        own.disturbed = true;
+        if (own.pieces.length) {
+            const [value, size] = own.pieces.shift();
+            own.size -= size;
+            if (own.closing && !own.pieces.length) finishStream(own);
+            else fillStream(own);
+            return Promise.resolve({ done: false, value });
+        }
+        if (own.state === "closed") return Promise.resolve({ done: true, value: undefined });
+        if (own.state === "errored") return Promise.reject(own.reason);
+        const asker = Promise.withResolvers();
+        own.askers.push(asker);
+        fillStream(own);
+        return asker.promise;
+    };
+    const cancelStream = async (own, reason) => {
+        own.disturbed = true;
+        if (own.state === "closed") return;
+        if (own.state === "errored") throw own.reason;
+        Object.assign(own, { pieces: [], size: 0 });
+        finishStream(own);
+        await own.source.cancel?.(reason);
+    };
+    class ReadableStreamDefaultController {
+        #own;
+        constructor(key, own) {
+            if (key !== streams) throw new TypeError("Illegal constructor");
+            this.#own = own;
+        }
+        get desiredSize() {
+            const { state, most, size } = this.#own;
+            return state === "errored" ? null : state === "closed" ? 0 : most - size;
+        }
+        enqueue(value) {
+            const own = this.#own;
+            if (own.state !== "open" || own.closing) throw new TypeError("The stream is closed");
+            const asker = own.askers.shift();
+            if (asker) asker.resolve({ done: false, value });
+            else {
+                const size = own.measure(value);
+                own.pieces.push([value, size]);
+                own.size += size;
+            }
+            fillStream(own);
+        }
+        close() {
+            const own = this.#own;
+            if (own.state !== "open" || own.closing) throw new TypeError("The stream is closed");
+            own.closing = true;
+            if (!own.pieces.length) finishStream(own);
+        }
+        error(reason) { failStream(this.#own, reason); }
+    }
+    class ReadableStreamDefaultReader {
+        #own;
+        constructor(stream) {
+            const own = streams.get(stream);
+            if (!own) throw new TypeError("Not a ReadableStream");
+            if (own.reader) throw new TypeError("Something else reads the stream");
+            own.reader = this;
+            this.#own = own;
+        }
+        get closed() { return this.#own?.over.promise ?? Promise.reject(new TypeError("The reader was released")); }
+        read() { return this.#own ? readStream(this.#own) : Promise.reject(new TypeError("The reader was released")); }
+        cancel(reason) { return this.#own ? cancelStream(this.#own, reason) : Promise.reject(new TypeError("The reader was released")); }
+        releaseLock() {
+            if (!this.#own) return;
+            for (const asker of this.#own.askers.splice(0)) asker.reject(new TypeError("The reader was released"));
+            this.#own.reader = null;
+            this.#own = null;
+        }
+    }
+    class ReadableStream {
+        constructor(source, { highWaterMark = 1, size = () => 1 } = {}) {
+            const own = {
+                source: source ?? {}, state: "open", reason: undefined, pieces: [], size: 0, most: Number(highWaterMark), measure: size,
+                askers: [], reader: null, over: Promise.withResolvers(), closing: false, started: false, filling: false, again: false, disturbed: false,
+            };
+            own.controller = new ReadableStreamDefaultController(streams, own);
+            streams.set(this, own);
+            Promise.resolve(own.source.start?.(own.controller)).then(() => {
+                own.started = true;
+                fillStream(own);
+            }, (error) => failStream(own, error));
+        }
+        get locked() { return streams.get(this).reader !== null; }
+        getReader({ mode } = {}) {
+            if (mode !== undefined) throw new TypeError(`Crust has no readers for "${mode}"`);
+            return new ReadableStreamDefaultReader(this);
+        }
+        cancel(reason) { return this.locked ? Promise.reject(new TypeError("Something else reads the stream")) : cancelStream(streams.get(this), reason); }
+        tee() {
+            const reader = this.getReader();
+            const sides = [];
+            let reads = false;
+            const pull = async () => {
+                if (reads) return;
+                reads = true;
+                try {
+                    const { done, value } = await reader.read();
+                    reads = false;
+                    for (const { controller, isGone } of sides) if (!isGone) done ? controller.close() : controller.enqueue(value);
+                } catch (error) { for (const { controller } of sides) controller.error(error); }
+            };
+            const side = () => {
+                const own = { controller: null, isGone: false };
+                sides.push(own);
+                const cancel = (reason) => {
+                    own.isGone = true;
+                    if (sides.every(({ isGone }) => isGone)) return reader.cancel(reason);
+                };
+                return new ReadableStream({ start(controller) { own.controller = controller; }, pull, cancel }, { highWaterMark: 0 });
+            };
+            return [side(), side()];
+        }
+        async pipeTo(to, { preventClose = false } = {}) {
+            const [reader, writer] = [this.getReader(), to.getWriter()];
+            for (let part = await reader.read(); !part.done; part = await reader.read()) await writer.write(part.value);
+            if (!preventClose) await writer.close();
+        }
+        pipeThrough({ readable, writable }, options) {
+            this.pipeTo(writable, options).catch(() => {});
+            return readable;
+        }
+        async *values({ preventCancel = false } = {}) {
+            const reader = this.getReader();
+            let isOver = false;
+            try {
+                for (let part = await reader.read(); !part.done; part = await reader.read()) yield part.value;
+                isOver = true;
+            } finally {
+                if (!isOver && !preventCancel) reader.cancel().catch(() => {});
+                reader.releaseLock();
+            }
+        }
+        [Symbol.asyncIterator](options) { return this.values(options); }
+    }
+    add("ReadableStream", ReadableStream);
+    add("ReadableStreamDefaultReader", ReadableStreamDefaultReader);
+    add("ReadableStreamDefaultController", ReadableStreamDefaultController);
     /** A stream that gives everything at once. */
-    const streamOf = (letters) => {
-        let left = letters;
-        const read = () => {
-            const value = left === null ? undefined : toBytes(left);
-            left = null;
-            return Promise.resolve({ done: value === undefined, value });
-        };
-        return {
-            locked: false,
-            getReader: () => ({ read, releaseLock() {}, cancel: () => Promise.resolve(), closed: Promise.resolve() }),
-            cancel: () => Promise.resolve(),
-            async *[Symbol.asyncIterator]() { for (let part = await read(); !part.done; part = await read()) yield part.value; },
-        };
+    const streamOf = (letters) => new ReadableStream({
+        start(controller) {
+            if (letters) controller.enqueue(toBytes(letters));
+            controller.close();
+        },
+    });
+    /** All the bytes of a stream, as a text with one character each. */
+    const drain = async (stream) => {
+        const [reader, parts] = [stream.getReader(), []];
+        for (let part = await reader.read(); !part.done; part = await reader.read()) parts.push(toLetters(part.value));
+        return parts.join("");
     };
 
     // --- fetch ---------------------------------------------------------------
     const bodies = new WeakMap();
     class Body {
-        get bodyUsed() { return bodies.get(this).used; }
+        get bodyUsed() {
+            const { used, stream } = bodies.get(this);
+            return used || (streams.get(stream)?.disturbed ?? false);
+        }
         get body() {
-            if (bodies.get(this).empty) return null;
-            const own = this.#take();
-            return streamOf(own.letters ?? encode(own.text));
+            const own = bodies.get(this);
+            if (own.empty) return null;
+            return own.stream ??= streamOf(own.letters ?? encode(own.text));
         }
         #take() {
             const own = bodies.get(this);
-            if (own.used) throw new TypeError("The body was already read");
+            if (this.bodyUsed || own.stream?.locked) throw new TypeError("The body was already read");
             own.used = true;
             return own;
         }
         async text() {
             const own = this.#take();
-            return own.text ?? decode(own.letters);
+            return own.text ?? decode(own.stream ? await drain(own.stream) : own.letters);
         }
         async json() { return JSON.parse(await this.text()); }
         async bytes() {
             const own = this.#take();
-            return toBytes(own.letters ?? encode(own.text));
+            return toBytes(own.letters ?? (own.text === undefined ? await drain(own.stream) : encode(own.text)));
         }
         async arrayBuffer() { return (await this.bytes()).buffer; }
         async blob() { return new Blob([await this.bytes()], { type: this.headers.get("content-type") ?? "" }); }
@@ -155,9 +323,17 @@
         }
     }
     const keepBody = (owner, body) => {
+        if (body instanceof ReadableStream) return void bodies.set(owner, { stream: body, used: false });
         const { letters, type } = lettersOf(body);
         bodies.set(owner, { letters, used: false, empty: body === null || body === undefined });
         if (type && !owner.headers.has("content-type")) owner.headers.set("content-type", type);
+    };
+    const copyBody = (own) => {
+        // What was given as a whole is still there as a whole.
+        if (!own.stream || own.letters !== undefined || own.text !== undefined) return { ...own, stream: undefined };
+        const [mine, copy] = own.stream.tee();
+        own.stream = mine;
+        return { ...own, stream: copy };
     };
     class Request extends Body {
         constructor(input, init = {}) {
@@ -174,7 +350,7 @@
             this.signal = init.signal ?? from?.signal ?? new AbortSignal();
             if (init.body !== undefined && init.body !== null && /^(GET|HEAD)$/.test(this.method)) throw new TypeError("GET can't have a body");
             keepBody(this, init.body);
-            if (from && init.body === undefined) bodies.set(this, { ...bodies.get(from) });
+            if (from && init.body === undefined) bodies.set(this, copyBody(bodies.get(from)));
         }
         clone() { return new Request(this); }
     }
@@ -190,7 +366,7 @@
         clone() {
             if (this.bodyUsed) throw new TypeError("The body was already read");
             const copy = Object.assign(new Response(), this, { headers: new Headers(this.headers) });
-            bodies.set(copy, { ...bodies.get(this) });
+            bodies.set(copy, copyBody(bodies.get(this)));
             return copy;
         }
         static error() { return Object.assign(new Response(), { status: 0, type: "error" }); }
@@ -203,12 +379,12 @@
     }
     add("Request", Request);
     add("Response", Response);
-    const readReply = (answer, asked) => {
+    const readReply = (answer, asked, stream) => {
         const reply = Object.assign(new Response(), {
             status: answer.status, statusText: answer.reason, url: answer.url, headers: new Headers(answer.headers),
             type: "basic", redirected: answer.url !== asked.split("#")[0],
         });
-        bodies.set(reply, { text: answer.text, letters: answer.bytes, used: false });
+        bodies.set(reply, { text: answer.text, letters: answer.bytes, stream, used: false });
         return reply;
     };
     add("fetch", function fetch(input, init) {
@@ -218,14 +394,38 @@
             if (signal.aborted) return failed(signal.reason);
             if (blobs.has(url)) return done(new Response(blobs.get(url)));
             const own = bodies.get(wanted);
-            signal.addEventListener("abort", () => failed(signal.reason));
-            request("fetch", {
+            if (own.stream && own.letters === undefined && own.text === undefined) return failed(new TypeError("Crust can't send streams"));
+            /** Takes the rest of an answer that is still on its way. */
+            let rest = null;
+            let isOver = false;
+            const stop = () => {
+                if (!isOver) tell("stop-fetch", { id });
+                isOver = true;
+            };
+            const id = request("fetch", {
                 url, method: wanted.method, headers: [...wanted.headers], body: own.empty ? null : own.letters ?? encode(own.text),
                 cookies: wanted.credentials !== "omit",
             }, (answer) => {
-                if (answer.error === undefined) done(readReply(answer, url));
-                else if (wanted.mode === "no-cors" && !answer.blocked) done(Object.assign(new Response(), { status: 0, type: "opaque" }));
-                else failed(new TypeError(`Crust couldn't load ${url}: ${answer.error}`));
+                if (isOver) return false;
+                if (answer.piece !== undefined) rest.enqueue(toBytes(answer.piece));
+                else if (answer.coming) {
+                    const stream = new ReadableStream({ start(controller) { rest = controller; }, cancel: stop });
+                    done(readReply(answer, url, stream));
+                } else {
+                    isOver = true;
+                    if (answer.end) rest.close();
+                    else if (rest) rest.error(new TypeError(`Crust lost ${url}: ${answer.error}`));
+                    else if (answer.error === undefined) done(readReply(answer, url));
+                    else if (wanted.mode === "no-cors" && !answer.blocked) done(Object.assign(new Response(), { status: 0, type: "opaque" }));
+                    else failed(new TypeError(`Crust couldn't load ${url}: ${answer.error}`));
+                }
+                return !isOver;
+            });
+            signal.addEventListener("abort", () => {
+                if (isOver) return;
+                stop();
+                rest?.error(signal.reason);
+                failed(signal.reason);
             });
         });
     });

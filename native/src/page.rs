@@ -2200,6 +2200,52 @@ mod tests {
     }
 
     #[test]
+    fn streams_give_pieces_as_they_come() {
+        let mut script = page_with(
+            "",
+            r#"
+            var log = [];
+            var note = (name) => (part) => log.push(name + ":" + (part?.message ?? (part?.done ? "done" : part?.value ?? part)));
+            var give, pulls = 0, stopped;
+            var stream = new ReadableStream({ start(controller) { give = controller; }, cancel(why) { stopped = why; } });
+            var reader = stream.getReader();
+            reader.read().then(note("a"));
+            reader.read().then(note("b"));
+            log.push(stream.locked, "waits");
+            give.enqueue(1);
+        "#,
+        );
+        script.eval("log.push('later'); give.enqueue(2); give.enqueue(3); give.close(); reader.read().then(note('c')); reader.read().then(note('d'))");
+        script.eval("reader.closed.then(() => log.push('closed'))");
+        let said = asked(&mut script, "log.join(' ')");
+        assert!(
+            said.contains("true waits a:1 later b:2 c:3 d:done closed"),
+            "{said}"
+        );
+        script.eval(r#"
+            log = [];
+            var lazy = new ReadableStream({ pull(controller) { controller.enqueue(++pulls); if (pulls === 3) controller.close(); } }, { highWaterMark: 0 });
+            var [one, two] = lazy.tee();
+            (async () => {
+                for await (const value of one) log.push("one" + value);
+                for await (const value of two) log.push("two" + value);
+                const reply = new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([72, 195])); c.enqueue(new Uint8Array([169, 33])); c.close(); } }));
+                const copy = reply.clone();
+                log.push(await reply.text(), reply.bodyUsed, copy.bodyUsed, (await copy.bytes()).length);
+                const whole = new Response("text");
+                log.push(whole.body === whole.body, whole.bodyUsed, (await whole.body.getReader().read()).value.length, whole.bodyUsed);
+                await reply.text().catch(() => log.push("used"));
+                const broken = new ReadableStream({ start(c) { c.error(new Error("broke")); } });
+                await broken.getReader().read().catch(note("error"));
+                const left = new ReadableStream({ cancel(why) { log.push("left " + why); } });
+                await left.cancel("early");
+            })().catch(note("wrong"));
+        "#);
+        let said = asked(&mut script, "log.join(' ')");
+        assert!(said.contains("one1 one2 one3 two1 two2 two3 Hé! true false 4 true false 4 true used error:broke left early"), "{said}");
+    }
+
+    #[test]
     fn pages_hear_how_much_idle_time_is_left() {
         let said = after_frames(
             "<body></body>",

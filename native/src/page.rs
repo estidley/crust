@@ -2603,6 +2603,37 @@ mod tests {
         assert_eq!(short, 1);
     }
 
+    /// Without a player, but the states and the order have to be right all the same.
+    #[test]
+    fn films_say_what_happens_in_order() {
+        let steps = [
+            "globalThis.v = document.createElement('video');\
+                for (const n of ['abort', 'emptied', 'loadstart', 'error'])\
+                    v.addEventListener(n, () => log.push(n + v.networkState));\
+                log.push(v.networkState); v.src = 'data:video/mp4,';\
+                log.push(v.networkState, v.readyState, v.paused, `(${v.currentSrc})`)",
+            "log.push(v.error.code, v.currentSrc); v.load(); v.load();\
+                log.push(v.networkState, v.error)",
+            "v.removeAttribute('src'); v.load(); log.push(v.networkState)",
+            "log.push(v.networkState, v.error, v.currentSrc)",
+            "v.innerHTML = '<source src=\"data:video/mp4,1\">'; v.firstChild.addEventListener('error', () => log.push('source'))",
+        ];
+        let said = after_frames("", &steps);
+        let expected = [
+            "0 3 0 true () loadstart3 error3",
+            "4 data:video/mp4, 3  emptied3 loadstart3 error3",
+            "3 emptied3",
+            "0  data:video/mp4,",
+            "loadstart3 source",
+        ];
+        for (said, expected) in said.iter().zip(expected) {
+            assert!(
+                said.contains(&format!("\"{expected}\"")),
+                "{expected}: {said}"
+            );
+        }
+    }
+
     #[test]
     fn frames_in_a_page_dont_count_as_its_changes() {
         let markup = "<iframe srcdoc='<p>In a frame</p>'></iframe><div id=it>Watched</div>";

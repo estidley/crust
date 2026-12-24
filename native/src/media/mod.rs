@@ -163,6 +163,10 @@ pub struct Shared {
 pub struct State {
     /// What it was told to play last.
     address: String,
+    /// How often the page has loaded something, and for which of those times the player has got
+    /// its last source.
+    turn: u64,
+    opened: u64,
     /// A file that still has to be handed over.
     next: Option<Arc<Feed>>,
     /// The file it plays.
@@ -214,6 +218,8 @@ impl Shared {
 #[implement(mf::IMFMediaEngineNotify)]
 struct Ear {
     id: u64,
+    /// The load that its news belong to.
+    turn: AtomicU64,
     postman: Postman,
     shared: Arc<Shared>,
 }
@@ -225,8 +231,13 @@ impl mf::IMFMediaEngineNotify_Impl for Ear_Impl {
         if !matches!(name, "timeupdate" | "progress" | "suspend") {
             self.shared.linger();
         }
+        if name == "loadstart" {
+            let opened = self.shared.lock().opened;
+            self.turn.store(opened, Ordering::Relaxed);
+        }
         if !name.is_empty() {
-            let message = json!({ "media": self.id, "event": name });
+            let turn = self.turn.load(Ordering::Relaxed);
+            let message = json!({ "media": self.id, "event": name, "turn": turn });
             self.postman.say(message);
         }
         Ok(())
@@ -251,6 +262,7 @@ impl Player {
         let slot = Slot::default();
         let ear = Ear {
             id,
+            turn: AtomicU64::new(0),
             postman: postman.clone(),
             shared: Arc::clone(&shared),
         };
@@ -585,6 +597,10 @@ impl Projector {
         (self.waits, self.pushes) = (None, 0);
         self.shared.frames.store(0, Ordering::Relaxed);
         self.shared.dropped.store(0, Ordering::Relaxed);
+        {
+            let mut state = self.shared.lock();
+            state.opened = state.turn;
+        }
         // SAFETY: plain calls into Windows, with objects that live long enough.
         unsafe {
             let reel: IStream = Reel::new(feed).into();
@@ -795,7 +811,7 @@ fn set(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
     Ok(done.is_ok().into())
 }
 
-/// act(player, what, address): whether that worked.
+/// act(player, what, address, turn): whether that worked.
 fn act(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let player = player(arguments)?;
     // SAFETY: plain calls.
@@ -811,11 +827,24 @@ fn act(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
                 done
             }
             "pause" => player.engine.Pause(),
+            // The page wants none of this anymore.
+            "leave" => {
+                let feeds = {
+                    let mut state = player.shared.lock();
+                    state.address.clear();
+                    state.frame = None;
+                    [state.next.take(), state.now.take()]
+                };
+                let done = player.engine.Pause();
+                feeds.iter().flatten().for_each(|feed| feed.close());
+                done
+            }
             // From now on, only this file is the right one.
             "expect" => {
-                let address = word(arguments, 2, context)?;
+                let (address, turn) = (word(arguments, 2, context)?, number(arguments, 3));
                 let mut state = player.shared.lock();
                 state.address = address;
+                state.turn = turn;
                 state.frame = None;
                 state.in_pieces = false;
                 Ok(())

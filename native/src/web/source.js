@@ -30,6 +30,40 @@
         later(() => fire(list, event));
     };
 
+    // Windows tidies up its buffers when the length of a film changes. It refuses everything else
+    // meanwhile. Pages can't know about that, so what they want has to wait. Tasks give null if
+    // it's too early for them.
+    const attempt = (inside, task) => {
+        const went = inside.queue.length ? null : task();
+        if (went === null) inside.queue.push(task);
+        return went;
+    };
+    /** Does what had to wait, as far as that's possible now. */
+    const catchUp = (inside) => {
+        while (inside.queue.length) {
+            const went = inside.queue[0]();
+            if (went === null) return;
+            inside.queue.shift();
+            if (inside.updating && !inside.queue.length && !went) {
+                inside.updating = false;
+                fire(inside.buffer, "error");
+                fire(inside.buffer, "updateend");
+            }
+        }
+    };
+    const isBusy = (source) => [...source.buffers].some((buffer) => film.fill(within(buffer).handle, "busy"));
+    /** Changes a source as soon as all of its buffers are ready for that. */
+    const change = (source, ...what) => {
+        const task = () => {
+            if (isBusy(source)) return null;
+            if (what[0] === "lasts") source.lasts = null;
+            return film.direct(source.handle, ...what);
+        };
+        const [first] = source.buffers;
+        if (first) attempt(within(first), task);
+        else task();
+    };
+
     const pieceOf = (data) => {
         if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -49,21 +83,23 @@
         get mode() { return within(this).mode; }
         set mode(mode) {
             if (mode !== "segments" && mode !== "sequence") return;
-            film.fill(readyBuffer(this).handle, "mode", mode === "sequence");
-            within(this).mode = mode;
+            const inside = readyBuffer(this);
+            attempt(inside, () => film.fill(inside.handle, "mode", mode === "sequence"));
+            inside.mode = mode;
         }
         get timestampOffset() { return within(this).offset; }
         set timestampOffset(offset) {
             offset = finite(offset);
-            film.fill(readyBuffer(this).handle, "offset", offset);
-            within(this).offset = offset;
+            const inside = readyBuffer(this);
+            attempt(inside, () => film.fill(inside.handle, "offset", offset));
+            inside.offset = offset;
         }
         get appendWindowStart() { return within(this).from; }
         set appendWindowStart(from) {
             from = finite(from);
             const inside = readyBuffer(this);
             if (from < 0 || from >= inside.until) throw new TypeError("The window has to start before its end");
-            film.fill(inside.handle, "from", from);
+            attempt(inside, () => film.fill(inside.handle, "from", from));
             inside.from = from;
         }
         get appendWindowEnd() { return within(this).until; }
@@ -71,7 +107,7 @@
             until = Number(until);
             const inside = readyBuffer(this);
             if (Number.isNaN(until) || until <= inside.from) throw new TypeError("The window has to end after its start");
-            film.fill(inside.handle, "until", until);
+            attempt(inside, () => film.fill(inside.handle, "until", until));
             inside.until = until;
         }
         appendBuffer(data) {
@@ -84,7 +120,11 @@
                 later(() => fire(inside.source, "sourceopen"));
             }
             inside.updating = true;
-            if (!film.fill(inside.handle, "append", piece)) {
+            let bytes = piece;
+            const went = attempt(inside, () => film.fill(inside.handle, "append", bytes));
+            // The page may use its memory for something else until then.
+            if (went === null) bytes = piece.slice();
+            if (went === false) {
                 inside.updating = false;
                 throw new DOMException("There's no room for more", "QuotaExceededError");
             }
@@ -92,7 +132,8 @@
         abort() {
             const inside = within(this);
             if (!inside.source || inside.source.readyState !== "open") wrongState("This buffer isn't in use");
-            film.fill(inside.handle, "abort");
+            if (inside.updating && inside.queue.length) inside.queue.pop();
+            attempt(inside, () => film.fill(inside.handle, "abort"));
             Object.assign(inside, { from: 0, until: Infinity });
             if (!inside.updating) return;
             inside.updating = false;
@@ -109,7 +150,7 @@
             const { duration } = inside.source;
             if (Number.isNaN(duration) || start < 0 || start > duration || !(end > start)) throw new TypeError("There's no such part");
             inside.updating = true;
-            if (!film.fill(inside.handle, "remove", start, end)) inside.updating = false;
+            if (attempt(inside, () => film.fill(inside.handle, "remove", start, end)) === false) inside.updating = false;
         }
     }
     const readyBuffer = (buffer) => {
@@ -122,7 +163,7 @@
     class MediaSource extends EventTarget {
         constructor() {
             super();
-            insides.set(this, { state: "closed", handle: null, element: null, buffers: bufferList(), active: bufferList(), live: null });
+            insides.set(this, { state: "closed", handle: null, element: null, buffers: bufferList(), active: bufferList(), live: null, lasts: null });
         }
         static isTypeSupported(kind) { return film.takes(String(kind)); }
         static get canConstructInDedicatedWorker() { return false; }
@@ -130,14 +171,16 @@
         get sourceBuffers() { return within(this).buffers; }
         get activeSourceBuffers() { return within(this).active; }
         get duration() {
-            const { state, handle } = within(this);
-            return state === "closed" ? NaN : film.direct(handle, "duration");
+            const { state, handle, lasts } = within(this);
+            return state === "closed" ? NaN : lasts ?? film.direct(handle, "duration");
         }
         set duration(duration) {
             duration = Number(duration);
             if (!(duration >= 0)) throw new TypeError("That's no duration");
             const inside = openSource(this);
-            if (this.duration !== duration) film.direct(inside.handle, "lasts", duration);
+            if (this.duration === duration) return;
+            inside.lasts = duration;
+            change(inside, "lasts", duration);
         }
         addSourceBuffer(kind) {
             kind = String(kind);
@@ -149,7 +192,7 @@
             const handle = film.direct(inside.handle, "add", kind, number);
             if (!handle) throw new DOMException("There are too many buffers", "QuotaExceededError");
             const buffer = new SourceBuffer(sourceSecret);
-            insides.set(buffer, { source: this, handle, number, updating: false, stopped: false, mode: "segments", offset: 0, from: 0, until: Infinity });
+            insides.set(buffer, { buffer, queue: [], source: this, handle, number, updating: false, stopped: false, mode: "segments", offset: 0, from: 0, until: Infinity });
             relist(inside.buffers, [...inside.buffers, buffer], "addsourcebuffer");
             relist(inside.active, [...inside.active, buffer], "addsourcebuffer");
             return buffer;
@@ -168,7 +211,9 @@
         endOfStream(error) {
             const inside = openSource(this);
             if (error !== undefined && error !== "network" && error !== "decode") throw new TypeError("There's no such error");
-            film.direct(inside.handle, "end", error === "network" ? 1 : error === "decode" ? 2 : 0);
+            inside.state = "ended";
+            later(() => fire(this, "sourceended"));
+            change(inside, "end", error === "network" ? 1 : error === "decode" ? 2 : 0);
         }
         setLiveSeekableRange(start, end) {
             const inside = within(this);
@@ -210,7 +255,7 @@
         for (const buffer of inside.buffers) Object.assign(within(buffer), { source: null, updating: false });
         relist(inside.active, [], "removesourcebuffer");
         relist(inside.buffers, [], "removesourcebuffer");
-        fire(source, "sourceclose");
+        later(() => fire(source, "sourceclose"));
     };
     openFilm = (element, known, source) => {
         const inside = within(source);
@@ -224,7 +269,17 @@
     leaveFilm = (known) => {
         const { source } = known;
         known.source = null;
-        if (source) later(() => closeSource(source));
+        if (source) closeSource(source);
+    };
+    /** Says that more has arrived, but not for every piece. */
+    const telling = new WeakSet();
+    const tellProgress = (element, source) => {
+        if (telling.has(source)) return;
+        telling.add(source);
+        setTimeout(() => {
+            telling.delete(source);
+            if (films.get(element)?.source === source) fire(element, "progress");
+        }, 350);
     };
     const heardPieces = heardFilm;
     heardFilm = (message) => {
@@ -232,20 +287,30 @@
         if (state === undefined && number === undefined) return heardPieces(message);
         const element = filmNumbers.get(media)?.deref();
         const source = films.get(element)?.source;
-        if (!source) return;
+        if (!source || (state !== undefined && message.turn !== films.get(element).turn)) return;
         const inside = within(source);
         if (state === "sourceclose") return closeSource(source);
         if (state !== undefined) {
-            const now = state === "sourceopen" ? "open" : "ended";
-            if (inside.state === now) return;
-            inside.state = now;
+            // The page itself says when it has ended.
+            if (state !== "sourceopen" || inside.state !== "closed") return;
+            inside.state = "open";
             return void fire(source, state);
         }
         const buffer = [...inside.buffers].find((buffer) => within(buffer).number === number);
         // `abort` has already said what there is to say.
         if (!buffer || within(buffer).stopped || event === "abort") return;
-        if (event !== "updatestart") within(buffer).updating = false;
+        const mine = within(buffer);
+        if (event === "updateend") {
+            for (const one of inside.buffers) catchUp(within(one));
+            return;
+        }
+        // Otherwise it's Windows tidying up, which is none of the page's business.
+        if (!mine.updating || mine.queue.length) return;
+        if (event === "updatestart") return void fire(buffer, event);
+        mine.updating = false;
         fire(buffer, event);
+        fire(buffer, "updateend");
+        if (event === "update") tellProgress(element, source);
     };
 
     /** What this computer plays well. Every frame passes through memory, so there's a limit. */

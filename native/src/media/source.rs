@@ -71,12 +71,14 @@ impl mf::IMFMediaEngineExtension_Impl for Desk_Impl {
 #[implement(mf::IMFMediaSourceExtensionNotify)]
 struct Opened {
     player: u64,
+    /// The load that the page wants it for.
+    turn: u64,
     postman: Postman,
 }
 
 impl Opened {
     fn say(&self, what: &str) {
-        let news = json!({ "media": self.player, "source": what });
+        let news = json!({ "media": self.player, "turn": self.turn, "source": what });
         self.postman.say(news);
     }
 }
@@ -169,6 +171,7 @@ pub fn takes(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsRes
     thread_local! {
         static JUDGE: Option<mf::IMFMediaSourceExtension> = new_source(Opened {
             player: 0,
+            turn: 0,
             postman: Postman::nobody(),
         })
         .ok();
@@ -225,6 +228,7 @@ pub fn source(_: &JsValue, arguments: &[JsValue], _: &mut Context) -> JsResult<J
     let player: Arc<Player> = player(arguments)?;
     let ear = Opened {
         player: player.number,
+        turn: player.shared.lock().turn,
         postman: player.postman.clone(),
     };
     let Ok(source) = new_source(ear) else {
@@ -238,6 +242,7 @@ pub fn source(_: &JsValue, arguments: &[JsValue], _: &mut Context) -> JsResult<J
         }
         state.in_pieces = true;
         state.frame = None;
+        state.opened = state.turn;
     }
     // SAFETY: a plain call.
     if unsafe { player.engine.SetSource(&BSTR::from(ADDRESS)) }.is_err() {
@@ -302,7 +307,8 @@ pub fn direct(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsRe
     Ok(done.is_ok().into())
 }
 
-/// fill(buffer, what, value, end): changes a buffer, or tells something about it.
+/// fill(buffer, what, value, end): changes a buffer, or tells something about it. Null if it has
+/// to finish something else first.
 pub fn fill(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let what = word(arguments, 1, context)?;
     let object = arguments.get_or_undefined(0).as_object();
@@ -311,6 +317,14 @@ pub fn fill(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResu
         .and_then(|object| object.downcast_ref::<Buffer>());
     let buffer = &buffer.ok_or_else(|| wrong("Not a buffer"))?.0;
     let float = |at| arguments.get_or_undefined(at).as_number().unwrap_or(0.0);
+    // SAFETY: a plain question.
+    let busy = unsafe { buffer.GetUpdating().as_bool() };
+    match what.as_str() {
+        "busy" => return Ok(busy.into()),
+        "abort" | "buffered" => {}
+        _ if busy => return Ok(JsValue::null()),
+        _ => {}
+    }
     // SAFETY: plain calls. The bytes stay where they are until the call returns.
     let done = unsafe {
         match what.as_str() {

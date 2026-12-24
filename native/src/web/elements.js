@@ -264,7 +264,7 @@
         },
     });
     extend(elementProto, {
-        insertAdjacentHTML(where, html) { put(this, where, parse(html, /^(before|after)(begin|end)$/.test(where) && this)); wire(this.parentNode ?? this); },
+        insertAdjacentHTML(where, html) { put(this, where, parse(html, /^(before|after)(begin|end)$/.test(where) && this)); wire(this.parentNode ?? this); if (/<(video|audio|source)\b/i.test(html)) later(() => meetFilms(this.parentNode ?? this)); },
         insertAdjacentElement(where, element) { put(this, where, [element]); return element; },
         insertAdjacentText(where, text) { put(this, where, [document.createTextNode(text)]); },
         toggleAttribute(name, force = !this.hasAttribute(name)) {
@@ -321,6 +321,7 @@
             if (/<base\b/i.test(html)) hasBaseElement = true;
             if (/\son[a-z]+\s*=/i.test(html)) wire(this);
             if (/<select/i.test(html)) showChosen(this);
+            if (/<(video|audio|source)\b/i.test(html)) later(() => meetFilms(this));
         },
     });
 

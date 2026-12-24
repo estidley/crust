@@ -24,7 +24,7 @@
         if (!known) {
             const number = ++lastFilm;
             const player = film.make(album, number, element.localName === "audio", element);
-            known = { player, number, waiting: [], address: "", error: null, broken: false, choices: [], wants: false, loading: false, hushed: new Set() };
+            known = { player, number, waiting: [], address: "", error: null, broken: false, choices: [], trying: null, wants: false, loading: false, begun: false, hushed: new Set(), turn: 0, fresh: true, network: 0, from: 0 };
             films.set(element, known);
             filmNumbers.set(number, new WeakRef(element));
             if (player) {
@@ -37,13 +37,19 @@
         }
         return known;
     };
+    /** What there is to know between asking for a film and its start. The player still has the old one. */
+    const blank = {
+        currentTime: 0, duration: NaN, paused: true, ended: false, seeking: false, readyState: 0,
+        videoWidth: 0, videoHeight: 0, totalVideoFrames: 0, droppedVideoFrames: 0,
+    };
     const look = (element, name, otherwise) => {
         const known = films.get(element);
+        if (known?.fresh && name in blank) return name === "currentTime" ? known.from : blank[name];
         if (known?.player) return film.get(known.player, name);
         return typeof otherwise === "function" ? otherwise(element) : otherwise;
     };
     const quiet = (element) => element.muted || element.volume === 0;
-    const mayPlay = (element) => touched || quiet(element);
+    const mayPlay = (element) => touched || (element.localName === "video" && quiet(element));
     const giveUp = (known, name, message) => {
         for (const { failed } of known.waiting.splice(0)) failed(new DOMException(message, name));
     };
@@ -75,44 +81,76 @@
     }
     const rangesOf = (element, which) => {
         const known = films.get(element);
-        return new TimeRanges(films, known?.player ? film.ranges(known.player, which) : []);
+        return new TimeRanges(films, known?.player && !known.fresh ? film.ranges(known.player, which) : []);
     };
 
+    /** Fires an event of an element soon, unless it loads something else before that. */
+    const say = (element, known, name, target = element) => {
+        const { turn } = known;
+        later(() => { if (known.turn === turn) fire(target, name); });
+    };
+    const begin = (element, known, turn) => {
+        if (known.begun || known.turn !== turn) return;
+        known.begun = true;
+        fire(element, "loadstart");
+    };
     /** Takes the next of the files that the page offers. */
     const tryNext = (element, known) => {
-        const choice = known.choices.shift();
+        const { trying } = known;
+        if (trying?.source) say(element, known, "error", trying.source);
+        const choice = known.trying = known.choices.shift();
         if (!choice) {
-            known.error = new MediaError(films, 4, "There's nothing here that Crust can play");
-            Object.assign(known, { broken: true, loading: false, wants: false });
-            giveUp(known, "NotSupportedError", known.error.message);
-            fire(element, "error");
-            return;
+            const message = "There's nothing here that Crust can play";
+            if (!trying?.source) {
+                known.error = new MediaError(films, 4, message);
+                say(element, known, "error");
+            }
+            Object.assign(known, { broken: true, loading: false });
+            return giveUp(known, "NotSupportedError", message);
         }
+        if (choice.source?.type && !element.canPlayType(choice.source.type)) return tryNext(element, known);
         const address = resolve(choice.address);
-        known.address = address;
-        known.loading = true;
+        Object.assign(known, { address, loading: true, network: 2 });
         if (!known.player) return tryNext(element, known);
-        film.act(known.player, "expect", address);
+        film.act(known.player, "expect", address, known.turn);
         film.set(known.player, "autoplay", element.hasAttribute("autoplay") && mayPlay(element));
         const source = sourceAt(address);
         if (source) return openFilm(element, known, source) || tryNext(element, known);
         tell("media", { room: album, player: known.number, url: address });
     };
+    /** Looks for something to load, once the script that is at work has had its say. */
+    const chooseFilm = (element, known) => {
+        const { turn } = known;
+        Object.assign(known, { fresh: true, network: 3 });
+        later(() => {
+            if (known.turn !== turn || known.network !== 3 || known.trying) return;
+            const own = element.getAttribute("src");
+            const sources = own === null ? [...element.querySelectorAll("source")] : [];
+            if (own === null && !sources.length) return void (known.network = 0);
+            known.network = 2;
+            later(() => begin(element, known, turn));
+            known.choices = own !== null
+                ? (own ? [{ address: own }] : [])
+                : sources.filter((source) => source.getAttribute("src")).map((source) => ({ address: source.getAttribute("src"), source }));
+            tryNext(element, known);
+        });
+    };
     const loadFilm = (element) => {
         const known = filmOf(element);
-        giveUp(known, "AbortError", "Something else is loading");
+        const before = element.networkState;
+        // From here on, news of the film that it had is old.
+        known.turn++;
+        if (before === 1 || before === 2) say(element, known, "abort");
         leaveFilm(known);
-        Object.assign(known, { error: null, broken: false, wants: false });
-        const own = element.getAttribute("src");
-        known.choices = own !== null
-            ? (own ? [{ address: own }] : [])
-            : [...element.querySelectorAll("source")].filter((source) => source.getAttribute("src"))
-                .filter((source) => !source.type || element.canPlayType(source.type))
-                .map((source) => ({ address: source.getAttribute("src") }));
+        if (before !== 0) say(element, known, "emptied");
+        giveUp(known, "AbortError", "Something else is loading");
+        if (known.player) film.act(known.player, "leave");
+        playing.delete(element);
+        for (const name of ["play", "pause"]) known.hushed.delete(name);
+        Object.assign(known, { error: null, broken: false, wants: false, loading: false, begun: false, trying: null, choices: [], from: 0 });
         const poster = element.localName === "video" && element.getAttribute("poster");
         if (poster) showPoster(element, known, poster);
-        if (own === null && !known.choices.length && !element.querySelector("source")) return;
-        later(() => tryNext(element, known));
+        chooseFilm(element, known);
     };
     const showPoster = async (element, known, address) => {
         const picture = new Image();
@@ -125,14 +163,29 @@
     };
     /** Loads what's there, if that hasn't happened yet. */
     const prepareFilm = (element) => {
-        if (!films.get(element)?.address && !films.get(element)?.choices.length) loadFilm(element);
-        return filmOf(element);
+        const known = filmOf(element);
+        if (known.fresh && known.network === 0) {
+            const poster = element.localName === "video" && element.getAttribute("poster");
+            if (poster) showPoster(element, known, poster);
+            chooseFilm(element, known);
+        }
+        return known;
     };
 
-    heardFilm = ({ media, event }) => {
+    heardFilm = ({ media, event, turn }) => {
         const element = filmNumbers.get(media)?.deref();
         if (!element) return filmNumbers.delete(media);
         const known = films.get(element);
+        const ofFilm = event !== "volumechange" && event !== "ratechange";
+        if (turn !== undefined && turn !== known.turn && ofFilm) return;
+        // With pieces, only the page knows what arrives. See `source.js`.
+        if (known.source && (event === "progress" || event === "stalled")) return;
+        if (ofFilm) begin(element, known, known.turn);
+        if (event === "loadstart") {
+            known.fresh = false;
+            if (known.from > 0) film.set(known.player, "currentTime", known.from);
+            return;
+        }
         if (event === "broken" || (event === "error" && element.readyState === 0)) {
             // It may be the site's fault, or the file's. The next one may still work.
             if (known.broken) return;
@@ -180,8 +233,11 @@
         set(value) {
             if (!isMedia(this)) return Object.defineProperty(this, name, { value, writable: true, configurable: true, enumerable: true });
             value = check(value);
-            const { player } = filmOf(this);
-            if (player && look(this, name) !== value) film.set(player, name, value);
+            const known = filmOf(this);
+            if (known.fresh && name === "currentTime") return void (known.from = Math.max(value, 0));
+            const { player } = known;
+            // A jump is one even if it leads to where the film already is.
+            if (player && (name === "currentTime" || look(this, name) !== value)) film.set(player, name, value);
         },
     });
     const finite = (value) => {
@@ -207,7 +263,11 @@
     const mediaGetters = {
         paused: (element) => !films.get(element)?.wants && look(element, "paused", true),
         error: (element) => films.get(element)?.error ?? null,
-        networkState: (element) => (films.get(element)?.broken ? 3 : look(element, "networkState", 0)),
+        networkState: (element) => {
+            const known = films.get(element);
+            if (known?.broken) return 3;
+            return known?.fresh ? known.network : look(element, "networkState", 0);
+        },
         buffered: (element) => rangesOf(element, "buffered"),
         seekable: (element) => rangesOf(element, "seekable"),
         played: (element) => rangesOf(element, "played"),
@@ -229,8 +289,8 @@
             if (!this.paused && this.readyState >= 3) return Promise.resolve();
             const started = new Promise((done, failed) => known.waiting.push({ done, failed }));
             playing.add(this);
-            const loading = known.loading || known.choices.length > 0;
-            if (!known.wants && loading) later(() => fire(this, "play"));
+            const loading = known.fresh || known.loading;
+            if (!known.wants && loading) for (const name of ["play", "waiting"]) say(this, known, name);
             known.wants = true;
             if (this.ended) film.set(known.player, "currentTime", 0);
             if (!loading) film.act(known.player, "play");
@@ -239,6 +299,7 @@
         pause() {
             if (!isMedia(this)) return;
             const known = prepareFilm(this);
+            if (known.wants && (known.fresh || known.loading)) for (const name of ["timeupdate", "pause"]) say(this, known, name);
             known.wants = false;
             if (known.player) film.act(known.player, "pause");
             giveUp(known, "AbortError", "It was paused");
@@ -285,13 +346,13 @@
     noticed = (element, key) => {
         noticedFilm(element, key);
         if (!isMedia(element)) return;
-        if (key === "src") loadFilm(element);
+        if (key === "src") element.hasAttribute("src") && loadFilm(element);
         else if (key === "loop" && films.has(element)) film.set(films.get(element).player, "loop", element.hasAttribute("loop"));
         else if (key === "poster") prepareFilm(element);
     };
     const meetFilms = (around) => {
         const all = around.localName ? [around, ...around.querySelectorAll("video,audio")] : [...(around.querySelectorAll?.("video,audio") ?? [])];
-        for (const element of all) if (isMedia(element) && !films.has(element)) prepareFilm(element);
+        for (const element of all) if (isMedia(element)) prepareFilm(element);
     };
     if (!worker) {
         later(() => meetFilms(document));

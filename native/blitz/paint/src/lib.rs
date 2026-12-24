@@ -129,7 +129,7 @@ fn build_custom_widget_scenes(
     // Recurse into sub documents
     let sub_document_node_ids = doc.sub_document_node_ids();
     for node_id in sub_document_node_ids.into_iter() {
-        if let Some(sub_doc) = doc.get_node_mut(node_id).and_then(|node| node.subdoc_mut()) {
+        if let Some(sub_doc) = doc.get_node_to_paint(node_id).and_then(|node| node.subdoc_mut()) {
             let mut inner = sub_doc.inner_mut();
             build_custom_widget_scenes(custom_widget_scenes, &mut inner, render_ctx);
         }
@@ -145,7 +145,7 @@ fn process_custom_widget_node(
 ) -> Option<Scene> {
     use blitz_dom::node::{CustomWidgetStatus, ProxyRenderContext};
 
-    let node = doc.get_node_mut(node_id)?;
+    let node = doc.get_node_to_paint(node_id)?;
     let width = (node.final_layout().size.width as f64 * scale) as u32;
     let height = (node.final_layout().size.height as f64 * scale) as u32;
 

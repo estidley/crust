@@ -473,6 +473,9 @@ pub struct BaseDocument {
     /// Called when sizes or positions may have changed. The document is still in use at that
     /// time, so this can only take note of it.
     pub layout_listener: Option<Box<dyn Fn()>>,
+    /// When it was called last, and whether an animation was going on in the last frame.
+    pub(crate) layout_told: Option<Timestamp>,
+    pub(crate) layout_moved: bool,
     /// Styles of elements inside `display: none`, as long as the document is settled.
     pub(crate) undisplayed_styles: RefCell<HashMap<NodeId, ServoArc<ComputedValues>>>,
 
@@ -680,6 +683,8 @@ impl BaseDocument {
             body_for_page: None,
             layout_is_observed: false,
             layout_listener: None,
+            layout_told: None,
+            layout_moved: false,
             undisplayed_styles: RefCell::default(),
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
@@ -904,6 +909,12 @@ impl BaseDocument {
 
     pub fn get_node_mut(&mut self, node_id: NodeId) -> Option<&mut Node> {
         self.nodes.get_mut(node_id)
+    }
+
+    /// A node, to draw the widget or the document inside it. Unlike [`Self::get_node_mut`], this
+    /// doesn't count as a change of the document: a film would be one for each of its frames.
+    pub fn get_node_to_paint(&mut self, node_id: NodeId) -> Option<&mut Node> {
+        self.nodes.get_mut_for_content(node_id)
     }
 
     /// Returns whether the window containing this document has focus.

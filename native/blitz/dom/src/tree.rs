@@ -113,6 +113,13 @@ impl NodeTree {
         self.map.get_mut(to_key(id))
     }
 
+    /// Get a mutable reference to a node for the sake of the document or the widget inside it.
+    /// Those keep track of their own changes. Nothing that this document's styles and layout
+    /// depend on may be changed through it.
+    pub(crate) fn get_mut_for_content(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.map.get_mut(to_key(id))
+    }
+
     /// Insert a node constructed with knowledge of its own id.
     pub(crate) fn insert_with_key(&mut self, f: impl FnOnce(NodeId) -> Node) -> NodeId {
         self.touch();

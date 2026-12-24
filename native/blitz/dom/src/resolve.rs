@@ -38,6 +38,9 @@ use crate::{
     scrolling::ScrollAnimationState,
 };
 
+/// How often scripts hear that something may have moved while nothing but an animation goes on.
+const LAYOUT_PACE: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl BaseDocument {
     /// Start a new frame at `now` (on the same clock as the document's
     /// [`time_origin`](Self::time_origin)), then restyle and relayout the tree with
@@ -130,7 +133,8 @@ impl BaseDocument {
         }
 
         // Propagate damage flags (from mutation and restyles) up and down the tree
-        self.propagate_damage_flags(root_node_id);
+        let damage = self.propagate_damage_flags(root_node_id);
+        let laid_out = damage.contains(style::selector_parser::RestyleDamage::RELAYOUT);
         timer.record_time("damage");
 
         // Fix up tree for layout (insert anonymous blocks as necessary, etc)
@@ -191,14 +195,28 @@ impl BaseDocument {
         } else {
             self.settle();
         }
-        if self.layout_is_observed
-            && (changed || self.is_animating())
-            && let Some(listener) = &self.layout_listener
-        {
-            listener();
-        }
+        self.tell_about_layout(changed || laid_out);
 
         timer.print_times(&format!("Resolve({}): ", self.id()));
+    }
+
+    /// Lets scripts compare what they observe. Animations that only move things don't get that for
+    /// each frame: it looks at every observed element, and a spinner turns for as long as it's there.
+    fn tell_about_layout(&mut self, changed: bool) {
+        if !self.layout_is_observed {
+            return;
+        }
+        let now = self.frame_time();
+        let is_animating = self.is_animating();
+        let was_just_told = self.layout_told.is_some_and(|told| now - told < LAYOUT_PACE);
+        if changed || (is_animating && !was_just_told) || (!is_animating && self.layout_moved) {
+            self.layout_told = Some(now);
+            if let Some(listener) = &self.layout_listener {
+                listener();
+            }
+        }
+        // The frame in which an animation is over shows where things came to rest.
+        self.layout_moved = is_animating;
     }
 
     /// Styles of the root element can decide whether `<body>` scrolls, without any change to the
@@ -241,7 +259,9 @@ impl BaseDocument {
     fn resolve_sub_documents(&mut self) {
         let mut subdoc_is_animating = false;
         for &node_id in &self.sub_document_nodes {
-            let node = &mut self.nodes[node_id];
+            let Some(node) = self.nodes.get_mut_for_content(node_id) else {
+                continue;
+            };
             let size = node.final_layout().size;
             if let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
                 // Set viewport

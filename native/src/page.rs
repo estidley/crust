@@ -2143,6 +2143,63 @@ mod tests {
     }
 
     #[test]
+    fn animations_dont_make_pages_look_around_in_each_frame() {
+        let calls = |style: &str, frames: u32| {
+            let markup = format!(
+                "<style>@keyframes turn {{ to {{ transform: rotate(1turn) }} }}\
+                 @keyframes grow {{ to {{ width: 300px }} }}\
+                 #it {{ width: 100px; height: 100px; animation: {style} }}</style><div id=it></div>"
+            );
+            let code = "new IntersectionObserver(() => {}).observe(it); new ResizeObserver(() => {}).observe(it)";
+            let mut script = page_with(&markup, code);
+            let told = Rc::new(Cell::new(0));
+            script.inner_mut().layout_listener = Some(Box::new({
+                let told = Rc::clone(&told);
+                move || told.set(told.get() + 1)
+            }));
+            let begun = script.inner().frame_time();
+            for frame in 1..=frames {
+                let now = begun + Duration::from_millis(16) * frame;
+                script.inner_mut().resolve_frame(now);
+            }
+            told.get()
+        };
+        // 960 ms of a spinner.
+        let turning = calls("turn 1s linear infinite", 60);
+        assert!((8..=12).contains(&turning), "{turning}");
+        // Sizes are followed at once.
+        let growing = calls("grow 1s linear infinite", 60);
+        assert!(growing >= 58, "{growing}");
+        // It is over before the next look is due, but the last place counts.
+        let short = calls("turn 50ms linear 1 forwards", 10);
+        assert_eq!(short, 1);
+    }
+
+    #[test]
+    fn frames_in_a_page_dont_count_as_its_changes() {
+        let markup = "<iframe srcdoc='<p>In a frame</p>'></iframe><div id=it>Watched</div>";
+        let mut script = page_with(markup, "new IntersectionObserver(() => {}).observe(it)");
+        let begun = script.inner().frame_time();
+        for frame in 1..=3 {
+            let now = begun + Duration::from_millis(16) * frame;
+            script.inner_mut().resolve_frame(now);
+        }
+        assert!(
+            asked(
+                &mut script,
+                "document.querySelector('iframe').contentDocument !== null"
+            )
+            .contains("true")
+        );
+        script
+            .inner_mut()
+            .resolve_frame(begun + Duration::from_millis(64));
+        let before = script.inner().changes();
+        script.eval("it.getBoundingClientRect()");
+        assert_eq!(script.inner().changes(), before);
+    }
+
+    #[test]
     fn pages_hear_how_much_idle_time_is_left() {
         let said = after_frames(
             "<body></body>",

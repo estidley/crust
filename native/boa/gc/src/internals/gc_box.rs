@@ -44,11 +44,6 @@ impl<T: Trace + ?Sized> GcBox<T> {
         self.header.dec_ref_count();
     }
 
-    #[inline]
-    pub(crate) fn inc_non_root_count(&self) {
-        self.header.inc_non_root_count();
-    }
-
     pub(crate) fn reset_non_root_count(&self) {
         self.header.reset_non_root_count();
     }

@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque},
     hash::{BuildHasher, Hash},
     marker::PhantomData,
+    mem,
     num::{
         NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8,
         NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
@@ -15,24 +16,27 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use crate::GcErasedPointer;
+use crate::{
+    GcErasedPointer,
+    ahead::{self, AHEAD},
+};
 
 /// A queue used to trace [`crate::Gc<T>`] non-recursively.
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct Tracer {
-    queue: VecDeque<GcErasedPointer>,
+    queue: Vec<GcErasedPointer>,
 }
 
 impl Tracer {
     pub(crate) fn new() -> Self {
         Self {
-            queue: VecDeque::default(),
+            queue: Vec::new(),
         }
     }
 
     pub(crate) fn enqueue(&mut self, node: GcErasedPointer) {
-        self.queue.push_back(node);
+        self.queue.push(node);
     }
 
     /// Traces through all the queued nodes until the queue is empty.
@@ -41,7 +45,24 @@ impl Tracer {
     ///
     /// All the pointers inside of the queue must point to valid memory.
     pub(crate) unsafe fn trace_until_empty(&mut self) {
-        while let Some(node) = self.queue.pop_front() {
+        // The next ones, which are being loaded meanwhile.
+        let mut coming = [None; AHEAD];
+        let mut count = 0;
+        let mut index = 0;
+        loop {
+            let next = self.queue.pop();
+            if let Some(next) = next {
+                ahead::fetch(next);
+                count += 1;
+            } else if count == 0 {
+                break;
+            }
+            index = (index + 1) % AHEAD;
+            let Some(node) = mem::replace(&mut coming[index], next) else {
+                continue;
+            };
+            count -= 1;
+
             let node_ref = unsafe { node.as_ref() };
             if node_ref.is_marked() {
                 continue;

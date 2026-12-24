@@ -17,13 +17,15 @@
 
 extern crate self as boa_gc;
 
+mod ahead;
 mod cell;
 mod pointers;
 mod trace;
 
 pub(crate) mod internals;
 
-use internals::{EphemeronBox, ErasedEphemeronBox, ErasedWeakMapBox, WeakMapBox};
+use ahead::AHEAD;
+use internals::{EphemeronBox, ErasedEphemeronBox, ErasedWeakMapBox, GcHeader, WeakMapBox};
 use pointers::{NonTraceable, RawWeakMap};
 use std::{
     cell::{Cell, RefCell},
@@ -54,8 +56,6 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
 struct GcConfig {
     /// The threshold at which the garbage collector will trigger a collection.
     threshold: usize,
-    /// The percentage of used space at which the garbage collector will trigger a collection.
-    used_space_percentage: usize,
 }
 
 // Setting the defaults to an arbitrary value currently.
@@ -67,7 +67,6 @@ impl Default for GcConfig {
             // The nursery size for V8 is ~1-16MB and SM can be up to 16MB. A collection looks at
             // everything that is alive, so a small threshold costs more time than it saves memory.
             threshold: 8 * 1_048_576,
-            used_space_percentage: 50,
         }
     }
 }
@@ -192,31 +191,26 @@ impl Allocator {
         if gc.runtime.bytes_allocated > gc.config.threshold {
             Collector::collect(gc);
 
-            // Post collection check
-            // If the allocated bytes are still above the threshold, increase the threshold.
-            if gc.runtime.bytes_allocated
-                > gc.config.threshold / 100 * gc.config.used_space_percentage
-            {
-                gc.config.threshold =
-                    gc.runtime.bytes_allocated / gc.config.used_space_percentage * 100;
-            }
+            // How much may come before the next collection. A small heap may grow to three times its
+            // size, because pages that are loading keep most of what they make.
+            const SMALL: usize = 48 * 1_048_576;
+            let kept = gc.runtime.bytes_allocated;
+            let room = kept + kept.min(SMALL);
+            gc.config.threshold = gc.config.threshold.max(kept + room);
         }
     }
 }
 
-struct Unreachables {
-    strong: Vec<GcErasedPointer>,
-    weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
-}
-
-/// This collector currently functions in four main phases
+/// This collector currently functions in three main phases
 ///
-/// Mark -> Finalize -> Mark -> Sweep
+/// Mark -> Finalize -> Sweep
 ///
 /// 1. Mark nodes as reachable.
 /// 2. Finalize the unreachable nodes.
-/// 3. Mark again because `Finalize::finalize` can potentially resurrect dead nodes.
-/// 4. Sweep and drop all dead nodes.
+/// 3. Sweep and drop all dead nodes.
+///
+/// `Finalize::finalize` must not make dead nodes reachable again. Nothing in this engine does,
+/// and looking for such nodes takes as long as the first phase. Debug builds check it.
 ///
 /// A better approach in a more concurrent structure may be to reorder.
 ///
@@ -232,19 +226,23 @@ impl Collector {
 
         let mut tracer = Tracer::new();
 
-        let unreachables = Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+        let dead_weaks = Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
 
         assert!(tracer.is_empty(), "The queue should be empty");
 
-        // Only finalize if there are any unreachable nodes.
-        if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
-            // Finalize all the unreachable nodes.
-            // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
-            unsafe { Self::finalize(unreachables) };
+        // SAFETY: All pointers are valid, since we won't deallocate until `Self::sweep`.
+        unsafe { Self::finalize(&gc.strongs, dead_weaks) };
 
-            // Reuse the tracer's already allocated capacity.
-            let _final_unreachables =
-                Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+        #[cfg(debug_assertions)]
+        {
+            let marked = |strongs: &[GcErasedPointer]| {
+                // SAFETY: As above.
+                let marked = strongs.iter().filter(|n| unsafe { n.as_ref() }.is_marked());
+                marked.count()
+            };
+            let before = marked(&gc.strongs);
+            Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+            assert_eq!(before, marked(&gc.strongs), "a finalizer resurrected a node");
         }
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.
@@ -284,62 +282,54 @@ impl Collector {
     fn trace_non_roots(gc: &BoaGc) {
         // Count all the handles located in GC heap.
         // Then, we can find whether there is a reference from other places, and they are the roots.
-        for node in &gc.strongs {
+        ahead::each(&gc.strongs, |node| {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let trace_non_roots_fn = unsafe { node.as_ref() }.trace_non_roots_fn();
 
             // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
             unsafe {
-                trace_non_roots_fn(*node);
+                trace_non_roots_fn(node);
             }
-        }
+        });
 
-        for eph in &gc.weaks {
+        ahead::each(&gc.weaks, |eph| {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let eph_ref = unsafe { eph.as_ref() };
             eph_ref.trace_non_roots();
-        }
+        });
+
+        ahead::finish(GcHeader::inc_non_root_count);
     }
 
-    /// Walk the heap and mark any nodes deemed reachable
+    /// Walk the heap and mark any nodes deemed reachable. Returns the ephemerons that are
+    /// unreachable or whose key is dead.
     fn mark_heap(
         tracer: &mut Tracer,
         strongs: &[GcErasedPointer],
         weaks: &[EphemeronPointer],
         weak_maps: &[ErasedWeakMapBoxPointer],
-    ) -> Unreachables {
+    ) -> Vec<EphemeronPointer> {
         // Walk the list, tracing and marking the nodes
-        let mut strong_dead = Vec::new();
         let mut pending_ephemerons = Vec::new();
 
         // === Preliminary mark phase ===
         //
-        // 0. Get the naive list of possibly dead nodes.
-        for node in strongs {
+        // 0. Trace everything that has roots.
+        ahead::each(strongs, |node| {
             // SAFETY: node must be valid as this phase cannot drop any node.
-            let node_ref = unsafe { node.as_ref() };
-            if node_ref.is_rooted() {
-                tracer.enqueue(*node);
-
-                // SAFETY: all nodes must be valid as this phase cannot drop any node.
-                unsafe {
-                    tracer.trace_until_empty();
-                }
-            } else if !node_ref.is_marked() {
-                strong_dead.push(*node);
+            if unsafe { node.as_ref() }.is_rooted() {
+                tracer.enqueue(node);
             }
+        });
+
+        // SAFETY: all nodes must be valid as this phase cannot drop any node.
+        unsafe {
+            tracer.trace_until_empty();
         }
 
         // 0.1. Early return if there are no ephemerons in the GC
         if weaks.is_empty() {
-            strong_dead.retain_mut(|node| {
-                // SAFETY: node must be valid as this phase cannot drop any node.
-                unsafe { !node.as_ref().is_marked() }
-            });
-            return Unreachables {
-                strong: strong_dead,
-                weak: Vec::new(),
-            };
+            return Vec::new();
         }
 
         // === Weak mark phase ===
@@ -348,7 +338,7 @@ impl Collector {
         // 1. Get the naive list of ephemerons that are supposedly dead or their key is dead and
         // trace all the ephemerons that have roots and their keys are live. Also remove from
         // this list the ephemerons that are marked but their value is dead.
-        for eph in weaks {
+        ahead::each(weaks, |eph| {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let eph_ref = unsafe { eph.as_ref() };
             let header = eph_ref.header();
@@ -357,14 +347,14 @@ impl Collector {
             }
             // SAFETY: the garbage collector ensures `eph_ref` always points to valid data.
             if unsafe { !eph_ref.trace(tracer) } {
-                pending_ephemerons.push(*eph);
+                pending_ephemerons.push(eph);
             }
 
             // SAFETY: all nodes must be valid as this phase cannot drop any node.
             unsafe {
                 tracer.trace_until_empty();
             }
-        }
+        });
 
         // 2. Trace all the weak pointers in the live weak maps to make sure they do not get swept.
         for w in weak_maps {
@@ -407,35 +397,31 @@ impl Collector {
         }
 
         // 4. The remaining list should contain the ephemerons that are either unreachable or its key
-        // is dead. Cleanup the strong pointers since this procedure could have marked some more strong
-        // pointers.
-        strong_dead.retain_mut(|node| {
-            // SAFETY: node must be valid as this phase cannot drop any node.
-            unsafe { !node.as_ref().is_marked() }
-        });
-
-        Unreachables {
-            strong: strong_dead,
-            weak: pending_ephemerons,
-        }
+        // is dead.
+        pending_ephemerons
     }
 
     /// # Safety
     ///
-    /// Passing a `strong` or a `weak` vec with invalid pointers will result in Undefined Behaviour.
-    unsafe fn finalize(unreachables: Unreachables) {
-        for node in unreachables.strong {
-            // SAFETY: The caller must ensure all pointers inside `unreachables.strong` are valid.
+    /// Passing lists with invalid pointers will result in Undefined Behaviour.
+    unsafe fn finalize(strongs: &[GcErasedPointer], dead_weaks: Vec<EphemeronPointer>) {
+        ahead::each(strongs, |node| {
+            // SAFETY: The caller must ensure all pointers inside `strongs` are valid.
             let node_ref = unsafe { node.as_ref() };
+            if node_ref.is_marked() {
+                return;
+            }
             let run_finalizer_fn = node_ref.run_finalizer_fn();
 
             // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
             unsafe {
                 run_finalizer_fn(node);
             }
-        }
-        for node in unreachables.weak {
-            // SAFETY: The caller must ensure all pointers inside `unreachables.weak` are valid.
+        });
+        ahead::finish(GcHeader::dec_ref_count);
+
+        for node in dead_weaks {
+            // SAFETY: The caller must ensure all pointers inside `dead_weaks` are valid.
             let node = unsafe { node.as_ref() };
             node.finalize_and_clear();
         }
@@ -454,14 +440,22 @@ impl Collector {
     ) {
         let _guard = DropGuard::new();
 
-        strong.retain(|node| {
+        // Taken out, so that nothing is dropped twice if dropping something panics.
+        let mut nodes = mem::take(strong);
+        let mut kept = 0;
+        for index in 0..nodes.len() {
+            if let Some(next) = nodes.get(index + AHEAD) {
+                ahead::fetch(*next);
+            }
+            let node = nodes[index];
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
             let node_ref = unsafe { node.as_ref() };
             if node_ref.is_marked() {
                 node_ref.header.unmark();
                 node_ref.reset_non_root_count();
 
-                true
+                nodes[kept] = node;
+                kept += 1;
             } else {
                 // SAFETY: The algorithm ensures only unmarked/unreachable pointers are dropped.
                 // The caller must ensure all pointers were allocated by `Box::into_raw(Box::new(..))`.
@@ -471,12 +465,12 @@ impl Collector {
 
                 // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
                 unsafe {
-                    drop_fn(*node);
+                    drop_fn(node);
                 }
-
-                false
             }
-        });
+        }
+        nodes.truncate(kept);
+        *strong = nodes;
 
         weak.retain(|eph| {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.

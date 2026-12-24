@@ -1,6 +1,6 @@
 use crate::{
-    Allocator, Ephemeron, GcErasedPointer, Tracer, WeakGc, custom_trace, finalizer_safe,
-    internals::{EphemeronBox, GcBox, VTable},
+    Allocator, Ephemeron, GcErasedPointer, Tracer, WeakGc, ahead, custom_trace, finalizer_safe,
+    internals::{EphemeronBox, GcBox, GcHeader, VTable},
     trace::{Finalize, Trace},
 };
 use std::{
@@ -311,6 +311,11 @@ impl<T: Trace + ?Sized> Gc<T> {
         self.inner_ptr
     }
 
+    /// The header comes first in every box.
+    fn header(&self) -> NonNull<GcHeader> {
+        self.inner_ptr.cast()
+    }
+
     fn inner(&self) -> &GcBox<T> {
         // SAFETY: Please see Gc::inner_ptr()
         unsafe { self.inner_ptr().as_ref() }
@@ -335,11 +340,17 @@ unsafe impl<T: Trace + ?Sized> Trace for Gc<T> {
     }
 
     unsafe fn trace_non_roots(&self) {
-        self.inner().inc_non_root_count();
+        // SAFETY: Nothing is dropped before the collector calls `ahead::finish`, and it only
+        // counts these until then.
+        unsafe { ahead::change_later(self.header(), GcHeader::inc_non_root_count) };
     }
 
     fn run_finalizer(&self) {
-        Finalize::finalize(self);
+        // This is `Finalize::finalize`, a little later.
+        //
+        // SAFETY: Nothing is dropped before the collector calls `ahead::finish`, and only
+        // finalizers run until then.
+        unsafe { ahead::change_later(self.header(), GcHeader::dec_ref_count) };
     }
 }
 

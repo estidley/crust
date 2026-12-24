@@ -188,7 +188,21 @@ fn create_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate().create_element(qual_name(&tag), Vec::new())
     };
-    Ok(node_wrapper(&ctx, node_id, context).into())
+    let element = node_wrapper(&ctx, node_id, context);
+    // What the page's own code used to do in a wrapper around `createElement`:
+    // note a `<base>`, and start a custom element. Neither costs anything on
+    // the usual path, where the tag isn't `base` and no custom element is defined.
+    let maker = {
+        let mut state = ctx.state.borrow_mut();
+        if tag == "base" {
+            state.made_base = true;
+        }
+        state.element_maker.clone()
+    };
+    if let Some(maker) = maker {
+        maker.call(&JsValue::undefined(), &[element.clone().into()], context)?;
+    }
+    Ok(element.into())
 }
 
 fn create_element_ns(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

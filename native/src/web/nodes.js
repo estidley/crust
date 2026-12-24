@@ -258,13 +258,9 @@
         takeRecords() { return this.#records.splice(0); }
     });
     if (missing("customElements")) {
-        const create = document.createElement;
-        documentProto.createElement = function (name, options) {
-            if (String(name).toLowerCase() === "base") hasBaseElement = true;
-            const element = create.call(this, name, options);
-            if (definitions.size) upgrade(element);
-            return element;
-        };
+        // The engine's own `createElement` notes a `<base>` and tells
+        // `trees.makesElements` about each element once a custom element is
+        // defined, so `createElement` stays as fast as the engine's own.
         const HTMLElement = function HTMLElement() {
             const type = new.target;
             const name = names.get(type);
@@ -282,6 +278,7 @@
             define(name, type) {
                 if (definitions.has(name) || names.has(type)) throw new DOMException(`${name} is already defined`, "NotSupportedError");
                 definitions.set(name, { type, watched: [...(type.observedAttributes ?? [])] });
+                trees.makesElements(upgrade);
                 trackChanges();
                 names.set(type, name);
                 for (const element of trees.components(document, name)) {

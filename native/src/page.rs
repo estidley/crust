@@ -2322,6 +2322,73 @@ mod tests {
     }
 
     #[test]
+    fn created_elements_keep_their_kind_without_the_wrapper() {
+        let markup = "<body><base id='b'><p id='p'>x</p>";
+        let code = "
+            var log = [];
+            const kind = (e) => e.constructor.name;
+            log.push(kind(document.createElement('span')), kind(document.createElement('SPAN')));
+            log.push(kind(document.createElement('script')), 'async' in document.createElement('script'), 'async' in document.createElement('p'));
+            log.push(kind(document.createElement('x-y')), kind(document.createElement('unknown')), kind(document.createElement('template')));
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            log.push(kind(svg), kind(circle), svg.namespaceURI === circle.namespaceURI);
+            log.push(kind(document.createElementNS('http://www.w3.org/1999/xhtml', 'div')));
+            log.push(document.createElement('div') instanceof HTMLDivElement, document.createElement('Div').localName);
+            let started = 0;
+            customElements.define('x-made', class extends HTMLElement {
+                constructor() { super(); started++; }
+            });
+            const made = document.createElement('x-made');
+            log.push(started, made instanceof customElements.get('x-made'));
+            const later = document.createElement('X-MADE');
+            log.push(started, later.localName);
+            const before = document.createElement('x-late');
+            customElements.define('x-late', class extends HTMLElement { constructor() { super(); started += 10; } });
+            log.push(started, before instanceof customElements.get('x-late'));
+            const nsMade = document.createElementNS('http://www.w3.org/1999/xhtml', 'x-made');
+            log.push(started, nsMade.localName);
+            try { document.createElement(); log.push('no error'); } catch (error) { log.push(error.name); }
+            log.push(document.createElement('base') instanceof HTMLBaseElement);
+        ";
+        let log = asked(&mut page_with(markup, code), "log.join('|')");
+        let wanted = "HTMLSpanElement|HTMLSpanElement|HTMLScriptElement|true|false|HTMLElement|HTMLUnknownElement|HTMLTemplateElement|SVGSVGElement|SVGGraphicsElement|true|HTMLDivElement|true|div|1|true|2|x-made|2|false|2|x-made|no error|true";
+        assert!(log.contains(wanted), "{log}");
+    }
+
+    #[test]
+    fn a_base_made_by_script_still_changes_what_addresses_are_relative_to() {
+        static TOOLS: std::sync::Once = std::sync::Once::new();
+        TOOLS.call_once(crate::tools::give_to_pages);
+        let light = blitz_traits::shell::ColorScheme::Light;
+        // The page needs an address that can be a base, which about:blank isn't.
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, light)),
+            base_url: Some("https://example.com/dir/page".into()),
+            ..DocumentConfig::default()
+        };
+        let markup = "<head></head><body><img id='i' src='pic.png'>";
+        let mut script = ScriptDocument::from_markup(markup, config);
+        let about = json!({ "saved": {}, "web": true, "deliverToken": "x" });
+        prepare(&mut script, &about, MOST_LOOPS);
+        script.eval(
+            "
+            var log = [];
+            const picture = document.getElementById('i');
+            log.push(document.baseURI, picture.src);
+            const base = document.createElement('base');
+            base.setAttribute('href', 'https://example.com/other/');
+            document.head.append(base);
+            log.push(document.baseURI, picture.src);
+            ",
+        );
+        assert!(script.take_js_errors().is_empty());
+        let log = asked(&mut script, "log.join('|')");
+        let wanted = "https://example.com/dir/page|https://example.com/dir/pic.png|https://example.com/other/|https://example.com/other/pic.png";
+        assert!(log.contains(wanted), "{log}");
+    }
+
+    #[test]
     fn word_lists_and_tables_work_like_the_standards_say() {
         for code in [
             "(b.className = ' a  b a ', [...b.classList].join() + b.classList.length + b.classList[1] + b.classList[2]) === 'a,b2bundefined'",

@@ -117,7 +117,7 @@
     const resolveWith = (address, base) => {
         try { return new URL(address, base).href; } catch { return address; }
     };
-    const resolve = (address) => resolveWith(address, hasBaseElement ? document.baseURI : here.href);
+    const resolve = (address) => resolveWith(address, hasBaseElement || trees.madeBase() ? document.baseURI : here.href);
     const mirror = (property, { attribute = property.toLowerCase(), read, write = String } = {}) => extend(elementProto, {
         get [property]() { return read ? read(this.getAttribute(attribute), this) : this.getAttribute(attribute) ?? ""; },
         set [property](value) {
@@ -258,7 +258,7 @@
             return siblings.indexOf(mine[depth]) < siblings.indexOf(its[depth]) ? 4 : 2;
         },
         get baseURI() {
-            if (!hasBaseElement) return here.href;
+            if (!hasBaseElement && !trees.madeBase()) return here.href;
             const base = (document.head?.querySelector("base[href]") ?? document.querySelector("base[href]"))?.getAttribute("href");
             return base ? new URL(base, here.href).href : here.href;
         },

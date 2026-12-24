@@ -270,6 +270,11 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       use checks that no prototype on the way changed. `remembered_properties_follow_every_change` in
       `src/page.rs` compares it with code that remembers nothing. *Claude*
 - [ ] **Next for speed:** the wrappers in `src/web` around `createElement` and `appendChild`. *Claude*
+- [ ] `document.createElement` is the engine's own again: it notes a `<base>` and starts custom elements
+      itself, instead of through a wrapper in `src/web/nodes.js`. In 12 pairs of runs in turns against
+      `230e6fd` (quick builds), dom took 9.5 ms (12 before), faster in 10 of 12 pairs, and the script test
+      71.5 (74.5), faster in 7, the same in 1. The 12 `compare.py` pages give the same answers as before.
+      Next for dom: the wrappers around `appendChild` and the other ways of adding nodes. *Grok*
 - [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
       takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
       takes as long as before. Next to Chrome, 15 rounds: window 82 ms (Chrome 261), first

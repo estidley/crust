@@ -131,6 +131,12 @@ pub(crate) struct RuntimeState {
     pub base_url: Option<Url>,
     /// Fetcher backing `fetch()` (shared with `<script src>` and module loading)
     pub fetcher: Option<Rc<RefCell<Box<dyn ScriptFetcher>>>>,
+    /// Set once `document.createElement` has made a `<base>`
+    /// (see `madeBase` in `dom/shadow.rs`).
+    pub made_base: bool,
+    /// Told about each element `document.createElement` makes, once a page has
+    /// defined custom elements (see `makesElements` in `dom/shadow.rs`).
+    pub element_maker: Option<JsObject>,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between

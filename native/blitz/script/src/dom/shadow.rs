@@ -27,6 +27,8 @@ pub(crate) fn register(context: &mut Context) {
         ("adopt", 2, adopt),
         ("origin", 1, origin),
         ("kinds", 1, kinds),
+        ("madeBase", 0, made_base),
+        ("makesElements", 1, makes_elements),
     ];
     let mut object = ObjectInitializer::new(context);
     for (name, length, body) in functions {
@@ -237,5 +239,25 @@ fn adopt(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVal
     let mut doc = ctx.doc.borrow_mut();
     let root_id = root_id.filter(|&id| doc.get_node(id).is_some_and(Node::is_shadow_root));
     doc.adopt_sheets(root_id, owners);
+    Ok(JsValue::undefined())
+}
+
+/// Whether `document.createElement` has made a `<base>`, which may change
+/// what addresses on the page are relative to.
+fn made_base(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let made = ctx.state.borrow().made_base;
+    Ok(made.into())
+}
+
+/// Keeps the function that hears about each element `document.createElement`
+/// makes, so that custom elements can start as soon as they are made.
+fn makes_elements(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let maker = args
+        .first()
+        .and_then(JsValue::as_object)
+        .filter(|object| object.is_callable());
+    let ctx = dom_ctx(context)?;
+    ctx.state.borrow_mut().element_maker = maker;
     Ok(JsValue::undefined())
 }

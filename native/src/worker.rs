@@ -1,7 +1,7 @@
 //! Runs the scripts that pages start in the background, each on a thread of its own.
 
 use crate::bridge::{Mailbox, Postman, Wish};
-use crate::net::{Net, Parts, Scripts};
+use crate::net::{Arrivals, Net, Parts, Scripts};
 use crate::page::{deliver, json_for_js, new_deliver_token, prepare_worker};
 use blitz_dom::{Document, DocumentConfig, FontContext};
 use blitz_traits::net::Url;
@@ -99,12 +99,12 @@ fn run(
     } = job;
     let web = matches!(url.scheme(), "http" | "https");
     let site = web.then(|| url.origin().ascii_serialization());
-    let mut ready = HashMap::new();
+    let ready = Arc::new(Arrivals::default());
     let code = match code {
         Some(code) if module => {
             // Its own name, so that the page's address doesn't stand for two things.
             url.set_fragment(Some("worker"));
-            ready.insert(url.clone(), code);
+            Arc::clone(&ready).arrive(url.clone(), Some(code), true, || {});
             String::new()
         }
         Some(code) => code,
@@ -129,7 +129,7 @@ fn run(
     let scripts = Scripts {
         net: Arc::clone(net),
         page: url.clone(),
-        ready: RefCell::new(ready),
+        ready,
         current: RefCell::default(),
         names: HashMap::new(),
     };

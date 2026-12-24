@@ -125,7 +125,7 @@ pub mod prelude {
         module::{IntoJsModule, Module},
         native_function::NativeFunction,
         object::{JsData, JsObject, NativeObject},
-        script::Script,
+        script::{ParsedScript, Script},
         string::{JsStr, JsString},
         symbol::JsSymbol,
         value::{JsValue, JsVariant, js_object, js_value},

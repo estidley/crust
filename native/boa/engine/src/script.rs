@@ -9,14 +9,16 @@
 //! [script]: https://tc39.es/ecma262/#sec-script-records
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use rustc_hash::FxHashMap;
 
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
+use boa_interner::Interner;
 use boa_parser::{Parser, Source, source::ReadChar};
 
 use crate::{
-    Context, HostDefined, JsResult, JsString, JsValue, Module, SpannedSourceText,
+    Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
     bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
     environments::EnvironmentStack,
     js_string,
@@ -33,6 +35,40 @@ pub struct Script {
     inner: Gc<Inner>,
 }
 
+/// A script that was read, but doesn't belong to a context yet.
+///
+/// Reading a large script takes longer than everything else that has to happen before it can
+/// run, and it needs nothing from the context. So another thread can do it.
+#[derive(Debug)]
+pub struct ParsedScript {
+    script: boa_ast::Script,
+    source: boa_ast::SourceText,
+    interner: Interner,
+}
+
+// SAFETY: `parse` made all of it, the names and scopes inside have no owners outside of it, and
+// parsing leaves nothing behind in the thread. So it goes to another thread as a whole.
+unsafe impl Send for ParsedScript {}
+
+impl ParsedScript {
+    /// Reads a script that isn't strict from outside. Returns `None` if there is an error in it,
+    /// which [`Script::parse`] can explain.
+    #[must_use]
+    pub fn parse(code: &str) -> Option<Self> {
+        // Contexts count up from zero.
+        static NEXT: AtomicU32 = AtomicU32::new(1 << 31);
+        let mut interner = Interner::default();
+        let mut parser = Parser::new(Source::from_bytes(code));
+        parser.set_identifier(NEXT.fetch_add(1, Ordering::Relaxed));
+        let (script, source) = parser.parse_script_alone(&mut interner).ok()?;
+        Some(Self {
+            script,
+            source,
+            interner,
+        })
+    }
+}
+
 impl std::fmt::Debug for Script {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Script")
@@ -45,7 +81,12 @@ impl std::fmt::Debug for Script {
 
 #[derive(Trace, Debug, Finalize)]
 enum ScriptPhase {
-    Ast(#[unsafe_ignore_trace] boa_ast::Script),
+    Ast(
+        #[unsafe_ignore_trace] boa_ast::Script,
+        /// The names in it, if they aren't in the context's interner.
+        #[unsafe_ignore_trace]
+        Option<Interner>,
+    ),
     Codeblock(Gc<CodeBlock>),
 }
 
@@ -106,7 +147,7 @@ impl Script {
         Ok(Self {
             inner: Gc::new(Inner {
                 realm: realm.unwrap_or_else(|| context.realm().clone()),
-                phase: GcRefCell::new(ScriptPhase::Ast(code)),
+                phase: GcRefCell::new(ScriptPhase::Ast(code, None)),
                 source_text,
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
@@ -115,15 +156,66 @@ impl Script {
         })
     }
 
+    /// Makes a script of what another thread may have read.
+    ///
+    /// # Errors
+    ///
+    /// Some mistakes in scripts only show together with the ones that ran before.
+    pub fn from_parsed(parsed: ParsedScript, context: &mut Context) -> JsResult<Self> {
+        let ParsedScript {
+            script: mut code,
+            source,
+            interner,
+        } = parsed;
+        let scope = context.realm().scope().clone();
+        let own = std::mem::replace(context.interner_mut(), interner);
+        let fits = code.analyze_scope(&scope, context.interner());
+        if fits.is_ok() && !context.optimizer_options().is_empty() {
+            context.optimize_statement_list(code.statements_mut());
+        }
+        let interner = std::mem::replace(context.interner_mut(), own);
+        if let Err(reason) = fits {
+            return Err(JsNativeError::syntax().with_message(reason).into());
+        }
+        Ok(Self {
+            inner: Gc::new(Inner {
+                realm: context.realm().clone(),
+                phase: GcRefCell::new(ScriptPhase::Ast(code, Some(interner))),
+                source_text: SourceText::new(source),
+                loaded_modules: GcRefCell::default(),
+                host_defined: HostDefined::default(),
+                path: None,
+            }),
+        })
+    }
+
     /// Compiles the codeblock of this script.
     ///
     /// This is a no-op if this has been called previously.
     pub fn codeblock(&self, context: &mut Context) -> JsResult<Gc<CodeBlock>> {
+        let interner = match &mut *self.inner.phase.borrow_mut() {
+            ScriptPhase::Ast(_, interner) => interner.take(),
+            ScriptPhase::Codeblock(_) => None,
+        };
+        let Some(interner) = interner else {
+            return self.compile(context);
+        };
+        let own = std::mem::replace(context.interner_mut(), interner);
+        let compiled = self.compile(context);
+        let interner = std::mem::replace(context.interner_mut(), own);
+        if let ScriptPhase::Ast(_, place) = &mut *self.inner.phase.borrow_mut() {
+            // It didn't work, and could be tried again.
+            *place = Some(interner);
+        }
+        compiled
+    }
+
+    fn compile(&self, context: &mut Context) -> JsResult<Gc<CodeBlock>> {
         let cb = {
             let phase = self.inner.phase.borrow();
             let source = match &*phase {
                 ScriptPhase::Codeblock(codeblock) => return Ok(codeblock.clone()),
-                ScriptPhase::Ast(source) => source,
+                ScriptPhase::Ast(source, _) => source,
             };
 
             let mut annex_b_function_names = Vec::new();

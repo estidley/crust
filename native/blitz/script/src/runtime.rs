@@ -178,6 +178,17 @@ impl ScriptRuntime {
         self.run_jobs(description);
     }
 
+    /// Runs a script that was already read, then drains the microtask queue.
+    pub fn eval_parsed(&mut self, script: boa_engine::script::ParsedScript, description: &str) {
+        let context = &mut self.context;
+        let done = boa_engine::Script::from_parsed(script, context)
+            .and_then(|script| script.evaluate(context));
+        if let Err(error) = done {
+            report_js_error(&self.ctx, &mut self.context, description, &error);
+        }
+        self.run_jobs(description);
+    }
+
     /// Calls a global function, then drains the microtask queue. Unlike with [`Self::eval`],
     /// nothing has to be parsed.
     pub fn call(&mut self, name: &str, args: &[serde_json::Value]) {

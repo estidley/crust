@@ -21,7 +21,7 @@ use blitz_traits::events::{
 use blitz_traits::net::{Request, Url};
 use blitz_traits::shell::{ClipboardError, ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
-use blitz_vibey_script::Slice;
+use blitz_vibey_script::{ScriptStep, Slice};
 use dioxus_native::SubDocumentAttr;
 use dioxus_native::prelude::{Code, Key, Location, Modifiers};
 use dioxus_native::winit::cursor::CursorIcon;
@@ -626,7 +626,9 @@ impl Runner {
         for message in heard {
             self.hear(message);
         }
-        if self.page.poll(Some(Context::from_waker(&self.waker))) {
+        // Timers and answers come after the scripts that are there, like when a page loads at once.
+        let first = self.page.run_first_scripts();
+        if first == ScriptStep::Ran || self.page.poll(Some(Context::from_waker(&self.waker))) {
             busy = true;
             self.shared.dirty.store(true, Ordering::SeqCst);
         }
@@ -799,12 +801,15 @@ impl Runner {
         if !self.shown {
             return true;
         }
-        if !self.painted
-            && self.page.inner().has_pending_critical_resources()
-            && self.started.elapsed() < PATIENCE
-        {
+        if !self.painted && self.started.elapsed() < PATIENCE {
             // Without its styles it would only be ugly for a moment.
-            return true;
+            if self.page.inner().has_pending_critical_resources() {
+                return true;
+            }
+            if !self.page.may_be_shown() {
+                self.shared.dirty.store(true, Ordering::SeqCst);
+                return false;
+            }
         }
         let scale = self.view.scale_f64();
         let picture = {
@@ -960,10 +965,11 @@ fn live(
     let life = catch_unwind(AssertUnwindSafe(|| {
         let view = around.view.clone();
         let shell = Arc::new(PageShell(Arc::clone(&shared)));
-        let (mut page, facts) = Handle::current().block_on(page::open(start, around, shell));
+        let (mut page, mut facts) = Handle::current().block_on(page::open(start, around, shell));
         if tell.is_none() {
             page.attached();
         }
+        page.wake_with(&waker);
         let mut runner = Runner {
             page,
             ears: Rc::clone(&ears),
@@ -988,6 +994,11 @@ fn live(
             }
         }
         if let Some(tell) = tell.take() {
+            if facts.worked {
+                // Its first scripts may have changed them.
+                runner.page.title().clone_into(&mut facts.title);
+                facts.icon = runner.page.icon();
+            }
             // It fails when somebody has gone on to another page.
             let _ = tell.send(facts);
         }

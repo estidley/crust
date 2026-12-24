@@ -1,5 +1,15 @@
 # Changes
 
+## v0.1.7
+
+- Pages appear before all of their scripts have run. Only scripts in the head hold up the first
+  picture, like in Chrome. YouTube's first picture came after 1.5 seconds instead of 4 to 7.
+- Scripts run in the order of browsers: `defer` and modules after the page is there, `async` when
+  they arrive, and one late script no longer holds up the ones that don't have to wait for it.
+  Scripts with `nomodule`, meant for browsers from before 2018, are left out.
+- Large scripts are read on other processor cores, while the page goes on.
+- `new` on a class is cheaper: constructors that don't need a scope of their own don't get one.
+
 ## v0.1.6
 
 - Headers and side bars with `position: sticky` stay in view while the page scrolls, also inside

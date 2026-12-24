@@ -2,7 +2,9 @@
 
 use crate::bridge::{Mail, Mailbox, Wish};
 use crate::internal;
-use crate::net::{Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web, same_site};
+use crate::net::{
+    Arrivals, Code, Failure, Net, Parts, Reply, Scripts, USER_AGENT, is_html, is_web, same_site,
+};
 use crate::pane::PageShell;
 use crate::pane::Remote;
 use crate::settings::Store;
@@ -18,7 +20,7 @@ use blitz_traits::navigation::{NavigationOptions, NavigationProvider, Navigation
 use blitz_traits::net::{Body, Method, Request, Url};
 use blitz_traits::shell::{ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
-use blitz_vibey_script::{ScriptDocument, Slice};
+use blitz_vibey_script::{ExternalScript, ScriptDocument, ScriptStep, Slice};
 use dioxus_native::SubDocumentAttr;
 use dioxus_native::prelude::Modifiers;
 use serde_json::{Value, json};
@@ -27,7 +29,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::task::Context;
+use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -381,9 +383,13 @@ async fn build(
 
     let policy = net.shields.effective_for_url(&url);
     let block_scripts = is_web(&url) && policy.should_block_scripts();
-    let mut ready = HashMap::new();
-    if block_scripts {
-        for address in script.external_script_urls() {
+    let arrivals = Arc::new(Arrivals::default());
+    for ExternalScript {
+        url: address,
+        is_module,
+    } in script.external_scripts()
+    {
+        if block_scripts {
             if net
                 .shields
                 .check_request(&address, &url, "script", same_site(&url, &address))
@@ -391,21 +397,19 @@ async fn build(
             {
                 net.notify_blocked();
             }
+            continue;
         }
-    } else {
-        // All at once: the page's scripts have to run in order, but not load in order.
-        let mut loading = Vec::new();
-        for address in script.external_script_urls() {
-            let (net, page) = (Arc::clone(&net), url.clone());
-            loading.push(tokio::spawn(async move {
-                let request = Request::get(address.clone());
-                let reply = net.part(request, Some(page), "script").await;
-                reply.ok().map(|reply| (address, reply.text()))
-            }));
+        if !arrivals.expect(&address) {
+            continue;
         }
-        for script in loading {
-            ready.extend(script.await.ok().flatten());
-        }
+        let (net, page) = (Arc::clone(&net), url.clone());
+        let (arrivals, postman) = (Arc::clone(&arrivals), mailbox.postman.clone());
+        tokio::spawn(async move {
+            let request = Request::get(address.clone());
+            let reply = net.part(request, Some(page), "script").await;
+            let text = reply.ok().map(|reply| reply.text());
+            arrivals.arrive(address, text, is_module, move || postman.wake());
+        });
     }
 
     let site = url.origin().ascii_serialization();
@@ -413,7 +417,7 @@ async fn build(
     let scripts = Scripts {
         net: Arc::clone(&net),
         page: url.clone(),
-        ready: RefCell::new(ready),
+        ready: Arc::clone(&arrivals),
         current: RefCell::default(),
         names: module_names(&script, &url),
     };
@@ -454,8 +458,10 @@ async fn build(
             }
         }
     }));
-    if !block_scripts {
-        script.execute_scripts();
+    if block_scripts {
+        script.skip_scripts();
+    } else {
+        script.begin_scripts();
     }
 
     let mut page = Page {
@@ -475,6 +481,8 @@ async fn build(
         title: String::new(),
         orders,
         held: Some(Vec::new()),
+        arrivals,
+        is_starting: !block_scripts,
         tab,
         turn,
         slice: None,
@@ -482,14 +490,10 @@ async fn build(
     page.title = page.current_title();
     page.grant_wishes();
     page.report_errors();
-    let icon = page.inner().favicon_url();
     let facts = Facts {
         saving: false,
         title: page.title.clone(),
-        // Some pages have an empty icon, so that browsers don't ask for one.
-        icon: icon
-            .and_then(|icon| url.join(&icon).ok())
-            .filter(|icon| icon.scheme() != "data" || !icon.path().ends_with(',')),
+        icon: page.icon(),
         url,
         worked,
     };
@@ -577,7 +581,10 @@ pub fn deliver(
             Mail::Say(message) => message,
             Mail::Run { id, code } => {
                 say(script, deliver_token, json!({ "id": id, "starts": true }));
-                script.eval(&code);
+                match code {
+                    Code::Text(code) => script.eval(&code),
+                    Code::Parsed(code) => script.eval_parsed(*code, "<eval>"),
+                }
                 json!({ "id": id, "ran": true })
             }
         };
@@ -631,6 +638,10 @@ pub struct Page {
     orders: Orders,
     /// Orders from before the page was in its tab.
     held: Option<Vec<Order>>,
+    /// The scripts that came with it, as far as they are there.
+    arrivals: Arc<Arrivals>,
+    /// Some of them haven't run yet.
+    is_starting: bool,
     tab: u64,
     turn: u64,
     slice: Option<Slice>,
@@ -658,6 +669,51 @@ impl Page {
     /// The time on the page's own clock.
     pub fn now(&self) -> Timestamp {
         self.script.clock_now()
+    }
+
+    pub fn icon(&self) -> Option<Url> {
+        let icon = self.inner().favicon_url()?;
+        let icon = self.url.join(&icon).ok()?;
+        // Some pages have an empty icon, so that browsers don't ask for one.
+        (icon.scheme() != "data" || !icon.path().ends_with(',')).then_some(icon)
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Its scripts can arrive before it's polled for the first time.
+    pub fn wake_with(&self, waker: &Waker) {
+        self.mailbox.wake_with(waker);
+    }
+
+    /// Whether browsers would show the page by now, although not all of its scripts have run.
+    pub fn may_be_shown(&self) -> bool {
+        self.script.may_be_shown()
+    }
+
+    /// Runs the scripts that came with the page, as far as they are there. This stops when the
+    /// slice is over, if there is something to show.
+    pub fn run_first_scripts(&mut self) -> ScriptStep {
+        if !self.is_starting {
+            return ScriptStep::Done;
+        }
+        let mut any = false;
+        let step = loop {
+            let arrivals = &self.arrivals;
+            let step = self.script.run_next_script(|url| !arrivals.is_loading(url));
+            any |= step != ScriptStep::Waits;
+            let is_over = self.slice.as_ref().is_some_and(Slice::is_over);
+            if step != ScriptStep::Ran || (is_over && self.may_be_shown()) {
+                break step;
+            }
+        };
+        self.is_starting = step != ScriptStep::Done;
+        if any {
+            self.after_scripts();
+            return ScriptStep::Ran;
+        }
+        step
     }
 
     /// The page is in its tab now, so its orders make sense to the window.
@@ -1190,6 +1246,7 @@ fn selector_and_label(doc: &BaseDocument, id: NodeId) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blitz_vibey_script::ParsedScript;
 
     #[test]
     fn addresses_cannot_add_markup_to_crusts_own_pages() {
@@ -1964,6 +2021,118 @@ mod tests {
             for (const bad of [round, 1n, [Object(1n)]]) {
                 try { wrong.push("wrote " + JSON.stringify(bad)); } catch (error) { is("kind", error.name, "TypeError"); }
             }"#,
+        );
+        let said = asked(&mut script, "wrong.length ? wrong.join('; ') : 'all right'");
+        assert!(said.contains("all right"), "{said}");
+    }
+
+    #[test]
+    fn first_scripts_run_in_the_order_of_browsers() {
+        let markup = "<head><script>var log = [document.readyState]</script>\
+            <script defer src='data:text/javascript,log.push(\"defer\",document.readyState)'></script>\
+            <script nomodule>log.push('old')</script>\
+            <script async src='data:text/javascript,log.push(\"async\")'></script>\
+            <script src='data:text/javascript,log.push(\"head\")'></script></head>\
+            <body><script defer>log.push('inline')</script><script type=module>log.push('module')</script>\
+            <script>addEventListener('DOMContentLoaded', () => log.push('there'));\
+                addEventListener('load', () => log.push('loaded', document.readyState))</script>\
+            <script src='data:text/javascript,log.push(\"last\")'></script>";
+        let run = |late: &'static str| {
+            let mut script = page_with(markup, "");
+            script.begin_scripts();
+            assert!(!script.may_be_shown());
+            let (mut waits, mut shown_after) = (0, None);
+            loop {
+                let is_late = |url: &Url| url.as_str().contains(late) && waits < 2;
+                match script.run_next_script(|url| late.is_empty() || !is_late(url)) {
+                    ScriptStep::Ran => {}
+                    ScriptStep::Waits => waits += 1,
+                    ScriptStep::Done => break,
+                }
+                if script.may_be_shown() && shown_after.is_none() {
+                    shown_after = Some(asked(&mut script, "log.at(-1)"));
+                }
+            }
+            let shown_after = shown_after.unwrap_or_default();
+            (asked(&mut script, "log.join()"), waits, shown_after)
+        };
+        let ends = "there,loaded,complete";
+        let (said, waits, shown) = run("");
+        let usual = "loading,head,inline,last,async,defer,interactive,module";
+        assert!(said.contains(&format!("{usual},{ends}")), "{said}");
+        assert_eq!(waits, 0);
+        assert!(shown.contains("head"), "{shown}");
+        // A late script only holds up what has to wait for it.
+        let (said, waits, _) = run("head");
+        let usual = "loading,async,head,inline,last,defer,interactive,module";
+        assert!(said.contains(&format!("{usual},{ends}")), "{said}");
+        assert_eq!(waits, 2);
+        let (said, waits, _) = run("async");
+        let usual = "loading,head,inline,last,defer,interactive,module,there,async,loaded";
+        assert!(said.contains(usual), "{said}");
+        assert_eq!(waits, 2);
+    }
+
+    #[test]
+    fn scripts_can_be_read_on_other_threads() {
+        let code = "'use strict'; const own = { name: 'crust', list: [1, 2] };\
+            class Kept { #part = 3; get part() { return this.#part } }\
+            function later(a, b = own.list.length) { const { name } = own; return () => `${name} ${a} ${b}` }\
+            let shared = 1; label: for (const x of own.list) { if (x === 2) break label; shared += x }\
+            var tag = (parts, ...values) => parts.raw.join('|') + values;";
+        let parsed = std::thread::spawn(move || ParsedScript::parse(code));
+        let parsed = parsed.join().unwrap().expect("it has no mistakes");
+        let mut script = page_with("<body></body>", "var before = 'before'; const taken = 1;");
+        script.eval_parsed(parsed, "test");
+        assert!(script.take_js_errors().is_empty());
+        let said = asked(
+            &mut script,
+            "[later(5)(), new Kept().part, shared, tag`a${1}b`, before].join()",
+        );
+        assert!(said.contains("crust 5 2,3,2,a|b1,before"), "{said}");
+        // Mistakes that only show together with other scripts.
+        let again = ParsedScript::parse("let taken = 2;").expect("it has no mistakes of its own");
+        script.eval_parsed(again, "test");
+        let errors = script.take_js_errors();
+        assert!(
+            errors.len() == 1 && errors[0].contains("SyntaxError"),
+            "{errors:?}"
+        );
+        assert!(asked(&mut script, "taken").contains('1'));
+        assert!(ParsedScript::parse("let x = ;").is_none());
+    }
+
+    #[test]
+    fn constructors_know_their_surroundings() {
+        let mut script = empty_page();
+        script.eval(
+            r#"var wrong = [];
+            const is = (what, was, wanted) => was === wanted || wrong.push(`${what}: ${was}`);
+            const outer = "outer";
+            class Plain { constructor(x) { this.x = x; let y = x + 1; this.y = y; } }
+            is("plain", JSON.stringify(new Plain(1)), '{"x":1,"y":2}');
+            class Empty {} is("empty", typeof new Empty(), "object");
+            class Arrow { constructor(x) { this.get = () => [this.x, x, outer].join(); this.x = 9; } }
+            is("arrow", new Arrow(2).get(), "9,2,outer");
+            class Target { constructor() { this.same = new.target === Target; this.later = () => new.target; } }
+            is("target", new Target().same && new Target().later() === Target, true);
+            class Home { constructor() { this.text = super.toString(); } }
+            is("super", new Home().text, "[object Object]");
+            class Evil { constructor(a) { const b = 2; this.sum = eval("a + b"); this.me = eval("this") === this; } }
+            is("eval", new Evil(1).sum + "" + new Evil(1).me, "3true");
+            class Kid extends Plain { constructor() { super(3); this.z = this.y + 1; } }
+            is("kid", JSON.stringify(new Kid()), '{"x":3,"y":4,"z":5}');
+            class Quiet extends Plain {} is("quiet", new Quiet(6).y, 7);
+            class Fields { a = outer; #b = () => this.a; constructor(c = this.#b()) { this.c = c; } }
+            is("fields", new Fields().c, "outer");
+            const Named = class Inner { constructor() { this.self = Inner; } };
+            is("name", new Named().self === Named, true);
+            class Back { constructor() { return { other: 1 }; } } is("returns", new Back().other, 1);
+            class Shadow { constructor(outer) { { let outer = 5; this.f = () => outer; } this.o = outer; } }
+            is("shadow", new Shadow(4).f() + new Shadow(4).o, 9);
+            const list = []; for (let i = 0; i < 3; i++) list.push(new (class { constructor() { this.i = () => i; } })());
+            is("loop", list.map((one) => one.i()).join(), "0,1,2");
+            try { Plain(); } catch (error) { is("call", error.name, "TypeError"); }"#,
         );
         let said = asked(&mut script, "wrong.length ? wrong.join('; ') : 'all right'");
         assert!(said.contains("all right"), "{said}");

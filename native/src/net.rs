@@ -9,7 +9,7 @@ use crate::page::{Order, Orders};
 use crate::shields::Shields;
 use crate::storage::Storage;
 use blitz_traits::net::{Body, Bytes, Method, NetHandler, NetProvider, NetWaker, Request, Url};
-use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ScriptFetcher};
+use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ParsedScript, ScriptFetcher};
 use data_url::DataUrl;
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_TYPE, HeaderMap, LOCATION, ORIGIN, RANGE};
@@ -17,8 +17,10 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
 use std::time::Duration;
 use std::{fmt, fs, io};
 use tokio::runtime::Handle;
@@ -800,12 +802,115 @@ impl NetProvider for Parts {
     }
 }
 
+/// A script that arrived.
+pub enum Code {
+    Text(String),
+    Parsed(Box<ParsedScript>),
+}
+
+/// Smaller scripts are read faster than another thread wakes up. This is their size in bytes.
+const READ_APART: usize = 10_000;
+/// Only reserved, not used up. Scripts can be nested deeply.
+const READING_STACK: usize = 256 << 20;
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// The threads that read scripts, for all pages together. Pages can have more large scripts than
+/// the computer has processors.
+static READERS: LazyLock<mpsc::Sender<Work>> = LazyLock::new(|| {
+    let (sender, receiver) = mpsc::channel::<Work>();
+    let receiver = Arc::new(Mutex::new(receiver));
+    let processors = thread::available_parallelism().map_or(2, usize::from);
+    for _ in 0..(processors / 2).clamp(1, 4) {
+        let receiver = Arc::clone(&receiver);
+        let thread = thread::Builder::new().name("read scripts".into());
+        let read = move || {
+            loop {
+                let work = receiver
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recv();
+                let Ok(work) = work else { break };
+                work();
+            }
+        };
+        // This only fails when Windows is out of memory.
+        let _ = thread.stack_size(READING_STACK).spawn(read);
+    }
+    sender
+});
+
+impl Code {
+    /// Reads a script on another thread if it's a large one, and gives it to `done`.
+    pub fn read(text: String, done: impl FnOnce(Self) + Send + 'static) {
+        if text.len() < READ_APART {
+            return done(Self::Text(text));
+        }
+        let read = move || {
+            let parsed = catch_unwind(AssertUnwindSafe(|| ParsedScript::parse(&text)));
+            done(match parsed {
+                Ok(Some(parsed)) => Self::Parsed(Box::new(parsed)),
+                // Reading it again on the page's thread tells what's wrong.
+                _ => Self::Text(text),
+            });
+        };
+        if let Err(mpsc::SendError(read)) = READERS.send(Box::new(read)) {
+            read();
+        }
+    }
+}
+
+/// The scripts that a page names. They load all at once, but have to run in order.
+#[derive(Default)]
+pub struct Arrivals(Mutex<HashMap<Url, Arrival>>);
+
+enum Arrival {
+    Loading,
+    Failed,
+    Here(Code),
+}
+
+impl Arrivals {
+    /// Says whether it wasn't expected before.
+    pub fn expect(&self, url: &Url) -> bool {
+        let old = self.lock().insert(url.clone(), Arrival::Loading);
+        old.is_none()
+    }
+
+    pub fn is_loading(&self, url: &Url) -> bool {
+        matches!(self.lock().get(url), Some(Arrival::Loading))
+    }
+
+    /// `done` hears when it can run.
+    pub fn arrive(
+        self: Arc<Self>,
+        url: Url,
+        text: Option<String>,
+        is_module: bool,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let come = move |arrival| {
+            self.lock().insert(url, arrival);
+            done();
+        };
+        match text {
+            None => come(Arrival::Failed),
+            Some(text) if is_module => come(Arrival::Here(Code::Text(text))),
+            Some(text) => Code::read(text, |code| come(Arrival::Here(code))),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<Url, Arrival>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Gives a page's scripts the other scripts and data they ask for.
 pub struct Scripts {
     pub net: Arc<Net>,
     pub page: Url,
     /// Scripts the page names, loaded ahead of time.
-    pub ready: RefCell<HashMap<Url, String>>,
+    pub ready: Arc<Arrivals>,
     /// Short names for modules.
     pub names: HashMap<String, Url>,
     /// The script that runs now.
@@ -871,14 +976,35 @@ fn stand_in(to: &Url, code: &str) -> String {
 }
 
 impl ScriptFetcher for Scripts {
+    fn parsed(&self, url: &Url) -> Option<ParsedScript> {
+        let mut ready = self.ready.lock();
+        match ready.remove(url)? {
+            Arrival::Here(Code::Parsed(script)) => {
+                self.current.replace(url.to_string());
+                Some(*script)
+            }
+            other => {
+                ready.insert(url.clone(), other);
+                None
+            }
+        }
+    }
+
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
         if url.scheme() == "crust-bridge" {
             return Ok(self.answer(url));
         }
         // Scripts can be big, and each one runs only once.
-        if let Some(code) = self.ready.borrow_mut().remove(url) {
-            self.current.replace(url.to_string());
-            return Ok(code);
+        let ready = self.ready.lock().remove(url);
+        match ready {
+            Some(Arrival::Here(Code::Text(code))) => {
+                self.current.replace(url.to_string());
+                return Ok(code);
+            }
+            Some(Arrival::Failed) => {
+                return Err(FetchError::Io(io::ErrorKind::NotFound.into()));
+            }
+            Some(Arrival::Loading | Arrival::Here(Code::Parsed(_))) | None => {}
         }
         if let Some(to) = self.named(url) {
             return Ok(stand_in(to, &self.fetch(to)?));

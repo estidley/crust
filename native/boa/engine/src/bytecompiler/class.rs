@@ -123,8 +123,14 @@ impl ByteCompiler<'_> {
 
         let value = compiler.register_allocator.alloc();
         if let Some(expr) = &class.constructor {
-            compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
-            let _ = compiler.push_scope(expr.scopes().function_scope());
+            let scope = expr.scopes().function_scope();
+            if expr.scopes().requires_function_scope() {
+                compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
+                let _ = compiler.push_scope(scope);
+            } else {
+                compiler.variable_scope = scope.clone();
+                compiler.lexical_scope = scope.clone();
+            }
 
             compiler.length = expr.parameters().length();
             compiler.params = expr.parameters().clone();
@@ -153,9 +159,6 @@ impl ByteCompiler<'_> {
             compiler.pop_into_register(&value);
             compiler.bytecode.emit_bind_this_value(value.variable());
         } else {
-            // We push an empty, unused function scope since the compiler expects a function scope.
-            compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
-            let _ = compiler.push_scope(&Scope::new(compiler.lexical_scope.clone(), true));
             compiler.bytecode.emit_store_undefined(value.variable());
         }
         compiler.bytecode.emit_set_accumulator(value.variable());

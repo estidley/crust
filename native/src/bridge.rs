@@ -3,7 +3,7 @@
 use crate::asks::{Asked, Sent, for_scripts, lets_in};
 use crate::canvas::pictures::{self, Album, Loose};
 use crate::media;
-use crate::net::{Failure, Net, Reply, origin_of};
+use crate::net::{Code, Failure, Net, Reply, origin_of};
 use crate::worker::{Job, Worker};
 use blitz_dom::FontContext;
 use blitz_traits::net::{Request, Url};
@@ -89,7 +89,7 @@ pub enum Mail {
     /// A message for the code in `web/`.
     Say(Value),
     /// Code to run, for the request with this number.
-    Run { id: u64, code: String },
+    Run { id: u64, code: Code },
 }
 
 /// Puts mail in a page's box and wakes the page up.
@@ -270,7 +270,7 @@ impl Mailbox {
         let (net, page, postman) = (Arc::clone(net), page.clone(), self.postman.clone());
         net.clone().start(async move {
             match net.script(url, &page).await {
-                Ok(code) => postman.send(Mail::Run { id, code }),
+                Ok(code) => Code::read(code, move |code| postman.send(Mail::Run { id, code })),
                 Err(error) => postman.say(json!({ "id": id, "error": error.to_string() })),
             }
         });

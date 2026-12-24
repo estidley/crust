@@ -164,12 +164,22 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         scope: &Scope,
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
-        self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+        let (mut ast, source) = self.parse_script_alone(interner)?;
         if let Err(reason) = ast.analyze_scope(scope, interner) {
             return Err(Error::scope_analysis(reason));
         }
         Ok((ast, source))
+    }
+
+    /// Like [`Self::parse_script_with_source`], but leaves connecting names with scopes to
+    /// [`boa_ast::Script::analyze_scope`].
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` on any parsing error, including invalid reads of the bytes being parsed.
+    pub fn parse_script_alone(&mut self, interner: &mut Interner) -> ParseResult<ScriptParseOutput> {
+        self.cursor.set_goal(InputElement::HashbangOrRegExp);
+        ScriptParser::new(false).parse(&mut self.cursor, interner)
     }
 
     /// Parse the full input as an [ECMAScript Module][spec] into the boa AST representation without source text.

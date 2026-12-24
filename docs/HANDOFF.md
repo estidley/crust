@@ -147,9 +147,9 @@ finished when its "Done when" line is true, not when its boxes look full.
 - Several menu items and settings only look finished. They are listed in phase 1,
   because a browser that says it did something it didn't do is worse than one that
   can't do it.
-- Pages, their scripts and the window share one process and mostly one thread. That
-  is behind three problems at once: a busy page freezes the window, a crash takes
-  every tab, and a page isn't kept away from the others.
+- Pages, their scripts and the window share one process. Each page has its own thread, so a busy
+  one doesn't freeze the window. But a bad crash takes every tab, and pages aren't kept away from
+  each other or from the computer by a sandbox.
 
 #### Phase 1: Say only what's true, and get YouTube to show its pages
 
@@ -257,11 +257,13 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 
 - [ ] Compile whole functions that use objects. Method calls and new objects take 100 to
       200 times as long as in Chrome. See [below](#2-make-more-kinds-of-scripts-fast).
-- [ ] Read scripts away from the thread that draws, and keep compiled scripts on disk
-      for the next visit. The reader itself takes about 40% less time than it did. *Claude*
+- [x] Read scripts away from the thread that draws (Claude, `Code::read` in `native/src/net.rs`).
+      The reader itself takes about 40% less time than it did.
+- [ ] Keep compiled scripts on disk for the next visit, and read modules on other threads too.
 - [ ] Work out styles only for what changed, not for the whole page.
-- [ ] Load pages in the right order, and start on scripts and styles while the page is
-      still arriving.
+- [x] Run a page's scripts in the right order, and show it before all of them have run (Claude,
+      `run_next_script` in `native/blitz/script/src/document.rs`).
+- [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).
 - [x] Headers with `position: sticky` (Claude, `native/blitz/dom/src/sticky.rs`).

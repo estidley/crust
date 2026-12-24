@@ -35,6 +35,12 @@ impl std::error::Error for FetchError {}
 /// scripts to execute in document order, blocking parsing.
 pub trait ScriptFetcher: 'static {
     fn fetch(&self, url: &Url) -> Result<String, FetchError>;
+
+    /// A classic script from this address, if it was already read ahead of time. This is asked
+    /// before [`Self::fetch`], and only once for each script.
+    fn parsed(&self, _: &Url) -> Option<boa_engine::script::ParsedScript> {
+        None
+    }
 }
 
 /// Whether a document at `document_url` may load `url` (via `<script src>`,

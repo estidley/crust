@@ -39,7 +39,8 @@ mod runtime;
 mod state;
 mod timers;
 
-pub use document::ScriptDocument;
+pub use boa_engine::script::ParsedScript;
+pub use document::{ExternalScript, ScriptDocument, ScriptStep};
 pub use dom::{document_of, node_of};
 pub use runtime::{Slice, set_frame_interval};
 pub use fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};

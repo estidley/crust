@@ -2652,6 +2652,27 @@ mod tests {
         }
     }
 
+    /// Functions are compiled when they are first called, and have to find their lines again.
+    #[test]
+    fn errors_tell_the_lines_and_columns_of_functions() {
+        let place = "function f() { return new Error('x').stack.trim().split('\\n')[0] }";
+        let error = place.find("new").unwrap() + 1;
+        for (before, line, column) in [
+            ("", 1, 0),
+            ("var a;\n\n  ", 3, 2),
+            ("var a;\r\n\r\r\n", 4, 0),
+            ("var a = '\u{f6}';\r/*\u{f6}\n*/ ", 3, 3),
+            ("var a = '\u{4e2d}';\n/*\u{2028}\u{2029}*/ ", 4, 3),
+            ("var a = '\u{1f60a}';\n'\u{1f60a}\u{1f60a}\u{4e2d}'; ", 2, 7),
+        ] {
+            let mut script = empty_page();
+            script.eval(&format!("{before}{place}\nthrow f()"));
+            let told = script.take_js_errors()[0].to_string();
+            let place = format!(":{line}:{}", column + error);
+            assert!(told.contains(&place), "{place} for {before:?}: {told}");
+        }
+    }
+
     #[test]
     fn buttons_that_ask_for_no_width_show_their_text() {
         let markup = "<body style='margin:0;font:16px Arial'><style>.shape { display: flex }\

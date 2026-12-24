@@ -5,15 +5,14 @@ use boa_gc::{Finalize, Trace};
 
 struct Inner {
     text: Text,
-    /// Lines and columns at every few thousand code units, made when a function is first
-    /// compiled after its script.
-    checkpoints: OnceCell<Box<[Checkpoint]>>,
+    /// Where the lines start, for functions that are compiled after their script.
+    lines: OnceCell<Lines>,
 }
 impl Inner {
     fn new(source_text: &boa_ast::SourceText) -> Self {
         Self {
             text: Text::new(source_text.get_code_points_from_pos(LinearPosition::new(0))),
-            checkpoints: OnceCell::new(),
+            lines: OnceCell::new(),
         }
     }
 }
@@ -23,7 +22,7 @@ impl Inner {
 /// use the first 256 characters take a byte for each, and others are kept as UTF-8.
 enum Text {
     Latin1(Box<[u8]>),
-    /// With the UTF-16 unit and the byte where every few thousand units a character starts.
+    /// With the UTF-16 unit and the byte where every few hundred units a character starts.
     Utf8 {
         text: Box<str>,
         marks: Box<[(u32, u32)]>,
@@ -34,7 +33,7 @@ enum Text {
 }
 
 /// UTF-16 units between the marks of a UTF-8 text.
-const MARK_EVERY: usize = 4096;
+const MARK_EVERY: usize = 512;
 
 impl Text {
     #[allow(clippy::cast_possible_truncation)]
@@ -103,56 +102,55 @@ impl Text {
     }
 }
 
-/// A place in a script, with its line and column.
-#[derive(Clone, Copy)]
-struct Checkpoint {
-    at: u32,
-    line: u32,
-    column: u32,
+/// What it takes to tell the line and column of a place in a script.
+struct Lines {
+    /// The UTF-16 units where the lines after the first one start.
+    starts: Box<[u32]>,
+    /// The units after the characters that take two of them, which are one column.
+    pairs: Box<[u32]>,
 }
 
-/// Code units between checkpoints.
-const CHECKPOINT_EVERY: usize = 4096;
-
-/// Counts lines and columns from `from` to `to` the way the parser counts them: `\r\n` is one
-/// line break, and a surrogate pair is one column. Notes a checkpoint every few thousand units.
-fn walk(text: &Text, from: Checkpoint, to: usize, mut note: impl FnMut(Checkpoint)) -> Checkpoint {
-    let mut units = text.units_from(from.at as usize).peekable();
-    let (mut i, mut line, mut column) = (from.at as usize, from.line, from.column);
-    let mut next_note = i + CHECKPOINT_EVERY;
-    while i < to {
-        let Some(unit) = units.next() else { break };
-        i += 1;
-        match unit {
-            0xD => {
-                if units.next_if_eq(&0xA).is_some() {
-                    i += 1;
+impl Lines {
+    /// Finds the lines the way the parser counts them: `\r\n` is one line break.
+    #[allow(clippy::cast_possible_truncation)]
+    fn new(text: &Text) -> Self {
+        let (mut starts, mut pairs) = (Vec::new(), Vec::new());
+        if let Text::Latin1(text) = text {
+            for (i, &unit) in text.iter().enumerate() {
+                if unit == b'\n' || unit == b'\r' && text.get(i + 1) != Some(&b'\n') {
+                    starts.push(i as u32 + 1);
                 }
-                (line, column) = (line + 1, 1);
             }
-            0xA | 0x2028 | 0x2029 => (line, column) = (line + 1, 1),
-            0xD800..=0xDBFF
-                if units
-                    .next_if(|unit| (0xDC00..=0xDFFF).contains(unit))
-                    .is_some() =>
-            {
-                (i, column) = (i + 1, column + 1);
+        } else {
+            let mut units = text.units_from(0).enumerate().peekable();
+            while let Some((i, unit)) = units.next() {
+                let mut followed_by = |test: fn(u16) -> bool| {
+                    units.peek().is_some_and(|&(_, unit)| test(unit))
+                };
+                match unit {
+                    0xD if followed_by(|unit| unit == 0xA) => {}
+                    0xA | 0xD | 0x2028 | 0x2029 => starts.push(i as u32 + 1),
+                    0xD800..=0xDBFF if followed_by(|unit| (0xDC00..=0xDFFF).contains(&unit)) => {
+                        units.next();
+                        pairs.push(i as u32 + 2);
+                    }
+                    _ => {}
+                }
             }
-            _ => column += 1,
         }
-        if i >= next_note {
-            note(Checkpoint {
-                at: i as u32,
-                line,
-                column,
-            });
-            next_note = i + CHECKPOINT_EVERY;
+        Self {
+            starts: starts.into(),
+            pairs: pairs.into(),
         }
     }
-    Checkpoint {
-        at: i as u32,
-        line,
-        column,
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn position(&self, at: usize) -> Position {
+        let at = at as u32;
+        let line = self.starts.partition_point(|&start| start <= at);
+        let start = line.checked_sub(1).map_or(0, |line| self.starts[line]);
+        let pairs = |to| self.pairs.partition_point(|&after| after <= to) as u32;
+        Position::new(line as u32 + 1, at - start - (pairs(at) - pairs(start)) + 1)
     }
 }
 
@@ -170,6 +168,15 @@ impl SourceText {
         }
     }
 
+    /// [`Self::new`] for a script whose functions will be compiled later.
+    pub(crate) fn with_lines(source_text: &boa_ast::SourceText) -> Self {
+        let inner = Inner::new(source_text);
+        inner.lines.get_or_init(|| Lines::new(&inner.text));
+        Self {
+            source_text: Some(Rc::new(inner)),
+        }
+    }
+
     fn new_empty() -> Self {
         Self { source_text: None }
     }
@@ -184,21 +191,8 @@ impl SourceText {
         if at.pos() > inner.text.len() {
             return None;
         }
-        let start = Checkpoint {
-            at: 0,
-            line: 1,
-            column: 1,
-        };
-        let checkpoints = inner.checkpoints.get_or_init(|| {
-            let mut checkpoints = vec![start];
-            walk(&inner.text, start, inner.text.len(), |checkpoint| {
-                checkpoints.push(checkpoint);
-            });
-            checkpoints.into_boxed_slice()
-        });
-        let index = checkpoints.partition_point(|checkpoint| checkpoint.at as usize <= at.pos());
-        let end = walk(&inner.text, checkpoints[index - 1], at.pos(), |_| {});
-        Some(Position::new(end.line, end.column))
+        let lines = inner.lines.get_or_init(|| Lines::new(&inner.text));
+        Some(lines.position(at.pos()))
     }
 }
 

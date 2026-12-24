@@ -46,7 +46,7 @@ pub struct ParsedScript {
     script: boa_ast::Script,
     /// Stands in for the global scope.
     scope: boa_ast::scope::Scope,
-    source: boa_ast::SourceText,
+    source: SourceText,
     interner: Interner,
 }
 
@@ -77,7 +77,7 @@ impl ParsedScript {
         Some(Self {
             script,
             scope,
-            source,
+            source: SourceText::with_lines(&source),
             interner,
         })
     }
@@ -196,7 +196,7 @@ impl Script {
             inner: Gc::new(Inner {
                 realm: context.realm().clone(),
                 phase: GcRefCell::new(ScriptPhase::Ast(code, Some(interner))),
-                source_text: SourceText::new(source),
+                source_text: source,
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
                 path: None,

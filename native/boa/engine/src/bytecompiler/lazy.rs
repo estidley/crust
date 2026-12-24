@@ -8,10 +8,11 @@
 
 use super::{ByteCompiler, FunctionCompiler, FunctionSpec, NodeKind};
 use crate::{
-    Context, JsNativeError, JsResult, JsString, SpannedSourceText,
+    Context, JsNativeError, JsResult, JsString, Script, SpannedSourceText,
     builtins::function::{OrdinaryFunction, ThisMode},
     object::JsObject,
     optimizer::{Optimizer, OptimizerOptions},
+    script::ParsedScript,
     vm::{
         CodeBlock, CodeBlockFlags, Constant,
         opcode::{InstructionIterator, Opcode},
@@ -20,14 +21,14 @@ use crate::{
 };
 use boa_ast::{
     Expression,
-    expression::{NewTarget, SuperCall, access::SuperPropertyAccess},
+    lazy::stands_alone,
     scope::Scope,
     scope_analyzer::{analyze_lazy_function, analyze_lazy_method},
-    visitor::{VisitWith, Visitor},
+    visitor::VisitWith,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source};
-use std::{cell::Cell, ops::ControlFlow};
+use std::cell::Cell;
 
 /// What a function needs to be compiled later, as it would have been compiled with its script.
 #[derive(Debug)]
@@ -119,32 +120,6 @@ pub(crate) struct Lazy {
     eager: Option<Gc<CodeBlock>>,
 }
 
-/// Finds what a function can't be read on its own for: `super` and `new.target` refer to the
-/// functions around it, except that a method has a `super` of its own. Private names are only
-/// checked against the classes around them when the whole script is read, and are compiled by
-/// their name, so they don't matter.
-struct Surroundings {
-    method: bool,
-}
-
-impl<'ast> Visitor<'ast> for Surroundings {
-    type BreakTy = ();
-
-    fn visit_super_call(&mut self, _: &'ast SuperCall) -> ControlFlow<()> {
-        ControlFlow::Break(())
-    }
-    fn visit_super_property_access(&mut self, _: &'ast SuperPropertyAccess) -> ControlFlow<()> {
-        if self.method {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    }
-    fn visit_new_target(&mut self, _: &'ast NewTarget) -> ControlFlow<()> {
-        ControlFlow::Break(())
-    }
-}
-
 thread_local! {
     /// Compile every function both ways and compare, for testing.
     static CHECK: bool = std::env::var_os("CRUST_LAZY_CHECK").is_some();
@@ -152,6 +127,11 @@ thread_local! {
     static SHOW: bool = std::env::var("CRUST_LAZY_CHECK").is_ok_and(|value| value == "2");
     /// Functions checked, and how many of them came out different.
     static CHECKED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+/// Whether functions are compiled both ways, which takes all of their code.
+pub(crate) fn checks_lazy_functions() -> bool {
+    CHECK.with(|check| *check)
 }
 
 impl ByteCompiler<'_> {
@@ -167,12 +147,11 @@ impl ByteCompiler<'_> {
             Later::Function(kind) => (self.origin?.inner(kind), self.strict(), false),
             Later::Method { strict, origin } => (origin?, strict, true),
         };
-        if self.in_with || function.contains_direct_eval || self.source_text().is_empty() {
-            return None;
-        }
-        let mut surroundings = Surroundings { method };
-        if function.parameters.visit_with(&mut surroundings).is_break()
-            || function.body.visit_with(&mut surroundings).is_break()
+        if !function.body.is_left_out()
+            && (self.in_with
+                || function.contains_direct_eval
+                || self.source_text().is_empty()
+                || !stands_alone(function.parameters, function.body, method))
         {
             return None;
         }
@@ -194,7 +173,7 @@ impl ByteCompiler<'_> {
             origin,
             method,
         };
-        let eager = CHECK.with(|check| *check).then(|| {
+        let eager = checks_lazy_functions().then(|| {
             if method {
                 self.compile_method_now(*function, name.clone(), strict, Some(origin))
             } else {
@@ -535,4 +514,46 @@ fn differences(now: &CodeBlock, later: &CodeBlock) -> Vec<String> {
         now.global_lexs() == later.global_lexs() && now.global_vars() == later.global_vars()
     });
     found
+}
+
+/// Compiles all functions of a script, once with the script as a whole and once with the functions
+/// left out that wait for their first call, and compares them. Gives how many there were, and what
+/// differs.
+#[doc(hidden)]
+#[must_use]
+pub fn compare_left_out(code: &str) -> (usize, Vec<String>) {
+    let (mut whole, mut apart) = (Context::default(), Context::default());
+    let compile_script = |leave_out: bool, context: &mut Context| {
+        let script = ParsedScript::read(code, leave_out)?;
+        let script = Script::from_parsed(script, context).ok()?;
+        script.codeblock(context).ok()
+    };
+    let first = compile_script(false, &mut whole);
+    let second = compile_script(true, &mut apart);
+    let (Some(first), Some(second)) = (first, second) else {
+        return (0, vec!["the script can't be compiled".into()]);
+    };
+    let (mut all, mut found, mut rest) = (0, Vec::new(), vec![(first, second)]);
+    while let Some((mut first, mut second)) = rest.pop() {
+        all += 1;
+        if first.lazy.is_some() && second.lazy.is_some() {
+            match (compile(&first, &mut whole), compile(&second, &mut apart)) {
+                (Ok(one), Ok(other)) => (first, second) = (one, other),
+                (one, other) => {
+                    found.push(format!("{:?} and {:?}", one.err(), other.err()));
+                    continue;
+                }
+            }
+        }
+        for difference in differences(&first, &second) {
+            let name = first.name().to_std_string_escaped();
+            found.push(format!("{difference} of {name}"));
+        }
+        for pair in first.constants.iter().zip(&second.constants) {
+            if let (Constant::Function(one), Constant::Function(other)) = pair {
+                rest.push((one.clone(), other.clone()));
+            }
+        }
+    }
+    (all, found)
 }

@@ -19,7 +19,9 @@ use boa_parser::{Parser, Source, source::ReadChar};
 
 use crate::{
     Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
-    bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
+    bytecompiler::{
+        ByteCompiler, checks_lazy_functions, global_declaration_instantiation_context,
+    },
     environments::EnvironmentStack,
     js_string,
     realm::Realm,
@@ -42,6 +44,8 @@ pub struct Script {
 #[derive(Debug)]
 pub struct ParsedScript {
     script: boa_ast::Script,
+    /// Stands in for the global scope.
+    scope: boa_ast::scope::Scope,
     source: boa_ast::SourceText,
     interner: Interner,
 }
@@ -51,18 +55,28 @@ pub struct ParsedScript {
 unsafe impl Send for ParsedScript {}
 
 impl ParsedScript {
-    /// Reads a script that isn't strict from outside. Returns `None` if there is an error in it,
-    /// which [`Script::parse`] can explain.
+    /// Reads a script that isn't strict from outside, analyzes its scopes, and leaves out the
+    /// functions that wait for their first call. Returns `None` if there is an error in it, which
+    /// [`Script::parse`] can explain.
     #[must_use]
     pub fn parse(code: &str) -> Option<Self> {
+        Self::read(code, !checks_lazy_functions())
+    }
+
+    pub(crate) fn read(code: &str, leave_out: bool) -> Option<Self> {
         // Contexts count up from zero.
         static NEXT: AtomicU32 = AtomicU32::new(1 << 31);
         let mut interner = Interner::default();
         let mut parser = Parser::new(Source::from_bytes(code));
         parser.set_identifier(NEXT.fetch_add(1, Ordering::Relaxed));
-        let (script, source) = parser.parse_script_alone(&mut interner).ok()?;
+        let (mut script, source) = parser.parse_script_alone(&mut interner).ok()?;
+        let scope = script.analyze_scope_apart(&interner).ok()?;
+        if leave_out {
+            script.leave_functions_out(&interner);
+        }
         Some(Self {
             script,
+            scope,
             source,
             interner,
         })
@@ -164,12 +178,13 @@ impl Script {
     pub fn from_parsed(parsed: ParsedScript, context: &mut Context) -> JsResult<Self> {
         let ParsedScript {
             script: mut code,
+            scope: apart,
             source,
             interner,
         } = parsed;
         let scope = context.realm().scope().clone();
         let own = std::mem::replace(context.interner_mut(), interner);
-        let fits = code.analyze_scope(&scope, context.interner());
+        let fits = code.enter_scope(&apart, &scope, context.interner());
         if fits.is_ok() && !context.optimizer_options().is_empty() {
             context.optimize_statement_list(code.statements_mut());
         }

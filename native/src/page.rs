@@ -2545,6 +2545,51 @@ mod tests {
     }
 
     #[test]
+    fn functions_left_out_of_a_script_get_the_same_code() {
+        let code = r#"
+            function plain(a, b = () => a) { var c = a; let d = () => { c++; return this }; return d }
+            function* counts(n) { for (let i = 0; i < n; i++) yield () => i }
+            async function waits(x) { await x; return async () => await x }
+            async function* both() { yield* counts(2) }
+            const named = function inner(n) { return n ? inner(n - 1) : arguments.length };
+            const strict = function () { 'use strict'; return (() => this)() };
+            (function (outer) {
+                outer.one = function () { return outer };
+                outer.two = (x) => x + shared;
+                var shared = 1;
+                { function hoisted() { return shared } }
+                class Base { constructor() { this.make = () => new Base }
+                    #secret() { return () => this.#secret } get part() { return () => this.#secret() }
+                    static { this.kept = () => shared } field = () => this; static [`a${1}`]() { return 1 } }
+                class Child extends Base { constructor() { super(); this.f = () => super.part }
+                    part2() { return () => super.part } static make = function () { return new.target } }
+                outer.object = { method() { return super.toString }, get x() { return shared },
+                    ['y' + 1]: function () {}, async *z() {}, arrow: () => this, plain() { return () => 1 } };
+                with (outer) { outer.inside = function () { return one } }
+                outer.end = `${(() => 2)()} ${((n) => n).call(null, 3)}`;
+            }).call(this, {});
+            new (function () { this.made = () => new.target })();
+            label: for (const x of [1]) { setTimeout(function () { return x }); continue label }
+            try { throw 1 } catch ({ message = () => 1 }) { var e = () => message }
+        "#;
+        let (all, found) = boa_engine::bytecompiler::compare_left_out(code);
+        assert!(all > 40 && found.is_empty(), "{all}: {found:#?}");
+        // An `eval` sees the names around it.
+        let code = "function f(a) { return eval('a') } const g = () => f; var o = { m(b) { return eval('b') } }";
+        let (all, found) = boa_engine::bytecompiler::compare_left_out(code);
+        assert!(all > 3 && found.is_empty(), "{all}: {found:#?}");
+        for path in std::env::var("SCRIPTS")
+            .iter()
+            .flat_map(|paths| paths.split(';'))
+        {
+            let code = std::fs::read_to_string(path).unwrap();
+            let (all, found) = boa_engine::bytecompiler::compare_left_out(&code);
+            println!("{path}: {all} functions, {} differences", found.len());
+            assert!(found.is_empty(), "{:#?}", &found[..found.len().min(20)]);
+        }
+    }
+
+    #[test]
     fn buttons_that_ask_for_no_width_show_their_text() {
         let markup = "<body style='margin:0;font:16px Arial'><style>.shape { display: flex }\
             .button { display: flex; flex: 1 1 1e-9px; min-width: 0; padding: 0 16px; box-sizing: border-box;\

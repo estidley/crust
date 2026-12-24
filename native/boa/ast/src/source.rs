@@ -7,7 +7,8 @@ use crate::{
     scope::Scope,
     scope_analyzer::{
         EvalDeclarationBindings, analyze_binding_escapes, collect_bindings,
-        eval_declaration_instantiation_scope, optimize_scope_indices,
+        eval_declaration_instantiation_scope, global_declaration_instantiation,
+        optimize_scope_indices,
     },
     visitor::{VisitWith, Visitor, VisitorMut},
 };
@@ -61,6 +62,32 @@ impl Script {
         collect_bindings(self, self.strict(), false, scope, interner)?;
         analyze_binding_escapes(self, false, scope.clone(), interner)?;
         optimize_scope_indices(self, scope);
+        Ok(())
+    }
+
+    /// Analyzes the scopes of the script without knowing the global scope it will run in. Gives
+    /// a scope that stands in for it, until [`Self::enter_scope`].
+    ///
+    /// # Errors
+    /// Any scope or binding errors that happened during the analysis.
+    pub fn analyze_scope_apart(&mut self, interner: &Interner) -> Result<Scope, &'static str> {
+        let scope = Scope::new_global();
+        self.analyze_scope(&scope, interner)?;
+        Ok(scope)
+    }
+
+    /// Connects a script with the global scope it will run in. `apart` stood in for it.
+    ///
+    /// # Errors
+    /// The script declares a name that another script declared.
+    pub fn enter_scope(
+        &self,
+        apart: &Scope,
+        scope: &Scope,
+        interner: &Interner,
+    ) -> Result<(), &'static str> {
+        global_declaration_instantiation(self, scope, interner)?;
+        apart.leave_to(scope);
         Ok(())
     }
 

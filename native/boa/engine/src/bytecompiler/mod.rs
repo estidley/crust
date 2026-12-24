@@ -90,8 +90,10 @@ pub(crate) use declarations::{
 pub(crate) use function::FunctionCompiler;
 pub(crate) use jump_control::JumpControlInfo;
 #[doc(hidden)]
-pub use lazy::lazy_check_result;
-pub(crate) use lazy::{Later, Lazy, Optimized, Origin, compile_waiting};
+pub use lazy::{compare_left_out, lazy_check_result};
+pub(crate) use lazy::{
+    Later, Lazy, Optimized, Origin, checks_lazy_functions, compile_waiting,
+};
 pub(crate) use register::*;
 
 pub(crate) trait ToJsString {
@@ -373,32 +375,6 @@ pub(crate) enum MethodKind {
     Get,
     Set,
     Ordinary,
-}
-
-/// Whether what is called is a function made on the spot, like in `(function () {})()`,
-/// `(() => {})()` or `(function () {}).call(this)`.
-fn is_function_called_now(called: &Expression, interner: &Interner) -> bool {
-    match called {
-        Expression::FunctionExpression(_)
-        | Expression::ArrowFunction(_)
-        | Expression::AsyncFunctionExpression(_)
-        | Expression::AsyncArrowFunction(_) => true,
-        Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
-            let runs = match access.field() {
-                PropertyAccessField::Const(name) => {
-                    let name = interner.resolve_expect(name.sym()).utf8();
-                    matches!(name, Some("call" | "apply"))
-                }
-                PropertyAccessField::Expr(_) => false,
-            };
-            let target = access.target().flatten();
-            runs && matches!(
-                target,
-                Expression::FunctionExpression(_) | Expression::ArrowFunction(_)
-            )
-        }
-        _ => false,
-    }
 }
 
 /// Represents a callable expression, like `f()` or `new Cl()`
@@ -2488,6 +2464,12 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// Compiles a function AST Node into bytecode, and returns its index into
     /// the `functions` array.
     pub(crate) fn function(&mut self, function: FunctionSpec<'_>, kind: NodeKind) -> u32 {
+        let code = self.function_code(function, kind);
+        self.push_function_to_constants(code)
+    }
+
+    /// The code of a function: one that waits for its first call, if it can, or its code now.
+    fn function_code(&mut self, function: FunctionSpec<'_>, kind: NodeKind) -> Gc<CodeBlock> {
         let name = if let Some(name) = function.name {
             name.sym().to_js_string(self.interner())
         } else {
@@ -2497,17 +2479,16 @@ impl<'ctx> ByteCompiler<'ctx> {
         // Waiting would only mean reading a function twice that is called right away. Bundled
         // scripts are often one such function, so that would be the whole script.
         let called_now = std::mem::take(&mut self.calls_function_now);
-        let later = (!called_now)
+        let later = (!called_now || function.body.is_left_out())
             .then(|| self.compile_later(&function, &name, Later::Function(kind)))
             .flatten();
-        let code = match later {
+        match later {
             Some(code) => code,
             None => {
                 let origin = self.origin.map(|origin| origin.inner(kind));
                 self.compile_function_now(function, name, origin)
             }
-        };
-        self.push_function_to_constants(code)
+        }
     }
 
     /// Compiles a function AST Node into bytecode now.
@@ -2517,6 +2498,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         name: JsString,
         origin: Option<Origin>,
     ) -> Gc<CodeBlock> {
+        debug_assert!(!function.body.is_left_out());
         let (generator, r#async, arrow) = (
             function.kind.is_generator(),
             function.kind.is_async(),
@@ -2652,6 +2634,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         strict: bool,
         origin: Option<Origin>,
     ) -> Gc<CodeBlock> {
+        debug_assert!(!function.body.is_left_out());
         let FunctionSpec {
             kind,
             parameters,
@@ -2698,7 +2681,8 @@ impl<'ctx> ByteCompiler<'ctx> {
             Callable::New(new) => (new.call(), CallKind::New),
         };
 
-        self.calls_function_now = is_function_called_now(call.function().flatten(), self.interner());
+        self.calls_function_now =
+            boa_ast::lazy::is_function_called_now(call.function().flatten(), self.interner());
         match call.function().flatten() {
             Expression::PropertyAccess(access) if kind == CallKind::Call => {
                 let this = self.register_allocator.alloc();

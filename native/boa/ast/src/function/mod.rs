@@ -67,6 +67,9 @@ use crate::{
 pub struct FunctionBody {
     pub(crate) statements: StatementList,
     span: Span,
+    /// Whether its statements were taken out, to be read again when it is called.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    left_out: bool,
 }
 
 impl FunctionBody {
@@ -74,7 +77,25 @@ impl FunctionBody {
     #[inline]
     #[must_use]
     pub fn new(statements: StatementList, span: Span) -> Self {
-        Self { statements, span }
+        Self {
+            statements,
+            span,
+            left_out: false,
+        }
+    }
+
+    /// Takes the statements out. What the function needs to be made is left.
+    pub(crate) fn leave_out(&mut self) {
+        let (end, strict) = (self.linear_pos_end(), self.strict());
+        self.statements = StatementList::new([], end, strict);
+        self.left_out = true;
+    }
+
+    /// Whether [`crate::Script::leave_functions_out`] took out the statements.
+    #[inline]
+    #[must_use]
+    pub const fn is_left_out(&self) -> bool {
+        self.left_out
     }
 
     /// Gets the list of statements.

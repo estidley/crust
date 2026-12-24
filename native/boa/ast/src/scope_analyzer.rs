@@ -1798,7 +1798,7 @@ impl ScopeIndexVisitor {
 /// # Errors
 ///
 /// - If a duplicate lexical declaration is found.
-fn global_declaration_instantiation(
+pub(crate) fn global_declaration_instantiation(
     script: &Script,
     env: &Scope,
     interner: &Interner,

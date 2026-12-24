@@ -6,7 +6,7 @@ use bitflags::bitflags;
 use boa_string::JsString;
 use rustc_hash::FxHashMap;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     fmt::Debug,
     rc::Rc,
 };
@@ -170,6 +170,9 @@ pub(crate) struct Inner {
     arrow: Cell<bool>,
 
     context: Rc<ScopeContext>,
+
+    /// The global scope that this one stood in for while its script was read.
+    real: OnceCell<Scope>,
 }
 
 impl Scope {
@@ -186,6 +189,7 @@ impl Scope {
                 this_escaped: Cell::new(false),
                 arrow: Cell::new(false),
                 context: Rc::default(),
+                real: OnceCell::new(),
             }),
         }
     }
@@ -202,6 +206,7 @@ impl Scope {
                 this_escaped: Cell::new(false),
                 arrow: Cell::new(false),
                 context: parent.inner.context.clone(),
+                real: OnceCell::new(),
                 outer: Some(parent),
             }),
         }
@@ -263,7 +268,7 @@ impl Scope {
                 binding.is_lex(),
                 binding.escapes(),
             )
-        } else if let Some(outer) = &self.inner.outer {
+        } else if let Some(outer) = self.outer() {
             outer.get_identifier_reference(name)
         } else {
             IdentifierReference::new(BindingLocator::global(name), false, true)
@@ -341,7 +346,7 @@ impl Scope {
             .get(name)
         {
             Some(binding.is_mutable())
-        } else if let Some(outer) = &self.inner.outer {
+        } else if let Some(outer) = self.outer() {
             outer.is_binding_mutable(name)
         } else {
             None
@@ -406,7 +411,7 @@ impl Scope {
                 }
                 return;
             }
-            if let Some(outer) = &current.inner.outer {
+            if let Some(outer) = current.outer() {
                 if current.inner.function {
                     crossed_function_border = true;
                 }
@@ -434,7 +439,7 @@ impl Scope {
                 current.inner.this_escaped.set(true);
                 return;
             }
-            if let Some(outer) = &current.inner.outer {
+            if let Some(outer) = current.outer() {
                 if current.is_function() {
                     crossed_function_border = true;
                 }
@@ -517,7 +522,7 @@ impl Scope {
                     return Err(BindingLocatorError::MutateImmutable);
                 }
                 Some(_) => return Err(BindingLocatorError::Silent),
-                None => self.inner.outer.as_ref().map_or_else(
+                None => self.outer().map_or_else(
                     || {
                         Ok(IdentifierReference::new(
                             BindingLocator::global(name.clone()),
@@ -541,7 +546,7 @@ impl Scope {
         name: JsString,
     ) -> Result<IdentifierReference, BindingLocatorError> {
         if !self.is_function() {
-            return self.inner.outer.as_ref().map_or_else(
+            return self.outer().map_or_else(
                 || {
                     Ok(IdentifierReference::new(
                         BindingLocator::global(name.clone()),
@@ -569,7 +574,7 @@ impl Scope {
                     return Err(BindingLocatorError::MutateImmutable);
                 }
                 Some(_) => return Err(BindingLocatorError::Silent),
-                None => self.inner.outer.as_ref().map_or_else(
+                None => self.outer().map_or_else(
                     || {
                         Ok(IdentifierReference::new(
                             BindingLocator::global(name.clone()),
@@ -586,7 +591,15 @@ impl Scope {
     /// Gets the outer scope of this scope.
     #[must_use]
     pub fn outer(&self) -> Option<&Self> {
-        self.inner.outer.as_ref()
+        let outer = self.inner.outer.as_ref()?;
+        Some(outer.inner.real.get().unwrap_or(outer))
+    }
+
+    /// Makes another global scope take the place of this one, for all scopes inside.
+    pub(crate) fn leave_to(&self, scope: &Self) {
+        debug_assert!(self.is_global() && scope.is_global());
+        // It only stands in for one, so there is none yet.
+        self.inner.real.get_or_init(|| scope.clone());
     }
 
     /// Returns the unique ID of this scope.

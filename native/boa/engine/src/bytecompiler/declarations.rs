@@ -480,67 +480,14 @@ impl ByteCompiler<'_> {
         // 16. For each Parse Node f of functionsToInitialize, do
         for function in functions_to_initialize {
             // a. Let fn be the sole element of the BoundNames of f.
-            let (name, generator, r#async, parameters, body, scopes, contains_direct_eval) =
-                match &function {
-                    VarScopedDeclaration::FunctionDeclaration(f) => (
-                        f.name(),
-                        false,
-                        false,
-                        f.parameters(),
-                        f.body(),
-                        f.scopes().clone(),
-                        f.contains_direct_eval(),
-                    ),
-                    VarScopedDeclaration::GeneratorDeclaration(f) => (
-                        f.name(),
-                        true,
-                        false,
-                        f.parameters(),
-                        f.body(),
-                        f.scopes().clone(),
-                        f.contains_direct_eval(),
-                    ),
-                    VarScopedDeclaration::AsyncFunctionDeclaration(f) => (
-                        f.name(),
-                        false,
-                        true,
-                        f.parameters(),
-                        f.body(),
-                        f.scopes().clone(),
-                        f.contains_direct_eval(),
-                    ),
-                    VarScopedDeclaration::AsyncGeneratorDeclaration(f) => (
-                        f.name(),
-                        true,
-                        true,
-                        f.parameters(),
-                        f.body(),
-                        f.scopes().clone(),
-                        f.contains_direct_eval(),
-                    ),
-                    VarScopedDeclaration::VariableDeclaration(_) => continue,
-                };
-
-            let func_span = function.linear_span();
-            let spanned_source_text = SpannedSourceText::new(self.source_text(), func_span);
-
-            let code = FunctionCompiler::new(spanned_source_text)
-                .origin(self.origin)
-                .name(name.sym().to_js_string(self.interner()))
-                .generator(generator)
-                .r#async(r#async)
-                .strict(self.strict())
-                .in_with(self.in_with)
-                .source_path(self.source_path.clone())
-                .compile(
-                    parameters,
-                    body,
-                    self.variable_scope.clone(),
-                    self.lexical_scope.clone(),
-                    &scopes,
-                    contains_direct_eval,
-                    self.interner,
-                );
+            let (name, function) = match &function {
+                VarScopedDeclaration::FunctionDeclaration(f) => (f.name(), FunctionSpec::from(*f)),
+                VarScopedDeclaration::GeneratorDeclaration(f) => (f.name(), FunctionSpec::from(*f)),
+                VarScopedDeclaration::AsyncFunctionDeclaration(f) => (f.name(), FunctionSpec::from(*f)),
+                VarScopedDeclaration::AsyncGeneratorDeclaration(f) => (f.name(), FunctionSpec::from(*f)),
+                VarScopedDeclaration::VariableDeclaration(_) => continue,
+            };
+            let code = self.function_code(function, NodeKind::Declaration);
 
             // Ensures global functions are printed when generating the global flowgraph.
             let name_index = self.get_or_insert_name(name.sym());

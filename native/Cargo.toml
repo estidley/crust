@@ -27,6 +27,7 @@ boa_gc = { git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc
 bytes = "1"
 color = "0.3"
 cookie_store = { version = "0.22", default-features = false, features = ["serde_json"] }
+crc32fast = "1"
 crust-blocker = { path = "../crates/blocker" }
 data-url = "0.3"
 http = "1"

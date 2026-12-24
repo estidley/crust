@@ -1384,6 +1384,7 @@ dependencies = [
  "bytes",
  "color",
  "cookie_store",
+ "crc32fast",
  "crust-blocker",
  "data-url",
  "dioxus-native",

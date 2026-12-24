@@ -411,8 +411,12 @@ async fn build(
         let (arrivals, postman) = (Arc::clone(&arrivals), mailbox.postman.clone());
         tokio::spawn(async move {
             let request = Request::get(address.clone());
-            let reply = net.part(request, Some(page), "script").await;
+            let known = net.sends_cookies(&page, &address);
+            let reply = net.part(request, Some(page.clone()), "script").await;
             let text = reply.ok().map(|reply| reply.text());
+            if let Some(text) = text.as_ref().filter(|_| !is_module) {
+                net.ahead.needed(&net, &page, &address, known, text.len());
+            }
             arrivals.arrive(address, text, is_module, move || postman.wake());
         });
     }

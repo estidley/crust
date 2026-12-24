@@ -335,6 +335,7 @@
         own.stream = mine;
         return { ...own, stream: copy };
     };
+    const cacheModes = new Set(["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"]);
     class Request extends Body {
         constructor(input, init = {}) {
             super();
@@ -345,7 +346,9 @@
             this.headers = new Headers(init.headers ?? from?.headers);
             this.credentials = init.credentials ?? from?.credentials ?? "same-origin";
             this.mode = init.mode ?? from?.mode ?? "cors";
-            this.cache = init.cache ?? "default";
+            this.cache = String(init.cache ?? from?.cache ?? "default");
+            if (!cacheModes.has(this.cache)) throw new TypeError(`"${this.cache}" is not a cache mode`);
+            if (this.cache === "only-if-cached" && this.mode !== "same-origin") throw new TypeError("only-if-cached needs the mode same-origin");
             this.redirect = init.redirect ?? "follow";
             this.signal = init.signal ?? from?.signal ?? new AbortSignal();
             if (init.body !== undefined && init.body !== null && /^(GET|HEAD)$/.test(this.method)) throw new TypeError("GET can't have a body");
@@ -404,7 +407,7 @@
             };
             const id = request("fetch", {
                 url, method: wanted.method, headers: [...wanted.headers], body: own.empty ? null : own.letters ?? encode(own.text),
-                cookies: wanted.credentials !== "omit",
+                cookies: wanted.credentials !== "omit", cache: wanted.cache,
             }, (answer) => {
                 if (isOver) return false;
                 if (answer.piece !== undefined) rest.enqueue(toBytes(answer.piece));

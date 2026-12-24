@@ -32,6 +32,7 @@ use dioxus_native::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use dioxus_native::winit::monitor::Fullscreen;
 use dioxus_native::winit::window::ResizeDirection;
 use dioxus_native::{NodeHandle, SubDocumentAttr, use_window};
+use reqwest::header::{CACHE_CONTROL, HeaderValue};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::process::Command;
@@ -481,7 +482,13 @@ pub fn Window() -> Element {
             tab.at = at;
             tab.url().clone()
         };
-        load((id, Request::get(url), None));
+        let mut request = Request::get(url);
+        if by == 0 {
+            // The page itself may have changed, however long it said it wouldn't.
+            let ask = HeaderValue::from_static("max-age=0");
+            request.headers.insert(CACHE_CONTROL, ask);
+        }
+        load((id, request, None));
     });
     let step = use_callback(move |by: isize| step_in((active(), by)));
 
@@ -862,6 +869,7 @@ pub fn Window() -> Element {
 
     // Global Chrome-parity keyboard shortcuts
     {
+        let net_keys = Arc::clone(&net);
         let (shell, events, picker_esc, frame) = (
             Arc::clone(&shell),
             use_context::<Events>(),
@@ -984,7 +992,15 @@ pub fn Window() -> Element {
                             adjust_zoom(-10);
                         }
                         (true, false, false, KeyCode::Digit0 | KeyCode::Numpad0) => adjust_zoom(0),
-                        (true, false, _, KeyCode::KeyR) | (_, false, false, KeyCode::F5) => {
+                        (true, false, _, KeyCode::KeyR) | (_, false, _, KeyCode::F5) => {
+                            // With Ctrl+F5 or Shift, everything on the page is asked for again.
+                            if held.shift_key() || key == KeyCode::F5 && held.control_key() {
+                                let tabs = tabs.peek();
+                                let tab = tabs.iter().find(|tab| tab.id == *active.peek());
+                                if let Some(tab) = tab {
+                                    net_keys.cache.load_anew(tab.url());
+                                }
+                            }
                             step(0);
                         }
                         (false, true, false, KeyCode::ArrowLeft) => step(-1),

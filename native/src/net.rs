@@ -1,7 +1,9 @@
 //! Loads everything pages ask for, except what the ad blocker names.
 
+use crate::ahead::{self, Ahead};
 use crate::asks::latin1;
 use crate::bridge::Postman;
+use crate::cache::{Cache, Reader, Saving};
 use crate::cookies::Cookies;
 use crate::database;
 use crate::downloads::{self, Downloads};
@@ -13,6 +15,7 @@ use blitz_traits::net::{Body, Bytes, Method, NetHandler, NetProvider, NetWaker, 
 use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ParsedScript, ScriptFetcher};
 use data_url::DataUrl;
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+use reqwest::cookie::CookieStore;
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_TYPE, HeaderMap, LOCATION, ORIGIN, RANGE};
 use reqwest::redirect::Policy;
 use reqwest::{Client, Response, StatusCode};
@@ -140,6 +143,8 @@ pub struct Net {
     /// The first page, which starts loading before the window is there.
     early: Mutex<Option<Early>>,
     pub storage: Arc<Storage>,
+    pub cache: Arc<Cache>,
+    pub ahead: Arc<Ahead>,
     /// Hosts (`host` or `host:port`) whose HTTPS upgrade failed and fell back to HTTP.
     no_upgrade_hosts: Mutex<HashSet<String>>,
 }
@@ -168,7 +173,10 @@ impl Net {
         };
         let cookies = Arc::new(Cookies::open(folder));
         let storage = Arc::new(Storage::open(folder));
+        let cache = Cache::new(folder.map(|folder| folder.join("Cache")));
+        let ahead = Arc::new(Ahead::default());
         let kept = (Arc::clone(&cookies), Arc::clone(&storage));
+        let tidied = (Arc::clone(&cache), Arc::clone(&ahead));
         if folder.is_some() {
             // Its own thread, because closing Crust would wait for one of the runtime's.
             let saving = std::thread::Builder::new().name("saving".to_owned());
@@ -177,6 +185,8 @@ impl Net {
                     std::thread::sleep(Duration::from_secs(5));
                     kept.0.save();
                     kept.1.save();
+                    tidied.0.tidy();
+                    tidied.1.save(tidied.0.folder());
                 }
             });
             saving.expect("Windows can start threads");
@@ -220,6 +230,8 @@ impl Net {
             sites: Mutex::default(),
             early: Mutex::default(),
             storage,
+            cache,
+            ahead,
             no_upgrade_hosts: Mutex::default(),
         })
     }
@@ -260,6 +272,8 @@ impl Net {
     pub fn forget_sites(&self) {
         self.cookies.clear();
         self.storage.clear();
+        self.ahead.clear();
+        self.cache.clear();
         database::clear();
         self.save();
     }
@@ -274,9 +288,13 @@ impl Net {
 
     /// Starts loading a page that will be opened in a moment.
     pub fn visit_early(self: &Arc<Self>, url: &Url) {
+        if is_web(url) {
+            self.read_ahead(url);
+        }
         let (net, request) = (Arc::clone(self), Request::get(url.clone()));
+        let reader = Reader::new(url, true);
         let task = async move {
-            net.send_page(&net.open, request, None)
+            net.send_page(&net.open, request, None, &reader)
                 .await?
                 .worth_showing()
         };
@@ -294,6 +312,9 @@ impl Net {
         if let Some((_, task)) = early.filter(|(url, _)| *url == request.url) {
             return task.await.map_err(Failure::other)?;
         }
+        if is_web(&request.url) {
+            self.read_ahead(&request.url);
+        }
         let net = Arc::clone(self);
         let sends = request.method != Method::GET;
         let from = from.filter(|_| sends);
@@ -309,6 +330,7 @@ impl Net {
             let allow_cookies = policy.should_send_cookies(!other);
             let client = if allow_cookies { &net.open } else { &net.guest };
             let origin = from.as_ref().map(origin_of);
+            let reader = Reader::new(&request.url, allow_cookies);
 
             let host_key = upgrade_host_key(&request.url);
             let skip_upgrade = host_key.as_ref().is_some_and(|k| {
@@ -325,7 +347,9 @@ impl Net {
                     upgraded_req.headers = request.headers.clone();
                     upgraded_req.content_type = request.content_type.clone();
                     if matches!(request.body, Body::Empty) {
-                        let reply = net.send_page(client, upgraded_req, origin.clone()).await;
+                        let reply = net
+                            .send_page(client, upgraded_req, origin.clone(), &reader)
+                            .await;
                         if matches!(reply, Err(Failure::Saving)) {
                             return reply;
                         }
@@ -349,7 +373,7 @@ impl Net {
                 }
             }
 
-            let reply = net.send_page(client, request, origin).await?;
+            let reply = net.send_page(client, request, origin, &reader).await?;
             if is_web(&reply.url) {
                 net.shields.begin_page(&reply.url);
             }
@@ -384,18 +408,27 @@ impl Net {
             .is_some_and(|page| same_site(page, &request.url));
         let allow_cookies = page
             .as_ref()
-            .map(|p| self.shields.effective_for_url(p).should_send_cookies(same))
-            .unwrap_or(same);
+            .is_some_and(|page| self.sends_cookies(page, &request.url));
+        let reader = page.map(|page| Reader::new(&page, allow_cookies));
         let net = Arc::clone(self);
         let task = async move {
+            let reader = reader.as_ref();
             let reply = if allow_cookies && !same {
-                net.send(&net.cross_cookies, request, origin).await?
+                net.send(&net.cross_cookies, request, origin, reader)
+                    .await?
             } else {
-                net.ask(allow_cookies && same, request, origin).await?
+                net.ask(allow_cookies && same, request, origin, reader)
+                    .await?
             };
             reply.sound()
         };
         self.runtime.spawn(task).await.map_err(Failure::other)?
+    }
+
+    /// Whether a part of `page` is asked for with cookies.
+    pub fn sends_cookies(&self, page: &Url, part: &Url) -> bool {
+        let policy = self.shields.effective_for_url(page);
+        policy.should_send_cookies(same_site(page, part))
     }
 
     /// Applies the rules every part of a page has to follow.
@@ -441,8 +474,10 @@ impl Net {
         own: bool,
         request: Request,
         origin: Option<String>,
+        reader: Option<&Reader>,
     ) -> Result<Reply, Failure> {
-        self.start_asking(own, request, origin).await?.whole().await
+        let reply = self.start_asking(own, request, origin, reader);
+        reply.await?.whole().await
     }
 
     /// Like `ask`, but doesn't wait for everything the answer says.
@@ -451,12 +486,15 @@ impl Net {
         own: bool,
         request: Request,
         origin: Option<String>,
+        reader: Option<&Reader>,
     ) -> Result<Begun, Failure> {
         if !own {
-            return self.begin(&self.guest, request, origin).await;
+            return self.begin(&self.guest, request, origin, reader).await;
         }
         let reads = [Method::GET, Method::HEAD].contains(&request.method);
-        let reply = self.begin(&self.own, request, origin.clone()).await?;
+        let reply = self
+            .begin(&self.own, request, origin.clone(), reader)
+            .await?;
         let next = reply.headers().get(LOCATION);
         let next = next.filter(|_| reply.status().is_redirection());
         let Some(next) = next.and_then(|next| reply.url().join(next.to_str().ok()?).ok()) else {
@@ -466,7 +504,12 @@ impl Net {
             return Err(Failure::NotAllowed);
         }
         let origin = origin.unwrap_or_else(|| origin_of(reply.url()));
-        self.begin(&self.guest, Request::get(next), Some(origin))
+        let reader = reader.map(|reader| Reader {
+            known: false,
+            ..reader.clone()
+        });
+        let request = Request::get(next);
+        self.begin(&self.guest, request, Some(origin), reader.as_ref())
             .await
     }
 
@@ -502,8 +545,10 @@ impl Net {
         client: &Client,
         request: Request,
         origin: Option<String>,
+        reader: Option<&Reader>,
     ) -> Result<Reply, Failure> {
-        self.begin(client, request, origin).await?.whole().await
+        let reply = self.begin(client, request, origin, reader);
+        reply.await?.whole().await
     }
 
     /// Like `send`, but files that Crust can't show are saved instead.
@@ -512,14 +557,15 @@ impl Net {
         client: &Client,
         request: Request,
         origin: Option<String>,
+        reader: &Reader,
     ) -> Result<Reply, Failure> {
-        match self.begin(client, request, origin).await? {
+        match self.begin(client, request, origin, Some(reader)).await? {
             Begun::Here(reply) => Ok(reply),
-            Begun::Coming(reply, _) if downloads::is_file(&reply) => {
+            Begun::Coming(reply, ..) if downloads::is_file(&reply) => {
                 self.downloads.start(self, reply, None, false);
                 Err(Failure::Saving)
             }
-            Begun::Coming(reply, _turn) => whole(reply).await,
+            coming => coming.whole().await,
         }
     }
 
@@ -529,7 +575,7 @@ impl Net {
         self.start(async move {
             let own = same_site(&page, &url);
             let client = if own { &net.open } else { &net.guest };
-            let reply = match net.begin(client, Request::get(url), None).await {
+            let reply = match net.begin(client, Request::get(url), None, None).await {
                 Ok(Begun::Here(reply)) => {
                     let mut answer = http::Response::new(reply.body);
                     if let Some(Ok(kind)) = reply.kind.map(|kind| kind.parse()) {
@@ -537,7 +583,7 @@ impl Net {
                     }
                     Response::from(answer)
                 }
-                Ok(Begun::Coming(reply, _)) => reply,
+                Ok(Begun::Coming(reply, ..)) => reply,
                 Err(error) => {
                     eprintln!("Couldn't save a file: {error}");
                     return;
@@ -547,11 +593,22 @@ impl Net {
         });
     }
 
+    /// Finds an answer that is still good without asking the site.
+    pub async fn kept(&self, request: &Request, reader: &Reader) -> Option<Reply> {
+        let cookies = reader.known.then(|| self.cookies.cookies(&request.url));
+        let wish = self.cache.wish(request, reader, None, cookies.flatten())?;
+        let kept = self.cache.find(&wish).await?;
+        let good = Cache::is_good(&kept, &wish);
+        good.then(|| kept.reply(request.url.clone()))
+    }
+
+    /// With a `reader`, what was kept from before can be the answer.
     async fn begin(
         &self,
         client: &Client,
-        request: Request,
+        mut request: Request,
         origin: Option<String>,
+        reader: Option<&Reader>,
     ) -> Result<Begun, Failure> {
         match request.url.scheme() {
             "data" => {
@@ -574,6 +631,24 @@ impl Net {
                 return Err(Failure::Other(reason));
             }
         }
+        let url = request.url.clone();
+        let wish = reader.and_then(|reader| {
+            let cookies = reader.known.then(|| self.cookies.cookies(&url)).flatten();
+            self.cache
+                .wish(&request, reader, origin.as_deref(), cookies)
+        });
+        let mut kept = None;
+        if let Some(wish) = &wish {
+            kept = self.cache.find(wish).await;
+            if let Some(kept) = kept.take_if(|kept| Cache::is_good(kept, wish)) {
+                return Ok(Begun::Here(kept.reply(url)));
+            }
+            if wish.is_only_kept() {
+                return Err(Failure::other("Crust didn't keep it"));
+            }
+            kept = kept.filter(|kept| kept.ask(&mut request.headers));
+        }
+        let changes = ![Method::GET, Method::HEAD, Method::OPTIONS].contains(&request.method);
         let site = request.url.host_str().unwrap_or_default().to_owned();
         let turns = {
             let mut sites = self.sites.lock().expect("no panics while held");
@@ -597,7 +672,18 @@ impl Net {
             (Body::Form(form), _) => call.form(&form),
         };
         let reply = call.send().await.map_err(|error| describe(&error))?;
-        Ok(Begun::Coming(reply, turn))
+        if let Some(mut kept) = kept
+            && reply.status() == StatusCode::NOT_MODIFIED
+        {
+            self.cache.renew(&mut kept, reply.headers());
+            return Ok(Begun::Here(kept.reply(url)));
+        }
+        if let Some(reader) = reader.filter(|_| changes && !reply.status().is_server_error()) {
+            self.cache.changed(&url, &reader.site);
+        }
+        let (status, headers) = (reply.status(), reply.headers());
+        let saving = wish.and_then(|wish| self.cache.saving(wish, status, reply.url(), headers));
+        Ok(Begun::Coming(reply, turn, saving))
     }
 }
 
@@ -605,35 +691,41 @@ impl Net {
 pub enum Begun {
     Here(Reply),
     /// What it says is still on its way. The site gets fewer requests at once until it is there.
-    Coming(Response, OwnedSemaphorePermit),
+    Coming(Response, OwnedSemaphorePermit, Option<Box<Saving>>),
 }
 
 impl Begun {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::Here(reply) => reply.status,
-            Self::Coming(reply, _) => reply.status(),
+            Self::Coming(reply, ..) => reply.status(),
         }
     }
 
     pub fn url(&self) -> &Url {
         match self {
             Self::Here(reply) => &reply.url,
-            Self::Coming(reply, _) => reply.url(),
+            Self::Coming(reply, ..) => reply.url(),
         }
     }
 
     pub fn headers(&self) -> &HeaderMap {
         match self {
             Self::Here(reply) => &reply.headers,
-            Self::Coming(reply, _) => reply.headers(),
+            Self::Coming(reply, ..) => reply.headers(),
         }
     }
 
     pub async fn whole(self) -> Result<Reply, Failure> {
         match self {
             Self::Here(reply) => Ok(reply),
-            Self::Coming(reply, _turn) => whole(reply).await,
+            Self::Coming(reply, _turn, saving) => {
+                let reply = whole(reply).await?;
+                if let Some(saving) = saving {
+                    saving.whole(reply.body.clone());
+                }
+                Ok(reply)
+            }
         }
     }
 }
@@ -884,13 +976,20 @@ impl Code {
         if text.len() < READ_APART {
             return done(Self::Text(text));
         }
+        if let Some(done) = ahead::claim(&text, Box::new(done)) {
+            Self::read_now(Arc::new(text), done);
+        }
+    }
+
+    /// Reads a script on another thread.
+    pub fn read_now(text: Arc<String>, done: impl FnOnce(Self) + Send + 'static) {
         let read = move || {
             media::look_ahead(&text);
             let parsed = catch_unwind(AssertUnwindSafe(|| ParsedScript::parse(&text)));
             done(match parsed {
                 Ok(Some(parsed)) => Self::Parsed(Box::new(parsed)),
                 // Reading it again on the page's thread tells what's wrong.
-                _ => Self::Text(text),
+                _ => Self::Text(Arc::unwrap_or_clone(text)),
             });
         };
         if let Err(mpsc::SendError(read)) = READERS.send(Box::new(read)) {
@@ -1071,6 +1170,7 @@ impl ScriptFetcher for Scripts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
@@ -1096,5 +1196,162 @@ mod tests {
         ));
         assert!(!same_site(&url("https://a.test/"), &url("https://b.test/")));
         assert!(!same_site(&url("https://a.test/"), &url("http://a.test/")));
+    }
+
+    struct Asleep;
+
+    impl NetWaker for Asleep {
+        fn wake(&self, _: usize) {}
+    }
+
+    /// A site on this computer. It notes each request, and says that /old has never changed.
+    fn site(asked: Arc<Mutex<Vec<String>>>) -> Url {
+        use std::io::{BufRead, BufReader, Write};
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let home = url(&format!("http://{}/", door.local_addr().unwrap()));
+        std::thread::spawn(move || {
+            for line in door.incoming() {
+                let mut line = line.unwrap();
+                let words = BufReader::new(&line).lines().map(Result::unwrap);
+                let words: Vec<_> = words.take_while(|word| !word.is_empty()).collect();
+                let path = words[0].split(' ').nth(1).unwrap().to_owned();
+                let asks = words.iter().any(|word| word == "if-none-match: \"1\"");
+                let mut asked = asked.lock().unwrap();
+                asked.push(format!("{path}{}", if asks { "?" } else { "" }));
+                let count = asked.len();
+                drop(asked);
+                let rules = match &*path {
+                    "/good" => "cache-control: max-age=1000",
+                    "/old" => "etag: \"1\"",
+                    "/never" => "cache-control: no-store, max-age=1000",
+                    "/theirs" => "cache-control: max-age=1000\r\nvary: x-mine",
+                    _ => "x-nothing: 1",
+                };
+                let reply = if asks {
+                    format!("HTTP/1.1 304 Same\r\n{rules}\r\nconnection: close\r\n\r\n")
+                } else {
+                    let body = format!("answer {count}");
+                    let length = body.len();
+                    format!(
+                        "HTTP/1.1 200 OK\r\n{rules}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+                    )
+                };
+                line.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        home
+    }
+
+    #[test]
+    fn nothing_is_loaded_twice_without_need() {
+        let _ = rustls_graviola::default_provider().install_default();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _inside = runtime.enter();
+        let name = format!("crust-net-cache-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let store = Arc::new(crate::settings::Store::open(None));
+        let new = |folder: Option<&Path>| {
+            Net::new(
+                runtime.handle().clone(),
+                Arc::new(Asleep),
+                Arc::new(Shields::open(None, None)),
+                Arc::new(Downloads::new(Arc::clone(&store), false)),
+                folder,
+            )
+        };
+        let net = new(Some(&folder));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let home = site(Arc::clone(&asked));
+        let get = |net: &Arc<Net>, path: &str, page: &str, mine: &str, mode: &str| {
+            let request = json!({
+                "url": home.join(path).unwrap(), "method": "GET", "headers": [["x-mine", mine]],
+                "body": null, "cookies": true, "cache": mode,
+            });
+            let page = if page.is_empty() {
+                home.clone()
+            } else {
+                url(page)
+            };
+            let reply = runtime.block_on(async {
+                let reply = net.fetch(serde_json::from_value(request).unwrap(), &page);
+                reply.await?.whole().await
+            });
+            // Files are written on the side.
+            std::thread::sleep(Duration::from_millis(150));
+            reply.map(|reply| reply.text()).unwrap_or_default()
+        };
+        let said = |path: &str, mode: &str| get(&net, path, "", "", mode);
+
+        assert_eq!(said("/good", "only-if-cached"), "");
+        assert_eq!(said("/good", "default"), "answer 1");
+        assert_eq!(said("/good", "default"), "answer 1");
+        assert_eq!(said("/good#part", "only-if-cached"), "answer 1");
+        assert_eq!(said("/good", "no-store"), "answer 2");
+        assert_eq!(said("/good", "default"), "answer 1");
+        assert_eq!(said("/good", "reload"), "answer 3");
+        assert_eq!(said("/good", "default"), "answer 3");
+
+        assert_eq!(said("/old", "default"), "answer 4");
+        assert_eq!(said("/old", "default"), "answer 4");
+        assert_eq!(said("/old", "force-cache"), "answer 4");
+        assert_eq!(asked.lock().unwrap().split_off(3), ["/old", "/old?"]);
+
+        asked.lock().unwrap().clear();
+        assert_eq!(said("/never", "default"), "answer 1");
+        assert_eq!(said("/never", "default"), "answer 2");
+        assert_eq!(said("/other", "default"), "answer 3");
+        assert_eq!(said("/other", "force-cache"), "answer 4");
+
+        assert_eq!(get(&net, "/theirs", "", "a", "default"), "answer 5");
+        assert_eq!(get(&net, "/theirs", "", "a", "default"), "answer 5");
+        assert_eq!(get(&net, "/theirs", "", "b", "default"), "answer 6");
+
+        // After a reload with Shift, and when browsing data is cleared, everything comes anew.
+        net.cache.load_anew(&home);
+        assert_eq!(said("/good", "default"), "answer 7");
+        net.forget_sites();
+        assert_eq!(said("/good", "only-if-cached"), "");
+
+        // Another browser with the same folder has it, a private one never does.
+        std::thread::sleep(Duration::from_millis(1100));
+        assert_eq!(said("/good", "default"), "answer 8");
+        assert_eq!(
+            get(&new(Some(&folder)), "/good", "", "", "default"),
+            "answer 8"
+        );
+        let private = new(None);
+        assert_eq!(get(&private, "/good", "", "", "default"), "answer 9");
+        assert_eq!(get(&private, "/good", "", "", "default"), "answer 10");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn sites_cannot_tell_what_others_loaded() {
+        let page = url("https://a.test/x");
+        let request = Request::get(url("https://cdn.test/font"));
+        let folder = std::env::temp_dir().join(format!("crust-apart-{}", std::process::id()));
+        let cache = Cache::new(Some(folder.clone()));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let wish = |page: &Url, known| {
+                let reader = Reader::new(page, known);
+                cache.wish(&request, &reader, None, None).unwrap()
+            };
+            let mut headers = HeaderMap::new();
+            headers.insert("cache-control", "max-age=1000".parse().unwrap());
+            let ok = StatusCode::OK;
+            let saving = cache.saving(wish(&page, false), ok, &request.url, &headers);
+            saving.unwrap().whole("letters".into());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(cache.find(&wish(&page, false)).await.is_some());
+            assert!(cache.find(&wish(&page, true)).await.is_none());
+            assert!(
+                cache
+                    .find(&wish(&url("https://b.test/"), false))
+                    .await
+                    .is_none()
+            );
+        });
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

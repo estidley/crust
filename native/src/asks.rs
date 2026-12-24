@@ -1,6 +1,7 @@
 //! What scripts load by themselves: `fetch`, modules and `WebSocket`s. Other
 //! sites have to agree before a script can read their answers.
 
+use crate::cache::{Mode, Reader};
 use crate::net::{Begun, Failure, Net, Reply, describe, is_web, origin_of, same_site};
 use blitz_traits::net::{Body, Method, Request, Url};
 use futures_util::{SinkExt, StreamExt};
@@ -58,6 +59,8 @@ pub struct Asked {
     /// One character per byte.
     pub body: Option<String>,
     pub cookies: bool,
+    #[serde(default)]
+    pub cache: Mode,
 }
 
 /// What a script sends through a `WebSocket`.
@@ -76,7 +79,12 @@ impl Net {
         let mut request = Request::get(url);
         self.check(&mut request.url, page, "script")?;
         let same = same_site(page, &request.url);
-        Ok(self.ask(same, request, None).await?.sound()?.text())
+        let reader = Reader::new(page, same);
+        let url = request.url.clone();
+        let reply = self.ask(same, request, None, Some(&reader)).await?;
+        let code = reply.sound()?.text();
+        self.ahead.needed(self, page, &url, same, code.len());
+        Ok(code)
     }
 
     /// Loads a module for a script on `page`.
@@ -87,6 +95,7 @@ impl Net {
             headers: Vec::new(),
             body: None,
             cookies: true,
+            cache: Mode::Default,
         };
         self.fetch(asked, page).await?.whole().await?.sound()
     }
@@ -118,7 +127,21 @@ impl Net {
         let reads = [Method::GET, Method::HEAD].contains(&request.method);
         let shown = (!same || !reads).then(|| origin.clone());
         let own = same && asked.cookies;
-        let reply = self.start_asking(own, request, shown).await?;
+        let mut reader = Reader::new(page, own);
+        reader.mode = asked.cache;
+        // Caches on the way have to know, too.
+        let rule = match asked.cache {
+            Mode::NoStore | Mode::Reload => Some("no-cache"),
+            Mode::NoCache => Some("max-age=0"),
+            Mode::Default | Mode::ForceCache | Mode::OnlyIfCached => None,
+        };
+        if let Some(rule) = rule {
+            let place = request.headers.entry(header::CACHE_CONTROL);
+            place.or_insert(HeaderValue::from_static(rule));
+        }
+        let reply = self
+            .start_asking(own, request, shown, Some(&reader))
+            .await?;
         let allowed = reply.url().scheme() == "data"
             || reply.url().origin() == page.origin()
             || lets_in(reply.headers(), &origin);
@@ -143,7 +166,9 @@ impl Net {
         if !special.is_empty() {
             add(header::ACCESS_CONTROL_REQUEST_HEADERS, &special.join(","))?;
         }
-        let answer = self.ask(false, question, Some(origin.to_owned())).await?;
+        let answer = self
+            .ask(false, question, Some(origin.to_owned()), None)
+            .await?;
         let methods = words(answer.headers.get(header::ACCESS_CONTROL_ALLOW_METHODS));
         let names = words(answer.headers.get(header::ACCESS_CONTROL_ALLOW_HEADERS));
         let says = |list: &[String], wanted: &str| {
@@ -348,7 +373,7 @@ pub fn latin1(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
-fn bytes(latin1: &str) -> Vec<u8> {
+pub fn bytes(latin1: &str) -> Vec<u8> {
     latin1.chars().map(|letter| letter as u8).collect()
 }
 

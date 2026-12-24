@@ -359,9 +359,9 @@ async fn load(net: &Net, page: &Url, postman: &Postman, id: u64, asked: Asked) {
         let blocked = matches!(error, Failure::Blocked);
         json!({ "error": error.to_string(), "blocked": blocked })
     };
-    let (mut reply, _turn) = match net.fetch(asked, page).await {
+    let (mut reply, _turn, mut saving) = match net.fetch(asked, page).await {
         Ok(Begun::Here(reply)) => return say(for_scripts(&reply, page)),
-        Ok(Begun::Coming(reply, turn)) => (reply, turn),
+        Ok(Begun::Coming(reply, turn, saving)) => (reply, turn, saving),
         Err(error) => return say(failed(&error)),
     };
     let mut answer = head_for_scripts(reply.status(), reply.url(), reply.headers(), page);
@@ -369,6 +369,9 @@ async fn load(net: &Net, page: &Url, postman: &Postman, id: u64, asked: Asked) {
     match collect(&mut reply, &mut piece, AT_ONCE).await {
         Ok(true) => {
             add_body(&mut answer, &piece);
+            if let Some(saving) = saving {
+                saving.whole(piece.into());
+            }
             return say(answer);
         }
         Ok(false) => {}
@@ -378,12 +381,20 @@ async fn load(net: &Net, page: &Url, postman: &Postman, id: u64, asked: Asked) {
     say(answer);
     loop {
         if !piece.is_empty() {
+            if let Some(saving) = &mut saving {
+                saving.add(&piece);
+            }
             say(json!({ "piece": latin1(&piece) }));
             piece.clear();
         }
         match reply.chunk().await {
             Ok(Some(chunk)) => piece.extend_from_slice(&chunk),
-            Ok(None) => return say(json!({ "end": true })),
+            Ok(None) => {
+                if let Some(saving) = saving {
+                    saving.end();
+                }
+                return say(json!({ "end": true }));
+            }
             Err(error) => return say(failed(&describe(&error))),
         }
         if let Err(error) = collect(&mut reply, &mut piece, CLOSELY).await {

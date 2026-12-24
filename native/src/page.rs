@@ -1529,6 +1529,69 @@ mod tests {
     }
 
     #[test]
+    fn remembered_properties_follow_every_change() {
+        // Two families of objects go through the same changes. The code that reads one of them
+        // remembers where it found something. The code for the other one is new each time.
+        let code = r#"(() => {
+            let seed = 7;
+            const random = (most) => (seed = (seed * 48271) % 2147483647) % most;
+            const family = () => {
+                const levels = [Object.prototype];
+                for (let i = 0; i < 5; i++) {
+                    class Level {}
+                    const made = i % 2 ? Level.prototype : {};
+                    Object.setPrototypeOf(made, levels.at(-1));
+                    levels.push(made);
+                }
+                // Objects with this many properties change in place.
+                for (const level of [levels[1], levels[3]]) for (let i = 0; i < 1100; i++) level['many' + i] = i;
+                const top = levels[1], said = [];
+                Object.assign(top, { a: 1, x: 'x', f() { return 'f' + this.name; } });
+                Object.defineProperty(top, 'y', { configurable: true, get() { return 'y' + this.name; }, set(v) { said.push(this.name + v); } });
+                const children = [0, 1, 2].map((name) => Object.assign(Object.create(levels.at(-1)), { name }));
+                return { levels: levels.slice(1), children, said };
+            };
+            const read = (o) => [o.x, o.y, typeof o.f === 'function' ? o.f() : o.f].join();
+            const write = (o, v) => { o.y = v; };
+            const fresh = (code) => (0, eval)(code + '//' + seed);
+            const change = ({ levels, children }, kind, at, name, n) => {
+                const level = at < 5 ? levels[at] : children[at - 5];
+                const set = (about) => Object.defineProperty(level, name, { configurable: true, ...about });
+                if (kind < 2) set({ value: n, writable: n % 3 > 0 });
+                else if (kind < 4) delete level[name];
+                else if (kind === 4) set({ get() { return n + '!' + this.name; } });
+                else if (kind === 5) set({ get() { return n; }, set(v) { this['z' + n % 4] = v; } });
+                else if (kind === 6) set({ value() { return n + 'f' + this.name; }, writable: true });
+                else if (kind === 7) level['other' + n % 9] = n;
+                else if (kind === 8) delete level['other' + n % 9];
+                else if (kind === 9 && at > 0) Object.setPrototypeOf(level, at < 5 ? levels[n % at] : levels[n % 5]);
+                else if (kind === 10 && at > 0) Object.setPrototypeOf(level, levels[Math.min(at, 5) - 1]);
+            };
+            const one = family(), two = family();
+            for (let i = 0; i < 3000; i++) for (const child of one.children) read(child);
+            for (let i = 0; i < 4000; i++) {
+                const about = [random(11), random(8), ['a', 'x', 'y', 'f'][random(4)], random(1000)];
+                change(one, ...about);
+                change(two, ...about);
+                for (let k = 0; k < 3; k++) {
+                    const now = fresh('(o) => [o.x, o.y, typeof o.f === "function" ? o.f() : o.f].join()');
+                    const put = fresh('(o, v) => { o.y = v; }');
+                    for (let c = 0; c < 3; c++) {
+                        write(one.children[c], i); put(two.children[c], i);
+                        const [a, b] = [read(one.children[c]), now(two.children[c])];
+                        if (a !== b) return `step ${i} ${about} child ${c}: ${a} instead of ${b}`;
+                    }
+                }
+                const [a, b] = [one, two].map(({ said, children }) => JSON.stringify([said.splice(0), children.map((o) => Object.entries(o))]));
+                if (a !== b) return `step ${i} ${about} wrote ${a} instead of ${b}`;
+            }
+            return 'all the same';
+        })()"#;
+        let said = answer(code);
+        assert!(said.contains("\"all the same\""), "{said}");
+    }
+
+    #[test]
     fn promises_go_on_after_each_listener() {
         let markup = "<body style='margin:0'><div id=box style='height:100px'></div>";
         let code = "globalThis.log = [];

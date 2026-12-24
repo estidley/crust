@@ -35,6 +35,34 @@ pub(crate) struct CacheEntry {
     pub(crate) slot: Slot,
 }
 
+/// Where a property is that comes from further up than the object's own prototype, as most
+/// properties of page elements do.
+#[derive(Clone, Debug, Trace, Finalize)]
+pub(crate) struct Distant {
+    shape: Shape,
+    /// The prototypes up to the one that has the property.
+    way: ThinVec<Step>,
+    #[unsafe_ignore_trace]
+    slot: Slot,
+}
+
+/// A prototype as it was when something was found behind it.
+#[derive(Clone, Debug, Trace, Finalize)]
+struct Step {
+    prototype: JsObject,
+    shape: Shape,
+    #[unsafe_ignore_trace]
+    changes: u32,
+}
+
+impl Step {
+    fn is_unchanged(&self) -> bool {
+        let prototype = self.prototype.borrow();
+        let shape = prototype.shape();
+        same(shape, &self.shape) && shape.changes() == self.changes
+    }
+}
+
 /// An inline cache entry for a property access.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct InlineCache {
@@ -52,6 +80,13 @@ pub(crate) struct InlineCache {
 
     /// What happened when setting the property added it. Once this is full, nothing more is learned.
     pub(crate) added: GcRefCell<ThinVec<Addition>>,
+
+    /// Properties from further up.
+    pub(crate) distant: GcRefCell<ThinVec<Distant>>,
+
+    /// How often this place has looked for a property further up.
+    #[unsafe_ignore_trace]
+    pub(crate) looked: Cell<u8>,
 }
 
 /// How an object changes when a property is added to it. Constructors do this all the time, and
@@ -130,6 +165,12 @@ fn same(a: &Shape, b: &Shape) -> bool {
     a.to_addr_usize() == b.to_addr_usize()
 }
 
+/// Whether nothing special happens when a property is read or set.
+fn reads_ordinarily(object: &JsObject) -> bool {
+    std::ptr::fn_addr_eq(object.vtable().__get__, ORDINARY_INTERNAL_METHODS.__get__)
+        && is_ordinary(object)
+}
+
 /// Whether nothing special happens when a property is set.
 fn is_ordinary(object: &JsObject) -> bool {
     let (own, ordinary) = (object.vtable(), &ORDINARY_INTERNAL_METHODS);
@@ -161,6 +202,8 @@ impl InlineCache {
             entries: GcRefCell::new(ThinVec::new()),
             megamorphic: Cell::new(false),
             added: GcRefCell::new(ThinVec::new()),
+            distant: GcRefCell::default(),
+            looked: Cell::new(0),
         }
     }
 
@@ -246,6 +289,65 @@ impl InlineCache {
             address: shape.to_addr_usize(),
             slot,
         });
+    }
+
+    /// Remembers where an object gets the property from, if that's further up than its prototype.
+    pub(crate) fn look_further(&self, object: &JsObject, name: &PropertyKey) {
+        /// Prototypes change while a page starts, and what was found is forgotten then.
+        const MOST_LOOKS: u8 = 32;
+        const LONGEST_WAY: usize = 8;
+
+        let looked = self.looked.get();
+        if looked == MOST_LOOKS || self.distant.borrow().len() == PIC_CAPACITY {
+            return;
+        }
+        self.looked.set(looked + 1);
+        let shape = object.borrow().shape().clone();
+        // Such a shape belongs to one object only, and changes all the time.
+        if shape.is_unique() || !reads_ordinarily(object) || shape.lookup(name).is_some() {
+            return;
+        }
+        let mut way = ThinVec::new();
+        let mut next = shape.prototype();
+        while let Some(prototype) = next {
+            if way.len() == LONGEST_WAY || !reads_ordinarily(&prototype) {
+                return;
+            }
+            let its = prototype.borrow().shape().clone();
+            let found = its.lookup(name);
+            next = its.prototype();
+            way.push(Step {
+                prototype,
+                changes: its.changes(),
+                shape: its,
+            });
+            if let Some(slot) = found {
+                if way.len() > 1 {
+                    let mut distant = self.distant.borrow_mut();
+                    distant.push(Distant { shape, way, slot });
+                }
+                return;
+            }
+        }
+    }
+
+    /// What an object of this shape gets from further up, if that's known: the value or the getter,
+    /// or the setter.
+    pub(crate) fn distant(&self, shape: &Shape, setter: bool) -> Option<(JsValue, Slot)> {
+        let all = self.distant.borrow();
+        let at = all.iter().position(|known| same(&known.shape, shape))?;
+        let known = &all[at];
+        if setter && !known.slot.attributes.has_set() {
+            return None;
+        }
+        if known.way.iter().all(Step::is_unchanged) {
+            let last = known.way.last()?.prototype.borrow();
+            let place = known.slot.index as usize + usize::from(setter);
+            return Some((last.properties().storage[place].clone(), known.slot));
+        }
+        drop(all);
+        self.distant.borrow_mut().swap_remove(at);
+        None
     }
 
     /// Returns the cached slot for a shape.

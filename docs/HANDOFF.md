@@ -265,11 +265,11 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       Chrome 127) and an empty canvas without transparency (black, Chrome clear) differ. Not looked at
       yet: "alpha and modes" (canvas), "functions on the interfaces" (webgl), and the width of the page
       in "boxes" (shadow). In "behave", Crust passes all 46 and Chrome 44. *Claude*
-- [ ] **Next for speed:** the inline caches (`boa/engine/src/vm/inline_cache`) know properties of the
-      object and of its direct prototype only. Those of page elements are two to four prototypes up, so
-      each use of `className` or `textContent` searches all of them: about 40% of the dom part of the
-      script test. A deeper cache has to notice when any prototype on the way changes. After that, the
-      wrappers in `src/web` around page functions (18%). *Claude*
+- [x] Properties from further up than the direct prototype are remembered (`Distant` in
+      `boa/engine/src/vm/inline_cache`), and page elements share shapes (`JsObject::one_of_many`). Each
+      use checks that no prototype on the way changed. `remembered_properties_follow_every_change` in
+      `src/page.rs` compares it with code that remembers nothing. *Claude*
+- [ ] **Next for speed:** the wrappers in `src/web` around `createElement` and `appendChild`. *Claude*
 - [ ] Compare versions with `compare.py speed --only rust` in turns. Single runs of `measure.py` differ
       by 10 ms with what else the PC does. *Claude*
 - [ ] Speed of 0.1.9 on 24 Dec, Chrome in brackets (`tools/compare/measure.py`, 15 rounds): window 82 ms

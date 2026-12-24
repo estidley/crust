@@ -226,6 +226,16 @@ impl JsObject {
         JsObject { inner }.upcast()
     }
 
+    /// Creates an object of which there are many alike. They share how their properties are laid
+    /// out, so code that finds a property of one of them finds it faster in the next.
+    pub fn one_of_many<O: Into<Option<Self>>, T: NativeObject>(
+        prototype: O,
+        data: T,
+        context: &Context,
+    ) -> Self {
+        Self::from_proto_and_data_with_shared_shape(context.root_shape(), prototype, data).upcast()
+    }
+
     /// Creates a new object with the provided prototype and object data.
     ///
     /// This is equivalent to calling the specification's abstract operation [`OrdinaryObjectCreate`],

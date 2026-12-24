@@ -184,6 +184,14 @@ impl Shape {
         }
     }
 
+    /// How often the shape changed without becoming another one.
+    pub(crate) fn changes(&self) -> u32 {
+        match &self.inner {
+            Inner::Shared(_) => 0,
+            Inner::Unique(shape) => shape.changes(),
+        }
+    }
+
     /// Reads what the prototype keeps at a place.
     pub(crate) fn inherited(&self, index: usize) -> Option<JsValue> {
         let read = |prototype: &JsObject| prototype.borrow().properties().storage[index].clone();

@@ -121,7 +121,7 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         (proto, is_body)
     };
 
-    let wrapper = JsObject::from_proto_and_data(Some(proto), NodeRef { node_id });
+    let wrapper = JsObject::one_of_many(Some(proto), NodeRef { node_id }, context);
     if is_body {
         define_window_forwarding_handlers(&wrapper, context);
     }

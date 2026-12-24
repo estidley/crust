@@ -8,6 +8,8 @@
 - Scripts call the most used functions for text, numbers, lists, maps and page elements the short way,
   which only `Math` had. A call that does little takes half the time. Whole numbers become text faster.
 - Joining text with `+` runs straight from compiled code and takes about two thirds of the time.
+- Scripts remember where the properties of page elements are, such as `className` and `textContent`.
+  Before, they searched up to five levels for them each time.
 
 ## v0.1.9
 

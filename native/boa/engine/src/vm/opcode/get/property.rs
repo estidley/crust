@@ -65,6 +65,17 @@ fn get_by_name<const LENGTH: bool>(
         context.vm.set_register(dst.into(), result);
         return Ok(());
     }
+    if let Some((mut value, slot)) = ic.distant(object_borrowed.shape(), false) {
+        drop(object_borrowed);
+        if slot.attributes.is_accessor_descriptor() {
+            value = match value.as_object() {
+                Some(getter) if slot.attributes.has_get() => getter.call(receiver, &[], context)?,
+                _ => JsValue::undefined(),
+            };
+        }
+        context.vm.set_register(dst.into(), value);
+        return Ok(());
+    }
 
     drop(object_borrowed);
 
@@ -84,6 +95,8 @@ fn get_by_name<const LENGTH: bool>(
         {
             ic.set(shape, slot);
         }
+    } else {
+        context.vm.frame().code_block.ic[usize::from(index)].look_further(&object, &key);
     }
 
     context.vm.set_register(dst.into(), result);
@@ -102,7 +115,11 @@ pub(crate) fn known_property(value: &JsValue, cache: usize, context: &Context) -
     };
     let object = object.borrow();
     let shape = object.shape();
-    let slot = context.vm.frame().code_block.ic[cache].slot(shape)?;
+    let cache = &context.vm.frame().code_block.ic[cache];
+    let Some(slot) = cache.slot(shape) else {
+        let (value, slot) = cache.distant(shape, false)?;
+        return (!slot.attributes.is_accessor_descriptor()).then_some(value);
+    };
     if slot.attributes.has_get() {
         return None;
     }

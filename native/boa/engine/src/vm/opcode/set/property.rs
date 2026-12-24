@@ -90,6 +90,14 @@ fn set_by_name(
         }
         return Ok(());
     }
+    if let Some((setter, slot)) = ic.distant(object_borrowed.shape(), true)
+        && slot.attributes.has_set()
+        && let Some(setter) = setter.as_object()
+    {
+        drop(object_borrowed);
+        setter.call(receiver, std::slice::from_ref(&value), context)?;
+        return Ok(());
+    }
     let shape_before = object_borrowed.shape().to_addr_usize();
     drop(object_borrowed);
 
@@ -124,6 +132,8 @@ fn set_by_name(
         {
             ic.set(shape, slot);
         }
+    } else if succeeded {
+        context.vm.frame().code_block.ic[usize::from(index)].look_further(&object, &name);
     }
     if succeeded && let Some(before) = before {
         context.vm.frame().code_block.ic[usize::from(index)].learn(before, &object, &name);

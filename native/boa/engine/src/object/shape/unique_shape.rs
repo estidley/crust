@@ -1,4 +1,7 @@
-use std::{cell::RefCell, fmt::Debug};
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Debug,
+};
 
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 
@@ -20,6 +23,10 @@ struct Inner {
 
     /// The prototype of the shape.
     prototype: GcRefCell<JsPrototype>,
+
+    /// How often the shape changed without becoming another one.
+    #[unsafe_ignore_trace]
+    changes: Cell<u32>,
 }
 
 /// Represents a [`Shape`] that is not shared with any other object.
@@ -40,6 +47,7 @@ impl UniqueShape {
             inner: Gc::new(Inner {
                 property_table: RefCell::new(property_table),
                 prototype: GcRefCell::new(prototype),
+                changes: Cell::new(0),
             }),
         }
     }
@@ -51,6 +59,7 @@ impl UniqueShape {
     ) {
         *self.inner.property_table.borrow_mut() = property_table;
         *self.inner.prototype.borrow_mut() = prototype;
+        self.changed();
     }
 
     /// Get the prototype of the [`UniqueShape`].
@@ -67,6 +76,7 @@ impl UniqueShape {
     pub(crate) fn insert_property_transition(&self, key: TransitionKey) -> Self {
         let mut property_table = self.property_table().borrow_mut();
         property_table.insert(key.property_key, key.attributes);
+        self.changed();
         self.clone()
     }
 
@@ -147,6 +157,7 @@ impl UniqueShape {
         if slot.attributes.width_match(key.attributes) {
             slot.attributes = key.attributes;
             property_table.keys[index].1.attributes = key.attributes;
+            self.changed();
             // TODO: invalidate the pointer.
             return ChangeTransition {
                 shape: self.clone().into(),
@@ -231,6 +242,15 @@ impl UniqueShape {
     /// Gets all keys first strings then symbols in creation order.
     pub(crate) fn keys(&self) -> Vec<PropertyKey> {
         self.property_table().borrow().keys()
+    }
+
+    /// How often the shape changed without becoming another one.
+    pub(crate) fn changes(&self) -> u32 {
+        self.inner.changes.get()
+    }
+
+    fn changed(&self) {
+        self.inner.changes.set(self.inner.changes.get().wrapping_add(1));
     }
 
     /// Return location in memory of the [`UniqueShape`].

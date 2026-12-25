@@ -270,6 +270,22 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       use checks that no prototype on the way changed. `remembered_properties_follow_every_change` in
       `src/page.rs` compares it with code that remembers nothing. *Claude*
 - [ ] **Next for speed:** the wrappers in `src/web` around `createElement` and `appendChild`. *Claude*
+- [x] Regular expressions no longer scan a whole Latin-1 text to see whether it is ASCII before
+      every match. A global search asks that once for each match, so searching a long text with
+      `exec` in a loop took time in proportion to the length times the number of matches. The answer
+      is now kept for the text asked about last, which is kept alive so its address can't be reused.
+      The regular expression engine is kept in `native/regress`, changed so that text stored as
+      bytes can skip ahead to where a match may start even though UTF-16 support is compiled in,
+      and so that literal ASCII characters at the start of a pattern are used for that.
+      `latin1_searches_keep_their_rules_when_texts_change` in `src/page.rs` checks Latin-1 text with
+      and without characters outside ASCII, slices, the `i`, `y`, `u` and `s` flags, and going back
+      and forth between texts. In 12 pairs of runs in turns of the heavy script test (sieve, sort,
+      ray and sphere, JSON, and regular expressions) against `230e6fd`, the regular expression part
+      took 281 ms (10,723.5 before) and the whole test 2,691.5 ms (13,311.5), each faster in all 12,
+      with the same checksums. In 12 pairs of `compare.py speed` runs in turns, the script test took
+      63.5 ms (65), faster in 7, the same in 1, and slower in 4; an earlier set of 12 pairs took
+      65.5 ms (63.5), faster in 2, the same in 1, and slower in 9, so the small speed test is about
+      the same. The `compare.py` pages give the same answers as before. *Grok*
 - [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
       takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
       takes as long as before. Next to Chrome, 15 rounds: window 82 ms (Chrome 261), first

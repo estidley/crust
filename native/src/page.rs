@@ -3412,4 +3412,41 @@ mod tests {
         assert!(said[0].contains("\"first\""), "{said:?}");
         assert!(said[1].contains("\"second\""), "{said:?}");
     }
+    #[test]
+    fn latin1_searches_keep_their_rules_when_texts_change() {
+        // The engine remembers whether the last Latin-1 text was ASCII, so searching
+        // different texts one after another must still read each one correctly.
+        let code = r#"(() => {
+            var out = [];
+            var ascii = ''; for (var i = 0; i < 300; i++) ascii += 'id=' + i + ';';
+            var re = /id=(\d+);/g;
+            var count = 0, sum = 0, m;
+            while ((m = re.exec(ascii)) !== null) { count++; sum += Number(m[1]); }
+            out.push(count, sum, re.lastIndex);
+            var latin = 'caf\u00e9 CAF\u00c9 caf\u00e9';
+            out.push(latin.match(/caf\u00e9/g).length, latin.match(/CAF\u00c9/gi).length, latin.match(/caf\u00e9/gi).length);
+            out.push(/\u00e9/i.test('\u00c9'), /\u00c9/.exec(latin).index, /[\u00e0-\u00ff]+/g.exec('ab\u00e9\u00e8cd').index);
+            var wide = ascii + '\u0100';
+            re.lastIndex = 0; count = 0;
+            while (re.exec(wide) !== null) count++;
+            out.push(count);
+            re.lastIndex = 0; count = 0;
+            while (re.exec(ascii) !== null) count++;
+            out.push(count);
+            var part = latin.slice(5);
+            out.push(part, /caf/.exec(part).index, /^CAF/i.test(part));
+            var same = ascii.slice(0);
+            re.lastIndex = 0; count = 0;
+            while (re.exec(same) !== null) count++;
+            out.push(count);
+            out.push('a\u00e9b'.replace(/\u00e9/, '-'), '\u00c9'.toLowerCase() === '\u00e9');
+            var sticky = /id=1;/y; sticky.lastIndex = ascii.indexOf('id=1;');
+            out.push(sticky.test(ascii), sticky.lastIndex);
+            out.push(/\u{1f600}/u.test('x\ud83d\ude00'), /b.c/su.test('b\u00e9c'));
+            return out.join('|');
+        })()"#;
+        let said = answer(code);
+        let wanted = "300|44850|0|2|3|3|true|8|2|300|300|CAF\u{c9} caf\u{e9}|5|true|300|a-b|true|true|10|true|true";
+        assert!(said.contains(wanted), "{said}, not {wanted}");
+    }
 }

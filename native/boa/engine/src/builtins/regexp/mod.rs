@@ -1247,6 +1247,31 @@ impl RegExp {
             .transpose()
     }
 
+
+/// Whether Latin-1 `bytes`, the contents of `input`, are all ASCII.
+///
+/// Checking scans the whole text, and a global search asks again for every match, so the
+/// answer is kept for the text asked about last. The text is kept too, so its address
+/// can't be reused by another string in the meantime.
+fn latin1_is_ascii(input: &JsString, bytes: &[u8]) -> bool {
+    thread_local! {
+        static LAST: RefCell<Option<(JsString, bool)>> = const { RefCell::new(None) };
+    }
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if let Some((kept, ascii)) = last.as_ref()
+            && let JsStrVariant::Latin1(kept_bytes) = kept.as_str().variant()
+            && kept_bytes.len() == bytes.len()
+            && kept_bytes.as_ptr() == bytes.as_ptr()
+        {
+            return *ascii;
+        }
+        let ascii = bytes.is_ascii();
+        *last = Some((input.clone(), ascii));
+        ascii
+    })
+}
+
     /// Finds the pattern at `start` or later.
     fn next_match(&self, input: &JsString, start: usize) -> Option<regress::Match> {
         // 8. Let matcher be R.[[RegExpMatcher]].
@@ -1258,9 +1283,9 @@ impl RegExp {
 
         match (full_unicode, input.as_str().variant()) {
             // Most text. It needs no copy, and the pattern's first bytes are quickly found in it.
-            (_, JsStrVariant::Latin1(input)) if input.is_ascii() => {
+            (_, JsStrVariant::Latin1(bytes)) if Self::latin1_is_ascii(input, bytes) => {
                 // SAFETY: ASCII is UTF-8.
-                let input = unsafe { std::str::from_utf8_unchecked(input) };
+                let input = unsafe { std::str::from_utf8_unchecked(bytes) };
                 matcher.find_from_ascii(input, start).next()
             }
             (true | false, JsStrVariant::Latin1(_)) => {

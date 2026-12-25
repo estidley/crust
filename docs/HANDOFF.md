@@ -270,6 +270,37 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       use checks that no prototype on the way changed. `remembered_properties_follow_every_change` in
       `src/page.rs` compares it with code that remembers nothing. *Claude*
 - [ ] **Next for speed:** the wrappers in `src/web` around `createElement` and `appendChild`. *Claude*
+- [ ] `document.createElement` is the engine's own again: it notes a `<base>` and starts custom elements
+      itself, instead of through a wrapper in `src/web/nodes.js`. In 12 pairs of runs in turns against
+      `230e6fd` (quick builds), dom took 9.5 ms (12 before), faster in 10 of 12 pairs, and the script test
+      71.5 (74.5), faster in 7, the same in 1. The 12 `compare.py` pages give the same answers as before.
+      Next for dom: the wrappers around `appendChild` and the other ways of adding nodes. *Grok*
+- [x] Adding text with `+=` lengthens the string itself when the result replaces it and nothing else
+      holds it, and short Latin-1 strings use the allocation of one just dropped again. In 12 pairs of runs in
+      turns against `230e6fd` (quick builds), text took 14.5 ms (17 before), faster in 10 pairs and the same in 2,
+      and the script test 67.5 (71), faster in 7. Two more sets of 12 while the PC was busy: text 16 (17) and
+      15.5 (18); over all 36 pairs text was faster in 28, the same in 2. Loop, sort and dom stayed within noise.
+      The 12 `compare.py` pages give the same answers as before. *Grok*
+- [x] Scripts put nodes into the page with the engine's own `appendChild`, `insertBefore`, `replaceChild`,
+      `append`, `prepend`, `replaceChildren`, `before`, `after` and `replaceWith`. The JavaScript wrappers
+      around them are gone. The engine calls the page's script runner (`__blitz_shadow.runsScripts`) only
+      when a node put in is a script or holds one, so scripts that scripts add still run, and only once.
+      `scripts_put_into_the_page_run_without_wrappers` and `scripts_put_in_run_once_and_only_once_in_the_page`
+      in `src/page.rs` check this. In 48 pairs of `compare.py speed --only rust` in turns against `230e6fd`,
+      the dom part took 8 ms (11 before), faster in 47, a tie in 1, slower in 0. The script test took
+      63.5 ms (68). The first 12 pairs were noisy on sort and the total, and three more sets of 12 did not
+      show that again. The 12 pages of `STD_PAGES` give the same 260 answers as `230e6fd`.
+- [ ] **Next for speed:** the wrappers in `src/web` around `createElement`.
+- [x] Sorting a plain array without a comparator makes the text of each element once, instead of
+      again for every comparison, and a comparator that only subtracts one numeric property of its
+      arguments, like `(a, b) => a.x - b.x`, reads that property once for each element. Both keep the
+      order of equal elements and fall back to the usual steps when reading could run script. In 12
+      pairs of probe runs in turns against `230e6fd`, the default sort of 50,000 numbers took 13 ms (77
+      before) and of 50,000 strings 37 (65.5), and sorting 50,000 objects by a field 28 (293.5), each
+      faster in all 12. The sort part of the speed test, which builds the array and sorts numbers with
+      `(p, q) => p - q` and was already done in place, stayed the same: 16 ms (16.5) in 12 pairs of
+      `compare.py speed` runs in turns, faster in 3, the same in 5. The 12 `compare.py` pages give the
+      same 260 answers as before. *Grok*
 - [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
       takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
       takes as long as before. Next to Chrome, 15 rounds: window 82 ms (Chrome 261), first

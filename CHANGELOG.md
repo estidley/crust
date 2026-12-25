@@ -10,6 +10,9 @@
 - Joining text with `+` runs straight from compiled code and takes about two thirds of the time.
 - Scripts remember where the properties of page elements are, such as `className` and `textContent`.
   Before, they searched up to five levels for them each time.
+- Scripts put nodes into the page without going through JavaScript wrappers around `appendChild`
+  and the other ways of putting nodes in. Scripts that scripts add still run. The dom part of the
+  script test takes 8 ms instead of 11.
 
 ## v0.1.9
 

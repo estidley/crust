@@ -47,6 +47,23 @@ impl SliceString {
         }
     }
 
+    /// Makes this slice end at `end`, which must not be past the end of the owned string.
+    ///
+    /// # Safety
+    /// The caller must make sure that nothing else can see this slice, that `end` is at least
+    /// where the slice starts, and that every character up to `end` is written and never changes.
+    pub(crate) unsafe fn extend(string: &JsString, end: usize) {
+        // SAFETY: The kind says what the pointer points to, and the caller says it's ours alone.
+        let this = unsafe { &mut *string.ptr.cast::<SliceString>().as_ptr() };
+        let start = this.offset();
+        debug_assert!(start <= end && end <= this.owned.len());
+        // SAFETY: The caller checked the range, and the characters stay where they are.
+        let inner = unsafe { this.owned.as_str().get_unchecked(start..end) };
+        // SAFETY: The owned string keeps the characters alive.
+        this.inner = unsafe { inner.as_static() };
+        this.vtable.len = end - start;
+    }
+
     /// Where the slice starts in the owned string, in code units.
     pub(crate) fn offset(&self) -> usize {
         fn start(string: JsStr<'_>) -> usize {

@@ -29,6 +29,23 @@ impl JsValue {
         }
     }
 
+    /// Joins two strings, or a string and a whole number, when the left one is about to be
+    /// replaced by the result. Returns `None` for anything else.
+    pub(crate) fn join_in_place(&self, other: &Self) -> Option<crate::JsString> {
+        #[cfg(not(feature = "jsvalue-enum"))]
+        if let Some(string) = self.0.join_in_place(&other.0) {
+            return Some(string);
+        }
+        match (self.variant(), other.variant()) {
+            #[cfg(feature = "jsvalue-enum")]
+            (JsVariant::String(a), JsVariant::String(b)) => Some(a.append_in_place_with_temporary(b.as_str())),
+            (JsVariant::String(a), JsVariant::Integer32(b)) => {
+                Some(a.append_in_place_with_temporary(crate::JsString::from(b).as_str()))
+            }
+            _ => None,
+        }
+    }
+
     /// Perform the binary `+` operator on the value and return the result.
     pub fn add(&self, other: &Self, context: &mut Context) -> JsResult<Self> {
         #[cfg(not(feature = "jsvalue-enum"))]

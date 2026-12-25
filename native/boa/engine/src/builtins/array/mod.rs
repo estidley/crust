@@ -2736,6 +2736,14 @@ impl Array {
         {
             return Ok(obj.into());
         }
+        if comparefn.is_none() && fast::sort_default(&obj, len, context) {
+            return Ok(obj.into());
+        }
+        if let Some(order) = comparefn.as_ref().and_then(jit::field_order)
+            && fast::sort_by_field(&obj, len, &order)
+        {
+            return Ok(obj.into());
+        }
 
         let direct = comparefn
             .as_ref()

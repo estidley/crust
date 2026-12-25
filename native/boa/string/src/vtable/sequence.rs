@@ -80,12 +80,26 @@ impl<T: InternalStringType> SequenceString<T> {
         // SAFETY:
         // The layout size of `SequenceString` is never zero, since it has to store
         // the length of the string and the reference count.
-        let inner = unsafe { alloc(layout).cast::<Self>() };
+        let kept = if size_of::<T::Byte>() == 1 {
+            spare::take(len)
+        } else {
+            None
+        };
+        let inner = match kept {
+            Some(kept) => kept.cast::<Self>(),
+            None => {
+                #[allow(clippy::cast_ptr_alignment)]
+                // SAFETY:
+                // The layout size of SequenceString is never zero, since it has to store
+                // the length of the string and the reference count.
+                let inner = unsafe { alloc(layout).cast::<Self>() };
 
-        // We need to verify that the pointer returned by `alloc` is not null, otherwise
-        // we should abort, since an allocation error is pretty unrecoverable for us
-        // right now.
-        let inner = NonNull::new(inner).ok_or(Some(layout))?;
+                // We need to verify that the pointer returned by alloc is not null, otherwise
+                // we should abort, since an allocation error is pretty unrecoverable for us
+                // right now.
+                NonNull::new(inner).ok_or(Some(layout))?
+            }
+        };
 
         // SAFETY:
         // `NonNull` verified for us that the pointer returned by `alloc` is valid,
@@ -124,6 +138,47 @@ impl<T: InternalStringType> SequenceString<T> {
     }
 }
 
+/// Spare allocations of short Latin-1 strings, kept by length instead of being freed.
+///
+/// Short strings are made and dropped all the time, such as the text of a number, and reusing
+/// the allocation of one just dropped saves the allocator's work.
+mod spare {
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    /// Longest string whose allocation is kept.
+    const LONGEST: usize = 16;
+    /// How many allocations are kept for each length.
+    const DEPTH: usize = 8;
+
+    thread_local! {
+        static SPARE: RefCell<Vec<Vec<NonNull<u8>>>> =
+            RefCell::new(vec![Vec::new(); LONGEST + 1]);
+    }
+
+    pub(super) fn take(len: usize) -> Option<NonNull<u8>> {
+        if len > LONGEST {
+            return None;
+        }
+        SPARE.try_with(|spare| spare.borrow_mut()[len].pop()).ok().flatten()
+    }
+
+    pub(super) fn keep(len: usize, ptr: NonNull<u8>) -> bool {
+        if len > LONGEST {
+            return false;
+        }
+        SPARE.try_with(|spare| {
+            let mut spare = spare.borrow_mut();
+            let slots = &mut spare[len];
+            if slots.len() == DEPTH {
+                return false;
+            }
+            slots.push(ptr);
+            true
+        }).unwrap_or(false)
+    }
+}
+
 #[inline]
 fn seq_clone<T: InternalStringType>(vtable: NonNull<JsStringVTable>) -> JsString {
     // SAFETY: This is part of the correct vtable which is validated on construction.
@@ -157,6 +212,12 @@ fn seq_drop<T: InternalStringType>(vtable: NonNull<JsStringVTable>) {
             .pad_to_align()
     };
 
+    if size_of::<T::Byte>() == 1
+        && let Some(ptr) = NonNull::new(vtable.as_ptr().cast::<u8>())
+        && spare::keep(this.vtable.len, ptr)
+    {
+        return;
+    }
     // SAFETY: If refcount is 0, this is the last reference, so deallocating is safe.
     unsafe {
         dealloc(vtable.as_ptr().cast(), layout);

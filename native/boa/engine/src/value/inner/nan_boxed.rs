@@ -750,6 +750,17 @@ impl NanBoxedValue {
         })
     }
 
+    /// Joins the strings, if both values are strings, lengthening the left one when it can grow.
+    #[must_use]
+    #[inline]
+    pub(crate) fn join_in_place(&self, other: &Self) -> Option<JsString> {
+        (self.is_string() && other.is_string()).then(|| {
+            // SAFETY: Both are strings, and the values keep them alive.
+            let (a, b) = unsafe { (self.as_string_unchecked(), other.as_string_unchecked()) };
+            a.append_in_place_with_temporary(b.as_str())
+        })
+    }
+
     /// Returns the value as a [`JsString`] without checking the inner tag.
     ///
     /// # Safety

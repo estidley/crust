@@ -117,7 +117,7 @@
     const resolveWith = (address, base) => {
         try { return new URL(address, base).href; } catch { return address; }
     };
-    const resolve = (address) => resolveWith(address, hasBaseElement ? document.baseURI : here.href);
+    const resolve = (address) => resolveWith(address, hasBaseElement || trees.madeBase() ? document.baseURI : here.href);
     const mirror = (property, { attribute = property.toLowerCase(), read, write = String } = {}) => extend(elementProto, {
         get [property]() { return read ? read(this.getAttribute(attribute), this) : this.getAttribute(attribute) ?? ""; },
         set [property](value) {
@@ -258,7 +258,7 @@
             return siblings.indexOf(mine[depth]) < siblings.indexOf(its[depth]) ? 4 : 2;
         },
         get baseURI() {
-            if (!hasBaseElement) return here.href;
+            if (!hasBaseElement && !trees.madeBase()) return here.href;
             const base = (document.head?.querySelector("base[href]") ?? document.querySelector("base[href]"))?.getAttribute("href");
             return base ? new URL(base, here.href).href : here.href;
         },
@@ -416,28 +416,10 @@
             else if (node.firstElementChild) for (const script of node.querySelectorAll("script")) runScript(script);
         }
     };
-    for (const name of ["appendChild", "insertBefore", "replaceChild", "append", "prepend", "replaceChildren", "before", "after", "replaceWith"]) {
-        for (const proto of parentProtos) {
-            const own = Object.getOwnPropertyDescriptor(proto, name);
-            if (typeof own?.value !== "function") continue;
-            // The most used ones take one new node, which is rarely a script or has one inside.
-            const one = ["appendChild", "insertBefore"].includes(name);
-            Object.defineProperty(proto, name, { ...own, value: one ? function (node, next) {
-                const isFrag = node?.nodeType === 11;
-                const added = isFrag && node.querySelector?.("script") ? [...node.childNodes] : null;
-                const result = name === "appendChild" ? own.value.call(this, node) : own.value.call(this, node, next);
-                if (added) runScriptsIn(added);
-                else if (!isFrag && (node.firstElementChild || node.localName === "script")) runScriptsIn([node]);
-                return result;
-            } : function (...nodes) {
-                // A fragment is empty afterwards, so this has to come first.
-                const added = nodes.flatMap((node) => (node?.nodeType === 11 ? (node.querySelector?.("script") ? [...node.childNodes] : []) : [node]));
-                const result = own.value.apply(this, nodes);
-                if (added.length) runScriptsIn(added);
-                return result;
-            } });
-        }
-    }
+    // The engine's own ways of putting nodes in call this with the nodes put in,
+    // when one of them is a script or holds one. So appendChild and the others stay
+    // as fast as the engine's own, and scripts put in still run.
+    globalThis.__blitz_shadow.runsScripts(runScriptsIn);
 
     // --- Pictures and styles that have arrived -------------------------------
     const sizes = new Map();

@@ -1534,6 +1534,137 @@ mod tests {
         said.lines().next().unwrap_or_default().to_owned()
     }
 
+    #[test]
+    fn scripts_put_into_the_page_run_without_wrappers() {
+        let markup =
+            "<div id='b'></div><template id='t'><script>log.push('template')</script></template>";
+        let code = r#"
+            var log = [];
+            const b = document.getElementById('b');
+            const script = (text) => Object.assign(document.createElement('script'), { textContent: "log.push('" + text + "')" });
+            // Made in the same call that puts it in, so the method is looked up before the script exists.
+            b.appendChild(script('appendChild'));
+            b.insertBefore(script('insertBefore'), null);
+            b.append(script('append'));
+            b.prepend(script('prepend'));
+            const holder = document.createElement('div');
+            b.appendChild(holder);
+            const old = document.createElement('i');
+            holder.appendChild(old);
+            holder.replaceChild(script('replaceChild'), old);
+            const ref = document.createElement('u');
+            b.appendChild(ref);
+            ref.before(script('before'));
+            ref.after(script('after'));
+            holder.replaceChildren(script('replaceChildren'));
+            ref.replaceWith(script('replaceWith'));
+            const nested = document.createElement('div');
+            nested.appendChild(script('nested'));
+            b.appendChild(nested);
+            const fragment = document.createDocumentFragment();
+            fragment.appendChild(script('fragment'));
+            b.appendChild(fragment);
+            b.appendChild(document.getElementById('t').content.cloneNode(true));
+            const fromHTML = document.createElement('div');
+            fromHTML.innerHTML = "<script>log.push('innerHTML')</" + "script>";
+            b.appendChild(fromHTML.firstChild);
+            b.appendChild(document.createRange().createContextualFragment("<script>log.push('range')</" + "script>"));
+            b.insertAdjacentHTML('beforeend', "<script>log.push('adjacent')</" + "script>");
+            const ns = document.createElementNS('http://www.w3.org/1999/xhtml', 'script');
+            ns.textContent = "log.push('ns')";
+            b.appendChild(ns);
+            // Put in somewhere that isn't in the page, a script waits until its parent is.
+            const loose = document.createElement('div');
+            loose.appendChild(script('loose'));
+            b.appendChild(script('again'));"#;
+        let mut page = page_with(markup, code);
+        let log = asked(&mut page, "log.join(' ')");
+        assert!(
+            log.contains(
+                "appendChild insertBefore append prepend replaceChild before after replaceChildren replaceWith nested fragment template innerHTML range adjacent ns again"
+            ),
+            "{log}"
+        );
+        // The ways of putting nodes in are the engine's own, without a wrapper around them.
+        let native = asked(
+            &mut page,
+            "['appendChild', 'insertBefore', 'append'].every((name) => Object.getPrototypeOf(document)[name].toString().includes('[native code]'))",
+        );
+        assert!(native.contains("true"), "{native}");
+    }
+
+    #[test]
+    fn scripts_put_in_run_once_and_only_once_in_the_page() {
+        let markup = "<div id='b'></div><div id='host'></div>";
+        let code = r#"
+            var log = [];
+            const b = document.getElementById('b');
+            const script = (text, type) => {
+                const s = Object.assign(document.createElement('script'), { textContent: "log.push('" + text + "')" });
+                if (type) s.type = type;
+                return s;
+            };
+            // Put in somewhere that isn't in the page, a script waits until its parent is.
+            const loose = document.createElement('div');
+            const waiting = script('loose');
+            loose.appendChild(waiting);
+            const waitedBefore = log.length;
+            b.appendChild(loose);
+            // A script that already ran doesn't run again when it moves.
+            b.appendChild(waiting);
+            loose.appendChild(waiting);
+            b.appendChild(loose);
+            // Types that aren't JavaScript don't run.
+            b.appendChild(script('json', 'application/json'));
+            b.appendChild(script('plain', 'text/javascript'));
+            // A fragment with several nodes, put in by each way that takes several.
+            const many = (...texts) => { const f = document.createDocumentFragment(); for (const t of texts) f.appendChild(script(t)); return f; };
+            b.append(many('appendFragment1'), 'text', many('appendFragment2'));
+            b.prepend(many('prependFragment'));
+            b.replaceChildren(...b.childNodes, many('replaceChildrenFragment'));
+            const ref = document.createElement('u');
+            b.appendChild(ref);
+            ref.after(many('afterFragment'));
+            ref.before(many('beforeFragment'));
+            ref.replaceWith(many('replaceWithFragment'));
+            b.insertBefore(many('insertBeforeFragment'), b.firstChild);
+            // Into a shadow tree that is in the page.
+            const root = document.getElementById('host').attachShadow({ mode: 'open' });
+            root.appendChild(script('shadow'));
+            // Into a shadow tree that isn't in the page, then the host is.
+            const strayHost = document.createElement('div');
+            const strayRoot = strayHost.attachShadow({ mode: 'open' });
+            strayRoot.appendChild(script('strayShadow'));
+            const strayBefore = log.includes('strayShadow');
+            b.appendChild(strayHost);
+            window.result = JSON.stringify({ waitedBefore, strayBefore, log });"#;
+        let mut page = page_with(markup, code);
+        let result = asked(&mut page, "window.result");
+        let result = result.replace("\\\"", "\"");
+        assert!(result.contains("\"waitedBefore\":0"), "{result}");
+        assert!(result.contains("\"strayBefore\":false"), "{result}");
+        for name in [
+            "loose",
+            "plain",
+            "appendFragment1",
+            "appendFragment2",
+            "prependFragment",
+            "replaceChildrenFragment",
+            "afterFragment",
+            "beforeFragment",
+            "replaceWithFragment",
+            "insertBeforeFragment",
+            "shadow",
+        ] {
+            assert_eq!(
+                result.matches(&format!("\"{name}\"")).count(),
+                1,
+                "{name}: {result}"
+            );
+        }
+        assert!(!result.contains("\"json\""), "{result}");
+    }
+
     fn click(script: &mut ScriptDocument, x: f32, y: f32) {
         use blitz_traits::events::{BlitzPointerEvent, BlitzPointerId, PointerCoords};
         let pointer = BlitzPointerEvent {
@@ -2319,6 +2450,73 @@ mod tests {
             log.contains("| a b import | template | a a own | a a in b b in page | bad"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn created_elements_keep_their_kind_without_the_wrapper() {
+        let markup = "<body><base id='b'><p id='p'>x</p>";
+        let code = "
+            var log = [];
+            const kind = (e) => e.constructor.name;
+            log.push(kind(document.createElement('span')), kind(document.createElement('SPAN')));
+            log.push(kind(document.createElement('script')), 'async' in document.createElement('script'), 'async' in document.createElement('p'));
+            log.push(kind(document.createElement('x-y')), kind(document.createElement('unknown')), kind(document.createElement('template')));
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            log.push(kind(svg), kind(circle), svg.namespaceURI === circle.namespaceURI);
+            log.push(kind(document.createElementNS('http://www.w3.org/1999/xhtml', 'div')));
+            log.push(document.createElement('div') instanceof HTMLDivElement, document.createElement('Div').localName);
+            let started = 0;
+            customElements.define('x-made', class extends HTMLElement {
+                constructor() { super(); started++; }
+            });
+            const made = document.createElement('x-made');
+            log.push(started, made instanceof customElements.get('x-made'));
+            const later = document.createElement('X-MADE');
+            log.push(started, later.localName);
+            const before = document.createElement('x-late');
+            customElements.define('x-late', class extends HTMLElement { constructor() { super(); started += 10; } });
+            log.push(started, before instanceof customElements.get('x-late'));
+            const nsMade = document.createElementNS('http://www.w3.org/1999/xhtml', 'x-made');
+            log.push(started, nsMade.localName);
+            try { document.createElement(); log.push('no error'); } catch (error) { log.push(error.name); }
+            log.push(document.createElement('base') instanceof HTMLBaseElement);
+        ";
+        let log = asked(&mut page_with(markup, code), "log.join('|')");
+        let wanted = "HTMLSpanElement|HTMLSpanElement|HTMLScriptElement|true|false|HTMLElement|HTMLUnknownElement|HTMLTemplateElement|SVGSVGElement|SVGGraphicsElement|true|HTMLDivElement|true|div|1|true|2|x-made|2|false|2|x-made|no error|true";
+        assert!(log.contains(wanted), "{log}");
+    }
+
+    #[test]
+    fn a_base_made_by_script_still_changes_what_addresses_are_relative_to() {
+        static TOOLS: std::sync::Once = std::sync::Once::new();
+        TOOLS.call_once(crate::tools::give_to_pages);
+        let light = blitz_traits::shell::ColorScheme::Light;
+        // The page needs an address that can be a base, which about:blank isn't.
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, light)),
+            base_url: Some("https://example.com/dir/page".into()),
+            ..DocumentConfig::default()
+        };
+        let markup = "<head></head><body><img id='i' src='pic.png'>";
+        let mut script = ScriptDocument::from_markup(markup, config);
+        let about = json!({ "saved": {}, "web": true, "deliverToken": "x" });
+        prepare(&mut script, &about, MOST_LOOPS);
+        script.eval(
+            "
+            var log = [];
+            const picture = document.getElementById('i');
+            log.push(document.baseURI, picture.src);
+            const base = document.createElement('base');
+            base.setAttribute('href', 'https://example.com/other/');
+            document.head.append(base);
+            log.push(document.baseURI, picture.src);
+            ",
+        );
+        assert!(script.take_js_errors().is_empty());
+        let log = asked(&mut script, "log.join('|')");
+        let wanted = "https://example.com/dir/page|https://example.com/dir/pic.png|https://example.com/other/|https://example.com/other/pic.png";
+        assert!(log.contains(wanted), "{log}");
     }
 
     #[test]
@@ -3411,5 +3609,110 @@ mod tests {
         );
         assert!(said[0].contains("\"first\""), "{said:?}");
         assert!(said[1].contains("\"second\""), "{said:?}");
+    }
+
+    /// Adding text can lengthen a string in place, and short strings can reuse an allocation.
+    /// Neither may change a string that something else still holds, or a sum that isn't text.
+    #[test]
+    fn adding_text_keeps_every_earlier_string_as_it_was() {
+        let code = r#"(() => {
+            const grow = (n, part) => { let s = ''; for (let i = 0; i < n; i++) s += part; return s; };
+            const out = [];
+            let a = grow(100, 'ab'); const b = a; a += 'c'; out.push(b.length, a.length);
+            let c = grow(100, 'ab'); const o = { k: c }; const arr = [c]; c += 'd';
+            out.push(o.k.length, arr[0].length, c.length);
+            let d = grow(100, 'ab'); const f = ((x) => () => x)(d); d += 'e';
+            out.push(f().length, d.length);
+            let e = grow(100, 'ab'); const pre = e.slice(0, 10); const mid = e.slice(50, 60); e += 'f';
+            out.push(pre, mid, e.length);
+            let g = grow(100, 'ab'); g += g; out.push(g.length, g.slice(398));
+            let h = grow(60, '\u00e9'); h += '\u4e2d'; h += 'x'; out.push(h.length, h.slice(59), h.charCodeAt(60));
+            let k = grow(100, 'ab'); const k2 = k; k = k + '!'; out.push(k2.length, k.length);
+            let m = grow(100, 'ab'); m += 42; m += ''; m += undefined; m += null; m += 1.5;
+            out.push(m.slice(200));
+            let n = ''; for (let i = 0; i < 300; i++) n = n + i.toString(36); out.push(n.length, n.split('a').length);
+            let p = grow(100, 'ab'); p += 'z'; const q = p.slice(0); p += 'y'; out.push(q.length, p.length, q.slice(199));
+            // Short strings made and dropped in turn reuse allocations, and each keeps its own text.
+            const kept = [];
+            for (let round = 0; round < 40; round++) {
+                const made = [];
+                for (let i = 0; i < 20; i++) made.push((round * 20 + i).toString(36) + 'x'.repeat(i % 12));
+                if (round % 2 === 0) kept.push(...made);
+            }
+            out.push(kept.length, kept[5], kept[kept.length - 1], kept.every((s, j) => {
+                const i = j % 20; const n = (Math.floor(j / 20) * 2 * 20 + i).toString(36);
+                return s === n + 'x'.repeat(i % 12);
+            }));
+            // Sums that aren't two strings keep their usual rules.
+            out.push(1 + 2, 'a' + 1, 1 + 'a', true + 'x', null + 'y', [1, 2] + 'z', ({}) + 'w');
+            out.push(grow(3, 'ab') + grow(2, 'cd'), 'x' + 9007199254740993n);
+            return out.join('|');
+        })()"#;
+        let expected = "200|201|200|200|201|200|201|ababababab|ababababab|201|400|ab|62|\u{e9}\u{4e2d}x|20013|200|201|\
+                        42undefinednull1.5|564|10|201|202|bz|400|5xxxxx|lnxxxxxxx|true|\
+                        3|a1|1a|truex|nully|1,2z|[object Object]w|abababcdcd|x9007199254740993";
+        let told = answer(code);
+        assert_eq!(told.split('"').nth(1), Some(expected), "{told}");
+    }
+
+    /// Sorting has short cuts for the default order of plain values and for comparators that
+    /// subtract one numeric property. They must give what the steps of the specification give:
+    /// stable order, undefined last, holes last, and the same when a comparator or a conversion
+    /// runs script, throws, or the array or its prototypes are unusual.
+    #[test]
+    fn sorting_keeps_the_rules_of_the_specification() {
+        let code = r#"(() => {
+const out = [];
+const show = (a) => JSON.stringify(Array.from({length: a.length}, (_, i) => i in a ? a[i] : '<hole>'), (k, v) => typeof v === 'number' && v === 0 && 1 / v < 0 ? '-0' : (typeof v === 'number' && Number.isNaN(v) ? 'NaN' : v));
+const order = (a) => a.map((o) => o.i).join(',');
+const mk = (n, seed) => { const a = []; let x = seed; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) % 2147483648; a.push({x: x % 97, i: i}); } return a; };
+let a = [10, 9, 1, 100, 2, 20, 3, -5, -50, 0.5, 0.25, 1e21, 1e-7, NaN, Infinity, -Infinity]; a.sort(); out.push(show(a));
+a = [0, -0, 0, -0, 1, -1, -0]; a.sort(); out.push(a.map((x) => x === 0 ? (1 / x < 0 ? '-0' : '+0') : String(x)).join(','));
+a = [3, undefined, 1, undefined, 2]; a.sort(); out.push(show(a));
+a = [3, , 1, undefined, , 2]; a.sort(); out.push(show(a) + a.length + (4 in a) + (5 in a));
+a = ['b', 2, '10', 1, 'a', true, null, false, 'B', '', 'undefined', 'null']; a.sort(); out.push(show(a));
+a = []; for (let i = 0; i < 3000; i++) a.push(['b', 'a', 'c'][i % 3] + '#' + i); a.sort();
+let ok = true; for (let j = 1; j < a.length; j++) { if (a[j][0] < a[j-1][0]) ok = false; if (a[j][0] === a[j-1][0] && +a[j].slice(2) < +a[j-1].slice(2)) ok = false; } out.push(ok);
+a = []; for (let i = 0; i < 3000; i++) a.push({k: i % 5, i: i}); a.sort((p, q) => p.k - q.k);
+ok = true; for (let j = 1; j < a.length; j++) { if (a[j].k < a[j-1].k || (a[j].k === a[j-1].k && a[j].i < a[j-1].i)) ok = false; } out.push(ok);
+a = mk(3000, 1); a.sort((p, q) => q.x - p.x);
+ok = true; for (let j = 1; j < a.length; j++) { if (a[j].x > a[j-1].x || (a[j].x === a[j-1].x && a[j].i < a[j-1].i)) ok = false; } out.push(ok);
+let n = 0; a = [{toString() { n++; return 'c'; }}, {toString() { n++; return 'a'; }}, {toString() { n++; return 'b'; }}]; a.sort(); out.push(a.map(String).join('') + n);
+a = [{valueOf() { return 3; }}, {valueOf() { return 1; }}, {valueOf() { return 2; }}]; a.sort(); out.push(a.map((o) => o.valueOf()).join(''));
+a = [3, 1, 2]; const o = {toString() { a.push(9); return '0'; }}; a.push(o); a.sort(); out.push(show(a));
+let calls = 0; Object.defineProperty(Array.prototype, 1, {get() { calls++; return 0; }, set(v) { calls += 100; Object.defineProperty(this, 1, {value: v, writable: true, configurable: true, enumerable: true}); }, configurable: true});
+a = [3, 1, 2]; a.sort(); out.push(show(a) + calls); delete Array.prototype[1];
+calls = 0; Object.defineProperty(Object.prototype, 0, {get() { calls++; return 'zz'; }, configurable: true});
+a = [3, , 2]; a.sort(); out.push(show(a) + calls + a.length); delete Object.prototype[0];
+let like = {0: 'b', 1: 'a', 2: 'c', length: 3}; Array.prototype.sort.call(like); out.push(like[0] + like[1] + like[2]);
+like = {0: 3, 2: 1, length: 4}; Array.prototype.sort.call(like); out.push(show([like[0], like[1], like[2], like[3]]) + (1 in like) + (3 in like));
+try { [Symbol('a'), 1].sort(); out.push('nothrown'); } catch (e) { out.push('thrown' + (e instanceof TypeError)); }
+a = Object.freeze([3, 1, 2]); try { a.sort(); out.push('nothrown'); } catch (e) { out.push('thrown' + show(a)); }
+a = Object.seal([3, 1, 2]); a.sort(); out.push(show(a));
+a = [3, 1, 2]; Object.defineProperty(a, 0, {writable: false}); try { a.sort(); out.push('nothrown'); } catch (e) { out.push('thrown' + show(a)); }
+a = [5, 3, 9]; a[100] = 1; a.sort(); out.push(Object.keys(a).join(',') + a.length + a[0] + a[1] + a[2] + a[3]);
+a = mk(500, 2); for (let i = 0; i < 500; i += 7) delete a[i].x; a.sort((p, q) => p.x - q.x); out.push(order(a).length + ':' + a.map((o) => o.x).slice(0, 8).join(','));
+a = mk(500, 2); for (let i = 0; i < 500; i += 7) a[i].x = NaN; a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); for (let i = 0; i < 500; i += 3) a[i].x = String(a[i].x); a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); const proto = {x: 5}; for (let i = 0; i < 500; i += 4) { const q = Object.create(proto); q.i = a[i].i; a[i] = q; } a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); for (let i = 0; i < 500; i += 4) { const v = a[i].x; const q = {i: a[i].i, _x: v}; Object.defineProperty(q, 'x', {get() { return this._x; }, enumerable: true}); a[i] = q; } a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); a.sort((p, q) => { p.x = p.x + 1; return p.x - q.x; }); out.push(order(a).slice(0, 60) + ':' + a.map((o) => o.x).slice(0, 8).join(','));
+a = mk(300, 3); a[10] = undefined; try { a.sort((p, q) => p.x - q.x); out.push('nothrown'); } catch (e) { out.push('thrown' + order(a).slice(0, 40)); }
+a = mk(300, 3); a[10] = null; try { a.sort((p, q) => p.x - q.x); out.push('nothrown'); } catch (e) { out.push('thrown'); }
+a = mk(300, 3); a.length = 400; a.sort((p, q) => p.x - q.x); out.push(a.length + ':' + Object.keys(a).length + ':' + (399 in a));
+a = mk(300, 4); Object.freeze(a); try { a.sort((p, q) => p.x - q.x); out.push('nothrown'); } catch (e) { out.push('thrown'); }
+try { a = mk(300, 5); cnt = 0; a.sort((p, q) => { cnt++; if (cnt === 50) throw new RangeError('stop'); return p.x - q.x; }); out.push('nothrown'); } catch (e) { out.push(e.message + cnt + a.length); }
+a = mk(300, 6); a.sort((p, q) => p.x - q.x); let s = 0; for (let i = 0; i < a.length; i++) s = (s * 31 + a[i].i) % 1000000007; out.push(s);
+a = mk(300, 6); for (let i = 0; i < 300; i += 2) a[i].x = (i % 4 === 0) ? -0 : 0; a.sort((p, q) => p.x - q.x); s = 0; for (let i = 0; i < a.length; i++) s = (s * 31 + a[i].i) % 1000000007; out.push(s);
+a = []; for (let i = 0; i < 2000; i++) a.push(String.fromCharCode(0x4e00 + (i * 7919) % 500) + (i % 13)); a.sort(); out.push(a[0] + a[1] + a[999] + a[1999]);
+return out.join('|');
+})()"#;
+        let expected = r#"[-5,-50,null,0.25,0.5,1,10,100,1e+21,1e-7,2,20,3,9,null,"NaN"]|-1,+0,-0,+0,-0,-0,1|[1,2,3,null,null]|[1,2,3,null,"<hole>","<hole>"]6falsefalse|["",1,"10",2,"B","a","b",false,null,"null",true,"undefined"]|false|true|true|abc9|312|[{},1,2,3,9,9,9]|[1,2,3]0|[2,3,"<hole>"]13|abc|[1,3,null,null]truefalse|throwntrue|thrown[3,1,2]|[1,2,3]|thrown[3,1,2]|0,1,2,31011359|1889:,1,1,2,2,2,3,3|0,26,494,111,160,236,109,486,405,114,409,68,277,284,201,55,6|175,274,363,498,17,26,123,130,206,307,320,494,21,47,111,160,|175,274,363,498,17,26,123,130,206,307,494,21,47,111,385,413,|175,274,363,498,17,26,123,130,206,307,320,494,21,47,111,160,|26,385,387,17,21,206,307,306,8,109,111,123,125,130,114,14,16:5,6,7,8,9,10,10,10|nothrown|thrown|400:300:false|thrown|stop50300|864816942|569346072|一0一12仹6俳9"#;
+        let told = answer(code);
+        let inner = told.split_once(": \"").and_then(|(_, rest)| {
+            rest.rsplit_once('"')
+                .map(|(body, _)| body.lines().next().unwrap_or(body).replace("\\\"", "\""))
+        });
+        assert_eq!(inner.as_deref(), Some(expected), "{told}");
     }
 }

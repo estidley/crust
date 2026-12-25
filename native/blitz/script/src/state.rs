@@ -137,6 +137,9 @@ pub(crate) struct RuntimeState {
     /// Told about each element `document.createElement` makes, once a page has
     /// defined custom elements (see `makesElements` in `dom/shadow.rs`).
     pub element_maker: Option<JsObject>,
+    /// Runs the scripts that scripts put into the page, given the nodes put in
+    /// (see `__blitz_shadow.runsScripts`).
+    pub script_runner: Option<JsObject>,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between

@@ -316,6 +316,7 @@ fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     mutr.append_children(parent_id, &node_ids);
     drop(mutr);
     drop(doc);
+    run_added_scripts(&node_ids, context)?;
 
     Ok(args[0].clone())
 }
@@ -350,6 +351,9 @@ fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         }
         _ => mutr.append_children(parent_id, &node_ids),
     }
+    drop(mutr);
+    drop(doc);
+    run_added_scripts(&node_ids, context)?;
     Ok(args[0].clone())
 }
 
@@ -402,6 +406,9 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         detach_all(&mut mutr, &node_ids);
         mutr.insert_nodes_before(old_id, &node_ids);
         mutr.remove_node(old_id);
+        drop(mutr);
+        drop(doc);
+        run_added_scripts(&node_ids, context)?;
     }
     Ok(args[1].clone())
 }
@@ -417,7 +424,65 @@ fn remove(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 
+
+// === Scripts that scripts put into the page ===
+
+/// Whether `id` is a `<script>`, or has one inside it.
+fn holds_script(doc: &blitz_dom::BaseDocument, id: NodeId) -> bool {
+    let Some(node) = doc.get_node(id) else {
+        return false;
+    };
+    if !node.is_element() {
+        return false;
+    }
+    if node
+        .element_data()
+        .is_some_and(|element| &*element.name.local == "script")
+    {
+        return true;
+    }
+    node.children
+        .iter()
+        .any(|&child| holds_script(doc, child))
+}
+
+/// Runs the scripts among the nodes just put in, and those inside them, as a
+/// browser does for scripts that scripts add. Does nothing on the usual path,
+/// where none of the nodes is or holds a script.
+pub(crate) fn run_added_scripts(
+    node_ids: &[NodeId],
+    context: &mut Context,
+) -> JsResult<()> {
+    let ctx = dom_ctx(context)?;
+    let Some(runner) = ctx.state.borrow().script_runner.clone() else {
+        return Ok(());
+    };
+    let added: Vec<NodeId> = {
+        let doc = ctx.doc.borrow();
+        node_ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                doc.get_node(id)
+                    .is_some_and(|node| node.flags.is_in_document())
+                    && holds_script(&doc, id)
+            })
+            .collect()
+    };
+    if added.is_empty() {
+        return Ok(());
+    }
+    let nodes: Vec<JsValue> = added
+        .into_iter()
+        .map(|id| JsValue::from(node_wrapper(&ctx, id, context)))
+        .collect();
+    let list: JsValue = JsArray::from_iter(nodes, context).into();
+    runner.call(&JsValue::undefined(), &[list], context)?;
+    Ok(())
+}
+
 // === DocumentFragment support ===
+
 
 /// Is the node a DocumentFragment (e.g. a `<template>`'s contents, or created
 /// with `document.createDocumentFragment()`)? Fragments are represented as
@@ -489,6 +554,8 @@ pub(crate) fn append(this: &JsValue, args: &[JsValue], context: &mut Context) ->
     let node_ids = arg_node_ids(&ctx, args, context)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().append_children(parent_id, &node_ids);
+    drop(doc);
+    run_added_scripts(&node_ids, context)?;
     Ok(JsValue::undefined())
 }
 
@@ -502,6 +569,8 @@ pub(crate) fn prepend(
     let node_ids = arg_node_ids(&ctx, args, context)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().prepend_nodes(parent_id, &node_ids);
+    drop(doc);
+    run_added_scripts(&node_ids, context)?;
     Ok(JsValue::undefined())
 }
 
@@ -515,6 +584,8 @@ pub(crate) fn replace_children(
     let node_ids = arg_node_ids(&ctx, args, context)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().replace_children(parent_id, &node_ids);
+    drop(doc);
+    run_added_scripts(&node_ids, context)?;
     Ok(JsValue::undefined())
 }
 
@@ -524,6 +595,8 @@ fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
     let node_ids = arg_node_ids(&ctx, args, context)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().before_node(anchor_id, &node_ids);
+    drop(doc);
+    run_added_scripts(&node_ids, context)?;
     Ok(JsValue::undefined())
 }
 
@@ -533,6 +606,8 @@ fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
     let node_ids = arg_node_ids(&ctx, args, context)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().after_node(anchor_id, &node_ids);
+    drop(doc);
+    run_added_scripts(&node_ids, context)?;
     Ok(JsValue::undefined())
 }
 
@@ -542,6 +617,8 @@ fn replace_with(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let node_ids = arg_node_ids(&ctx, args, context)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().replace_with_nodes(anchor_id, &node_ids);
+    drop(doc);
+    run_added_scripts(&node_ids, context)?;
     Ok(JsValue::undefined())
 }
 

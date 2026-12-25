@@ -1534,6 +1534,137 @@ mod tests {
         said.lines().next().unwrap_or_default().to_owned()
     }
 
+    #[test]
+    fn scripts_put_into_the_page_run_without_wrappers() {
+        let markup =
+            "<div id='b'></div><template id='t'><script>log.push('template')</script></template>";
+        let code = r#"
+            var log = [];
+            const b = document.getElementById('b');
+            const script = (text) => Object.assign(document.createElement('script'), { textContent: "log.push('" + text + "')" });
+            // Made in the same call that puts it in, so the method is looked up before the script exists.
+            b.appendChild(script('appendChild'));
+            b.insertBefore(script('insertBefore'), null);
+            b.append(script('append'));
+            b.prepend(script('prepend'));
+            const holder = document.createElement('div');
+            b.appendChild(holder);
+            const old = document.createElement('i');
+            holder.appendChild(old);
+            holder.replaceChild(script('replaceChild'), old);
+            const ref = document.createElement('u');
+            b.appendChild(ref);
+            ref.before(script('before'));
+            ref.after(script('after'));
+            holder.replaceChildren(script('replaceChildren'));
+            ref.replaceWith(script('replaceWith'));
+            const nested = document.createElement('div');
+            nested.appendChild(script('nested'));
+            b.appendChild(nested);
+            const fragment = document.createDocumentFragment();
+            fragment.appendChild(script('fragment'));
+            b.appendChild(fragment);
+            b.appendChild(document.getElementById('t').content.cloneNode(true));
+            const fromHTML = document.createElement('div');
+            fromHTML.innerHTML = "<script>log.push('innerHTML')</" + "script>";
+            b.appendChild(fromHTML.firstChild);
+            b.appendChild(document.createRange().createContextualFragment("<script>log.push('range')</" + "script>"));
+            b.insertAdjacentHTML('beforeend', "<script>log.push('adjacent')</" + "script>");
+            const ns = document.createElementNS('http://www.w3.org/1999/xhtml', 'script');
+            ns.textContent = "log.push('ns')";
+            b.appendChild(ns);
+            // Put in somewhere that isn't in the page, a script waits until its parent is.
+            const loose = document.createElement('div');
+            loose.appendChild(script('loose'));
+            b.appendChild(script('again'));"#;
+        let mut page = page_with(markup, code);
+        let log = asked(&mut page, "log.join(' ')");
+        assert!(
+            log.contains(
+                "appendChild insertBefore append prepend replaceChild before after replaceChildren replaceWith nested fragment template innerHTML range adjacent ns again"
+            ),
+            "{log}"
+        );
+        // The ways of putting nodes in are the engine's own, without a wrapper around them.
+        let native = asked(
+            &mut page,
+            "['appendChild', 'insertBefore', 'append'].every((name) => Object.getPrototypeOf(document)[name].toString().includes('[native code]'))",
+        );
+        assert!(native.contains("true"), "{native}");
+    }
+
+    #[test]
+    fn scripts_put_in_run_once_and_only_once_in_the_page() {
+        let markup = "<div id='b'></div><div id='host'></div>";
+        let code = r#"
+            var log = [];
+            const b = document.getElementById('b');
+            const script = (text, type) => {
+                const s = Object.assign(document.createElement('script'), { textContent: "log.push('" + text + "')" });
+                if (type) s.type = type;
+                return s;
+            };
+            // Put in somewhere that isn't in the page, a script waits until its parent is.
+            const loose = document.createElement('div');
+            const waiting = script('loose');
+            loose.appendChild(waiting);
+            const waitedBefore = log.length;
+            b.appendChild(loose);
+            // A script that already ran doesn't run again when it moves.
+            b.appendChild(waiting);
+            loose.appendChild(waiting);
+            b.appendChild(loose);
+            // Types that aren't JavaScript don't run.
+            b.appendChild(script('json', 'application/json'));
+            b.appendChild(script('plain', 'text/javascript'));
+            // A fragment with several nodes, put in by each way that takes several.
+            const many = (...texts) => { const f = document.createDocumentFragment(); for (const t of texts) f.appendChild(script(t)); return f; };
+            b.append(many('appendFragment1'), 'text', many('appendFragment2'));
+            b.prepend(many('prependFragment'));
+            b.replaceChildren(...b.childNodes, many('replaceChildrenFragment'));
+            const ref = document.createElement('u');
+            b.appendChild(ref);
+            ref.after(many('afterFragment'));
+            ref.before(many('beforeFragment'));
+            ref.replaceWith(many('replaceWithFragment'));
+            b.insertBefore(many('insertBeforeFragment'), b.firstChild);
+            // Into a shadow tree that is in the page.
+            const root = document.getElementById('host').attachShadow({ mode: 'open' });
+            root.appendChild(script('shadow'));
+            // Into a shadow tree that isn't in the page, then the host is.
+            const strayHost = document.createElement('div');
+            const strayRoot = strayHost.attachShadow({ mode: 'open' });
+            strayRoot.appendChild(script('strayShadow'));
+            const strayBefore = log.includes('strayShadow');
+            b.appendChild(strayHost);
+            window.result = JSON.stringify({ waitedBefore, strayBefore, log });"#;
+        let mut page = page_with(markup, code);
+        let result = asked(&mut page, "window.result");
+        let result = result.replace("\\\"", "\"");
+        assert!(result.contains("\"waitedBefore\":0"), "{result}");
+        assert!(result.contains("\"strayBefore\":false"), "{result}");
+        for name in [
+            "loose",
+            "plain",
+            "appendFragment1",
+            "appendFragment2",
+            "prependFragment",
+            "replaceChildrenFragment",
+            "afterFragment",
+            "beforeFragment",
+            "replaceWithFragment",
+            "insertBeforeFragment",
+            "shadow",
+        ] {
+            assert_eq!(
+                result.matches(&format!("\"{name}\"")).count(),
+                1,
+                "{name}: {result}"
+            );
+        }
+        assert!(!result.contains("\"json\""), "{result}");
+    }
+
     fn click(script: &mut ScriptDocument, x: f32, y: f32) {
         use blitz_traits::events::{BlitzPointerEvent, BlitzPointerId, PointerCoords};
         let pointer = BlitzPointerEvent {

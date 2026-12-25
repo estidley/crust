@@ -416,28 +416,10 @@
             else if (node.firstElementChild) for (const script of node.querySelectorAll("script")) runScript(script);
         }
     };
-    for (const name of ["appendChild", "insertBefore", "replaceChild", "append", "prepend", "replaceChildren", "before", "after", "replaceWith"]) {
-        for (const proto of parentProtos) {
-            const own = Object.getOwnPropertyDescriptor(proto, name);
-            if (typeof own?.value !== "function") continue;
-            // The most used ones take one new node, which is rarely a script or has one inside.
-            const one = ["appendChild", "insertBefore"].includes(name);
-            Object.defineProperty(proto, name, { ...own, value: one ? function (node, next) {
-                const isFrag = node?.nodeType === 11;
-                const added = isFrag && node.querySelector?.("script") ? [...node.childNodes] : null;
-                const result = name === "appendChild" ? own.value.call(this, node) : own.value.call(this, node, next);
-                if (added) runScriptsIn(added);
-                else if (!isFrag && (node.firstElementChild || node.localName === "script")) runScriptsIn([node]);
-                return result;
-            } : function (...nodes) {
-                // A fragment is empty afterwards, so this has to come first.
-                const added = nodes.flatMap((node) => (node?.nodeType === 11 ? (node.querySelector?.("script") ? [...node.childNodes] : []) : [node]));
-                const result = own.value.apply(this, nodes);
-                if (added.length) runScriptsIn(added);
-                return result;
-            } });
-        }
-    }
+    // The engine's own ways of putting nodes in call this with the nodes put in,
+    // when one of them is a script or holds one. So appendChild and the others stay
+    // as fast as the engine's own, and scripts put in still run.
+    globalThis.__blitz_shadow.runsScripts(runScriptsIn);
 
     // --- Pictures and styles that have arrived -------------------------------
     const sizes = new Map();

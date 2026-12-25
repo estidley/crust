@@ -281,6 +281,16 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       and the script test 67.5 (71), faster in 7. Two more sets of 12 while the PC was busy: text 16 (17) and
       15.5 (18); over all 36 pairs text was faster in 28, the same in 2. Loop, sort and dom stayed within noise.
       The 12 `compare.py` pages give the same answers as before. *Grok*
+- [x] Scripts put nodes into the page with the engine's own `appendChild`, `insertBefore`, `replaceChild`,
+      `append`, `prepend`, `replaceChildren`, `before`, `after` and `replaceWith`. The JavaScript wrappers
+      around them are gone. The engine calls the page's script runner (`__blitz_shadow.runsScripts`) only
+      when a node put in is a script or holds one, so scripts that scripts add still run, and only once.
+      `scripts_put_into_the_page_run_without_wrappers` and `scripts_put_in_run_once_and_only_once_in_the_page`
+      in `src/page.rs` check this. In 48 pairs of `compare.py speed --only rust` in turns against `230e6fd`,
+      the dom part took 8 ms (11 before), faster in 47, a tie in 1, slower in 0. The script test took
+      63.5 ms (68). The first 12 pairs were noisy on sort and the total, and three more sets of 12 did not
+      show that again. The 12 pages of `STD_PAGES` give the same 260 answers as `230e6fd`.
+- [ ] **Next for speed:** the wrappers in `src/web` around `createElement`.
 - [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
       takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
       takes as long as before. Next to Chrome, 15 rounds: window 82 ms (Chrome 261), first

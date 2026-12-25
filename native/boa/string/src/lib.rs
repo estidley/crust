@@ -611,6 +611,28 @@ impl JsString {
         vtable::growing::append(self, part).unwrap_or_else(|| Self::concat(self.as_str(), part))
     }
 
+    /// `self` followed by `part`, for when `self` is about to be replaced by the result.
+    ///
+    /// When nothing else refers to `self` and it ends a buffer with room behind it, `self` itself
+    /// grows, which saves making a new string. The result is the same as append.
+    #[must_use]
+    pub fn append_in_place(&self, part: JsStr<'_>) -> Self {
+        if part.is_empty() {
+            return self.clone();
+        }
+        vtable::growing::append_in_place(self, part, 1).unwrap_or_else(|| self.append(part))
+    }
+
+    /// `self` followed by `part`, like append_in_place, when the caller knows that
+    /// at most one other reference to `self` is a temporary that is dropped without being read.
+    #[must_use]
+    pub fn append_in_place_with_temporary(&self, part: JsStr<'_>) -> Self {
+        if part.is_empty() {
+            return self.clone();
+        }
+        vtable::growing::append_in_place(self, part, 2).unwrap_or_else(|| self.append(part))
+    }
+
     /// The string this is a slice of, with the start and end of the slice in it.
     pub(crate) fn slice_of(&self) -> Option<(&Self, usize, usize)> {
         if self.kind() != JsStringKind::Slice {

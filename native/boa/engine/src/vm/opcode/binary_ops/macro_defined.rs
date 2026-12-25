@@ -18,10 +18,21 @@ macro_rules! implement_bin_ops {
                 (dst, lhs, rhs): (RegisterOperand, RegisterOperand, RegisterOperand),
                 context: &mut Context,
             ) -> JsResult<()> {
+                #[allow(unused_variables, reason = "only the operators with a fast path compare it")]
+                let lhs_register = lhs;
                 let lhs = context.vm.get_register(lhs.into());
                 let rhs = context.vm.get_register(rhs.into());
 
                 $(
+                // Joining text that replaces its left side can lengthen that side in place.
+                if stringify!($op) == "add"
+                    && dst == lhs_register
+                    && let Some(joined) = lhs.join_in_place(rhs)
+                {
+                    context.vm.set_register(dst.into(), joined.into());
+                    return Ok(());
+                }
+
                 // Fast path: try numeric operation without cloning.
                 if let Some(value) = JsValue::$fast_fn(lhs, rhs) {
                     context.vm.set_register(dst.into(), value.into());

@@ -125,6 +125,31 @@ impl GrowingString {
     }
 }
 
+/// The growing buffer `string` is a slice of, with the start and end of the slice in it.
+fn tail(string: &JsString) -> Option<(&JsString, usize, usize, &GrowingString)> {
+    let (buffer, start, end) = string.slice_of()?;
+    Some((buffer, start, end, GrowingString::of(buffer)?))
+}
+
+/// `string` followed by `part`, lengthening `string` itself when nothing else can see it.
+///
+/// Returns `None` when `string` can't grow in place, and the caller appends as usual.
+pub(crate) fn append_in_place(string: &JsString, part: JsStr<'_>, most: usize) -> Option<JsString> {
+    let (_, _, end, growing) = tail(string)?;
+    // Only a slice that nothing else refers to may change, and only the one that ends where the
+    // characters written so far end.
+    if !string.refcount().is_some_and(|count| count <= most) || end != growing.used.get() {
+        return None;
+    }
+    let len = end.checked_add(part.len())?;
+    if len < SHORTEST || !growing.push(part) {
+        return None;
+    }
+    // SAFETY: Nothing else refers to this slice, and the part was written right behind it.
+    unsafe { crate::vtable::SliceString::extend(string, len) };
+    Some(string.clone())
+}
+
 /// `string` followed by `part`, without copying `string` when there's room behind it.
 pub(crate) fn append(string: &JsString, part: JsStr<'_>) -> Option<JsString> {
     let Some(len) = string.len().checked_add(part.len()) else {
@@ -135,9 +160,8 @@ pub(crate) fn append(string: &JsString, part: JsStr<'_>) -> Option<JsString> {
     }
 
     let mut capacity = len.saturating_add(SHORTEST);
-    if let Some((buffer, start, end)) = string.slice_of()
-        && let Some(growing) = GrowingString::of(buffer)
-    {
+    let tail = tail(string);
+    if let Some((buffer, start, end, growing)) = tail {
         if end == growing.used.get() && growing.push(part) {
             // SAFETY: The part was written right behind the string.
             return Some(unsafe { JsString::slice_unchecked(buffer, start, end + part.len()) });

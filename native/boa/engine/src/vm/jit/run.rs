@@ -374,7 +374,14 @@ pub(super) extern "C" fn get_element(context: &mut Context, registers: u64, at: 
 /// Joins text. Any other sum is left to `step`.
 pub(super) extern "C" fn add(context: &mut Context, registers: u64, at: u64, count: u64) -> u64 {
     let [dst, a, b, ..] = registers.to_le_bytes().map(usize::from);
-    let joined = context.vm.get_register(a).join(context.vm.get_register(b));
+    let joined = if dst == a {
+        context
+            .vm
+            .get_register(a)
+            .join_in_place(context.vm.get_register(b))
+    } else {
+        context.vm.get_register(a).join(context.vm.get_register(b))
+    };
     if let Some(joined) = joined {
         context.vm.set_register(dst, joined.into());
         return base(context);

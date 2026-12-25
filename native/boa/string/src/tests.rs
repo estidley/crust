@@ -565,3 +565,69 @@ fn starts_with_and_ends_with_basic() {
     assert!(!basic.starts_with(end_needle));
     assert!(basic.ends_with(end_needle));
 }
+
+#[test]
+fn append_in_place_lengthens_a_growing_string() {
+    let mut s = JsString::from("");
+    let mut expected = String::new();
+    for i in 0..200 {
+        let part = format!("{}", i % 1000);
+        s = s.append_in_place(JsStr::latin1(part.as_bytes()));
+        expected.push_str(&part);
+        assert_eq!(s.to_std_string().unwrap(), expected);
+    }
+    assert!(expected.len() > 128);
+}
+
+#[test]
+fn append_in_place_leaves_other_references_alone() {
+    let mut s = JsString::from("");
+    for _ in 0..100 {
+        s = s.append(JsStr::latin1(b"abc"));
+    }
+    let kept = s.clone();
+    let grown = s.append_in_place(JsStr::latin1(b"XYZ"));
+    assert_eq!(kept.to_std_string().unwrap(), "abc".repeat(100));
+    assert_eq!(grown.to_std_string().unwrap(), "abc".repeat(100) + "XYZ");
+    // The older string is no longer the end of its buffer, so it is copied, not lengthened.
+    let older = kept.append_in_place(JsStr::latin1(b"q"));
+    assert_eq!(kept.to_std_string().unwrap(), "abc".repeat(100));
+    assert_eq!(older.to_std_string().unwrap(), "abc".repeat(100) + "q");
+    assert_eq!(grown.to_std_string().unwrap(), "abc".repeat(100) + "XYZ");
+}
+
+#[test]
+fn append_in_place_handles_utf16_and_empty_parts() {
+    let mut s = JsString::from("");
+    for _ in 0..100 {
+        s = s.append_in_place(JsStr::latin1(b"\xe9"));
+    }
+    let same = s.append_in_place(JsStr::latin1(b""));
+    assert_eq!(same, s);
+    s = s.append_in_place(JsStr::utf16(&[0x4E2D, 0x6587]));
+    s = s.append_in_place(JsStr::latin1(b"a"));
+    let text = s.to_std_string().unwrap();
+    assert_eq!(text, "\u{e9}".repeat(100) + "\u{4e2d}\u{6587}a");
+    assert!(!s.as_str().is_latin1());
+}
+
+#[test]
+fn short_strings_are_reused_without_changing() {
+    let mut kept = Vec::new();
+    for round in 0..50 {
+        let mut made = Vec::new();
+        for len in 0..20usize {
+            let bytes: Vec<u8> = (0..len).map(|i| b'a' + ((i + round) % 26) as u8).collect();
+            let string = JsString::from_slice_skip_interning(JsStr::latin1(&bytes));
+            assert_eq!(string.as_str(), JsStr::latin1(&bytes));
+            made.push((string, bytes));
+        }
+        // Keep every other round alive, so some allocations are reused and some are new.
+        if round % 2 == 0 {
+            kept.extend(made);
+        }
+    }
+    for (string, bytes) in &kept {
+        assert_eq!(string.as_str(), JsStr::latin1(bytes));
+    }
+}

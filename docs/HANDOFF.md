@@ -275,6 +275,12 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       `230e6fd` (quick builds), dom took 9.5 ms (12 before), faster in 10 of 12 pairs, and the script test
       71.5 (74.5), faster in 7, the same in 1. The 12 `compare.py` pages give the same answers as before.
       Next for dom: the wrappers around `appendChild` and the other ways of adding nodes. *Grok*
+- [x] Adding text with `+=` lengthens the string itself when the result replaces it and nothing else
+      holds it, and short Latin-1 strings use the allocation of one just dropped again. In 12 pairs of runs in
+      turns against `230e6fd` (quick builds), text took 14.5 ms (17 before), faster in 10 pairs and the same in 2,
+      and the script test 67.5 (71), faster in 7. Two more sets of 12 while the PC was busy: text 16 (17) and
+      15.5 (18); over all 36 pairs text was faster in 28, the same in 2. Loop, sort and dom stayed within noise.
+      The 12 `compare.py` pages give the same answers as before. *Grok*
 - [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
       takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
       takes as long as before. Next to Chrome, 15 rounds: window 82 ms (Chrome 261), first

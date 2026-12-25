@@ -3479,4 +3479,48 @@ mod tests {
         assert!(said[0].contains("\"first\""), "{said:?}");
         assert!(said[1].contains("\"second\""), "{said:?}");
     }
+
+    /// Adding text can lengthen a string in place, and short strings can reuse an allocation.
+    /// Neither may change a string that something else still holds, or a sum that isn't text.
+    #[test]
+    fn adding_text_keeps_every_earlier_string_as_it_was() {
+        let code = r#"(() => {
+            const grow = (n, part) => { let s = ''; for (let i = 0; i < n; i++) s += part; return s; };
+            const out = [];
+            let a = grow(100, 'ab'); const b = a; a += 'c'; out.push(b.length, a.length);
+            let c = grow(100, 'ab'); const o = { k: c }; const arr = [c]; c += 'd';
+            out.push(o.k.length, arr[0].length, c.length);
+            let d = grow(100, 'ab'); const f = ((x) => () => x)(d); d += 'e';
+            out.push(f().length, d.length);
+            let e = grow(100, 'ab'); const pre = e.slice(0, 10); const mid = e.slice(50, 60); e += 'f';
+            out.push(pre, mid, e.length);
+            let g = grow(100, 'ab'); g += g; out.push(g.length, g.slice(398));
+            let h = grow(60, '\u00e9'); h += '\u4e2d'; h += 'x'; out.push(h.length, h.slice(59), h.charCodeAt(60));
+            let k = grow(100, 'ab'); const k2 = k; k = k + '!'; out.push(k2.length, k.length);
+            let m = grow(100, 'ab'); m += 42; m += ''; m += undefined; m += null; m += 1.5;
+            out.push(m.slice(200));
+            let n = ''; for (let i = 0; i < 300; i++) n = n + i.toString(36); out.push(n.length, n.split('a').length);
+            let p = grow(100, 'ab'); p += 'z'; const q = p.slice(0); p += 'y'; out.push(q.length, p.length, q.slice(199));
+            // Short strings made and dropped in turn reuse allocations, and each keeps its own text.
+            const kept = [];
+            for (let round = 0; round < 40; round++) {
+                const made = [];
+                for (let i = 0; i < 20; i++) made.push((round * 20 + i).toString(36) + 'x'.repeat(i % 12));
+                if (round % 2 === 0) kept.push(...made);
+            }
+            out.push(kept.length, kept[5], kept[kept.length - 1], kept.every((s, j) => {
+                const i = j % 20; const n = (Math.floor(j / 20) * 2 * 20 + i).toString(36);
+                return s === n + 'x'.repeat(i % 12);
+            }));
+            // Sums that aren't two strings keep their usual rules.
+            out.push(1 + 2, 'a' + 1, 1 + 'a', true + 'x', null + 'y', [1, 2] + 'z', ({}) + 'w');
+            out.push(grow(3, 'ab') + grow(2, 'cd'), 'x' + 9007199254740993n);
+            return out.join('|');
+        })()"#;
+        let expected = "200|201|200|200|201|200|201|ababababab|ababababab|201|400|ab|62|\u{e9}\u{4e2d}x|20013|200|201|\
+                        42undefinednull1.5|564|10|201|202|bz|400|5xxxxx|lnxxxxxxx|true|\
+                        3|a1|1a|truex|nully|1,2z|[object Object]w|abababcdcd|x9007199254740993";
+        let told = answer(code);
+        assert_eq!(told.split('"').nth(1), Some(expected), "{told}");
+    }
 }

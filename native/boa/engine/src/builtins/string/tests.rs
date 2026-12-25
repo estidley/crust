@@ -975,3 +975,58 @@ fn match_with_overridden_exec() {
         js_str!("fake"),
     )]);
 }
+
+#[test]
+fn appending_in_place_keeps_javascript_strings_immutable() {
+    run_test_actions([
+        TestAction::assert_eq(
+            indoc! {r#"
+                function grow(n, part) { var s = ""; for (var i = 0; i < n; i++) s += part; return s; }
+                var out = [];
+                var a = grow(100, "ab"); var b = a; a += "c"; out.push(b.length, a.length);
+                var c = grow(100, "ab"); var o = { k: c }; var arr = [c]; c += "d";
+                out.push(o.k.length, arr[0].length, c.length);
+                var d = grow(100, "ab"); var f = (function (x) { return function () { return x; }; })(d); d += "e";
+                out.push(f().length, d.length);
+                var e = grow(100, "ab"); var pre = e.slice(0, 10); var mid = e.slice(50, 60); e += "f";
+                out.push(pre, mid, e.length);
+                var g = grow(100, "ab"); g += g; out.push(g.length, g.slice(398));
+                var h = grow(60, "\u00e9"); h += "\u4e2d"; h += "x"; out.push(h.length, h.slice(59));
+                var k = grow(100, "ab"); var k2 = k; k = k + "!"; out.push(k2.length, k.length);
+                var m = grow(100, "ab"); m += 42; m += ""; m += undefined; out.push(m.slice(200));
+                var n = ""; for (var i = 0; i < 300; i++) n = n + i.toString(36); out.push(n.length, n.split("a").length);
+                var p = grow(100, "ab"); p += "z"; var q = p.slice(0); p += "y"; out.push(q.length, p.length, q.slice(199));
+                out.join("|")
+            "#},
+            js_str!("200|201|200|200|201|200|201|abcdefghij|ababababab|400|abab|60|\u{e9}\u{4e2d}x|200|201|42undefined|1056|18|201|202|abz"),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                var s = ""; for (var i = 0; i < 100; i++) s += "ab";
+                var t = s; s += "c";
+                [t === "ab".repeat(100), s === "ab".repeat(100) + "c", t.length].join("|")
+            "#},
+            js_str!("true|true|200"),
+        ),
+    ]);
+}
+
+#[test]
+fn split_keeps_its_rules_on_long_strings() {
+    run_test_actions([
+        TestAction::assert_eq(
+            indoc! {r#"
+                var s = ""; for (var i = 0; i < 1000; i++) s += i.toString(36) + ",";
+                var out = [];
+                out.push(s.split(",").length, s.split(",", 5).join("/"), s.split("").length === s.length);
+                out.push("abc".split("").join("-"), "abc".split(undefined).length, "".split("a").length);
+                out.push("aXbXc".split(/x/i).join("-"), s.split(",", 0).length);
+                var o = { [Symbol.split]: function (str, lim) { return "custom" + lim; } };
+                out.push("abc".split(o, 2));
+                out.push("a,b".split(",", 1.9).join("/"));
+                out.join("|")
+            "#},
+            js_str!("1001|0,1,2,3,4|true|a-b-c|1|1|a-b-c|0|custom2|a"),
+        ),
+    ]);
+}

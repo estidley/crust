@@ -393,6 +393,11 @@ Done when: someone who has never built Crust can install it, use it and get upda
       `%LOCALAPPDATA%\Programs\Crust`, where Crust can become the default browser, and keeps
       the shortcuts, the entry in installed apps, the uninstaller and the update check.
       `python tools/make_setup.py` builds it around the release program. *Grok*
+      The automatic checks on GitHub run the tests without optimizations, and two of them stopped
+      at a check in `native/boa/string/src/vtable/slice.rs`. That check compared the new end of a
+      slice with the length in the table of the buffer it grows in, which stays 0, instead of with
+      the characters written there. It now uses the written length. The check only exists in
+      builds without optimizations, so the programs of v0.1.11 stay as they are. *Grok*
 - [ ] Updates on their own. The installer can check and apply them when asked
       (`setup.exe --update`); Crust doesn't look for updates by itself yet.
 - [ ] Menus, pop-ups, hover and settings compared with Chrome side by side. Tabs, the

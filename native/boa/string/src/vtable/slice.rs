@@ -56,7 +56,8 @@ impl SliceString {
         // SAFETY: The kind says what the pointer points to, and the caller says it's ours alone.
         let this = unsafe { &mut *string.ptr.cast::<SliceString>().as_ptr() };
         let start = this.offset();
-        debug_assert!(start <= end && end <= this.owned.len());
+        // A growing buffer keeps its written length apart from the length in its table, which stays 0.
+        debug_assert!(start <= end && end <= this.owned.as_str().len());
         // SAFETY: The caller checked the range, and the characters stay where they are.
         let inner = unsafe { this.owned.as_str().get_unchecked(start..end) };
         // SAFETY: The owned string keeps the characters alive.

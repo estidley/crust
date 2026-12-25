@@ -4,7 +4,7 @@ Start here to pick up work on Crust. It says where things stand, how to work on
 them, and what comes next. [The design notes](DESIGN.md) explain why things are
 the way they are.
 
-*Last updated 22 December 2026.*
+*Last updated 25 December 2026.*
 
 ## Where things stand
 
@@ -290,7 +290,6 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       the dom part took 8 ms (11 before), faster in 47, a tie in 1, slower in 0. The script test took
       63.5 ms (68). The first 12 pairs were noisy on sort and the total, and three more sets of 12 did not
       show that again. The 12 pages of `STD_PAGES` give the same 260 answers as `230e6fd`.
-- [ ] **Next for speed:** the wrappers in `src/web` around `createElement`.
 - [x] Sorting a plain array without a comparator makes the text of each element once, instead of
       again for every comparison, and a comparator that only subtracts one numeric property of its
       arguments, like `(a, b) => a.x - b.x`, reads that property once for each element. Both keep the
@@ -389,8 +388,13 @@ Done when: someone who has never built Crust can install it, use it and get upda
 - [ ] Split screen, and vertical tabs that match the rest.
 - [ ] Developer tools: console, elements and network come first.
 - [x] Crust can be chosen as the default browser (`native/src/os.rs`). *Claude*
-- [ ] An installer and updates. The installer of the Chromium
-      version, in Rust, is in `crates/installer` at commit `256cf22` and could be a start.
+- [x] An installer. `CrustSetup.exe` comes from `crates/installer`, brought back from `256cf22`
+      and changed for the all-Rust browser: it installs `crust-native.exe` in
+      `%LOCALAPPDATA%\Programs\Crust`, where Crust can become the default browser, and keeps
+      the shortcuts, the entry in installed apps, the uninstaller and the update check.
+      `python tools/make_setup.py` builds it around the release program. *Grok*
+- [ ] Updates on their own. The installer can check and apply them when asked
+      (`setup.exe --update`); Crust doesn't look for updates by itself yet.
 - [ ] Menus, pop-ups, hover and settings compared with Chrome side by side. Tabs, the
       address bar and the toolbar are done.
 - [ ] Browser games that start from a new tab.

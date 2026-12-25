@@ -1,5 +1,26 @@
 # Changes
 
+## v0.1.11
+
+- `CrustSetup.exe` is back, now for the all-Rust browser. It installs Crust for the current user in
+  `%LOCALAPPDATA%\Programs\Crust`, adds Desktop and Start Menu shortcuts, lists Crust in Windows'
+  installed apps with an uninstaller (`setup.exe`), and can check GitHub Releases for updates
+  (`setup.exe --update`). `crust-native.exe` is still there for anyone who wants nothing installed.
+- `document.createElement` is the engine's own again: it notes a `<base>` and starts custom elements
+  itself, instead of through a wrapper.
+- Adding text with `+=` lengthens the string itself when the result replaces it and nothing else
+  holds it, and short Latin-1 strings use the allocation of one just dropped again.
+- Sorting a plain array without a comparator makes the text of each element once, and a comparator
+  that only subtracts one numeric property of its arguments reads that property once for each element.
+- Regular expressions no longer scan a whole Latin-1 text to see whether it is ASCII before every
+  match. On a heavy script test, the regular expression part took about 280 ms instead of about
+  10,700 ms.
+- Scripts are read and compiled with less waiting: scripts inside pages are read on helper threads,
+  what sites send is kept and known scripts are read ahead, and the machine code for loops is written
+  on another thread.
+- Pages find patterns in text faster, collect garbage with fewer trips to memory, and prepare the
+  hinting of a font only when a letter needs it.
+
 ## v0.1.10
 
 - What a promise waits for goes on after each listener of a click, a key or a database event, as in

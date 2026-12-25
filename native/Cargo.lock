@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "crust-native"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "addr",
  "anyrender",

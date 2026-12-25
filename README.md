@@ -74,9 +74,10 @@ processor, at 4.6 frames a second where Chrome reaches 63.
 
 ## Download
 
-Get `crust-native.exe` from [the releases](https://github.com/estidley/crust/releases)
-and run it. There is nothing to install. An installer is
-[on the list](docs/HANDOFF.md#the-checklist).
+Get `CrustSetup.exe` from [the releases](https://github.com/estidley/crust/releases) and
+run it. It installs Crust for you in `%LOCALAPPDATA%\Programs\Crust`, adds shortcuts, and
+can update Crust later (`setup.exe --update` in that folder). `crust-native.exe` is Crust
+itself: download it and run it if you want nothing installed.
 
 ## Build
 
@@ -95,7 +96,7 @@ with `cargo test --release` in the same folder.
 To check, build and publish a release:
 
 ```powershell
-python tools/publish_release.py --tag v0.1.10
+python tools/publish_release.py --tag v0.1.11
 ```
 
 Try the ad blocker with any filter list:

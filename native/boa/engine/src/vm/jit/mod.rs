@@ -762,3 +762,87 @@ pub(crate) fn numeric_order(function: &JsObject) -> Option<NumericOrder> {
 
 #[cfg(test)]
 mod tests;
+
+/// A function that only subtracts one property of one argument from the same property of the
+/// other.
+pub(crate) struct FieldOrder {
+    /// The property.
+    pub(crate) name: crate::JsString,
+    /// Whether it subtracts the first argument's property from the second's.
+    pub(crate) descending: bool,
+}
+
+/// Recognizes comparators like (a, b) => a.x - b.x and (a, b) => b.x - a.x.
+pub(crate) fn field_order(function: &JsObject) -> Option<FieldOrder> {
+    #[derive(Clone, Copy)]
+    enum Held {
+        Argument(u32),
+        /// The property of an argument.
+        Field(u32, usize),
+        /// The difference of two properties, by the arguments they were read from.
+        Difference(u32, u32),
+    }
+    let function = function.downcast_ref::<OrdinaryFunction>()?;
+    let code = &function.code;
+    if !is_simple(code) || code.bytecode.bytes.len() > 200 {
+        return None;
+    }
+    let mut registers = FxHashMap::default();
+    let mut stack = Vec::new();
+    let mut result = None;
+    let mut pc = 0;
+    while pc < code.bytecode.bytes.len() {
+        let (instruction, next) = code.bytecode.next_instruction(pc);
+        match instruction {
+            Instruction::GetArgument { index, dst } => {
+                registers.insert(u32::from(dst), Held::Argument(index.into()));
+            }
+            Instruction::Move { dst, src } => {
+                registers.insert(u32::from(dst), *registers.get(&u32::from(src))?);
+            }
+            Instruction::GetPropertyByName {
+                dst,
+                value,
+                ic_index,
+            } => {
+                let Held::Argument(argument) = registers.get(&u32::from(value))? else {
+                    return None;
+                };
+                registers.insert(
+                    u32::from(dst),
+                    Held::Field(*argument, usize::from(ic_index)),
+                );
+            }
+            Instruction::Sub { dst, lhs, rhs } => {
+                let (Held::Field(lhs, lhs_name), Held::Field(rhs, rhs_name)) = (
+                    registers.get(&u32::from(lhs))?,
+                    registers.get(&u32::from(rhs))?,
+                ) else {
+                    return None;
+                };
+                if code.ic[*lhs_name].name != code.ic[*rhs_name].name {
+                    return None;
+                }
+                registers.insert(u32::from(dst), Held::Difference(*lhs, *rhs));
+            }
+            Instruction::PushFromRegister { src } => stack.push(*registers.get(&u32::from(src))?),
+            Instruction::PopIntoRegister { dst } => {
+                registers.insert(u32::from(dst), stack.pop()?);
+            }
+            Instruction::SetAccumulator { src } => result = registers.get(&u32::from(src)).copied(),
+            Instruction::CheckReturn => {}
+            Instruction::Return => {
+                let descending = match result? {
+                    Held::Difference(0, 1) => false,
+                    Held::Difference(1, 0) => true,
+                    _ => return None,
+                };
+                let name = code.ic.first()?.name.clone();
+                return Some(FieldOrder { name, descending });
+            }
+            _ => return None,
+        }
+        pc = next;
+    }
+    None
+}

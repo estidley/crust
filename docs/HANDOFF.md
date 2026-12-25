@@ -291,6 +291,16 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       63.5 ms (68). The first 12 pairs were noisy on sort and the total, and three more sets of 12 did not
       show that again. The 12 pages of `STD_PAGES` give the same 260 answers as `230e6fd`.
 - [ ] **Next for speed:** the wrappers in `src/web` around `createElement`.
+- [x] Sorting a plain array without a comparator makes the text of each element once, instead of
+      again for every comparison, and a comparator that only subtracts one numeric property of its
+      arguments, like `(a, b) => a.x - b.x`, reads that property once for each element. Both keep the
+      order of equal elements and fall back to the usual steps when reading could run script. In 12
+      pairs of probe runs in turns against `230e6fd`, the default sort of 50,000 numbers took 13 ms (77
+      before) and of 50,000 strings 37 (65.5), and sorting 50,000 objects by a field 28 (293.5), each
+      faster in all 12. The sort part of the speed test, which builds the array and sorts numbers with
+      `(p, q) => p - q` and was already done in place, stayed the same: 16 ms (16.5) in 12 pairs of
+      `compare.py speed` runs in turns, faster in 3, the same in 5. The 12 `compare.py` pages give the
+      same 260 answers as before. *Grok*
 - [x] Speed of 0.1.10 on 24 Dec, 32 pairs of runs in turns with 0.1.9 on a PC in use: the script test
       takes 53 ms (0.1.9: 61), text 11 (14), dom 10 (13). It was faster in 27 of 32 pairs. The window
       takes as long as before. Next to Chrome, 15 rounds: window 82 ms (Chrome 261), first

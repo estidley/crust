@@ -3653,5 +3653,64 @@ mod tests {
                         3|a1|1a|truex|nully|1,2z|[object Object]w|abababcdcd|x9007199254740993";
         let told = answer(code);
         assert_eq!(told.split('"').nth(1), Some(expected), "{told}");
+    /// Sorting has short cuts for the default order of plain values and for comparators that
+    /// subtract one numeric property. They must give what the steps of the specification give:
+    /// stable order, undefined last, holes last, and the same when a comparator or a conversion
+    /// runs script, throws, or the array or its prototypes are unusual.
+    #[test]
+    fn sorting_keeps_the_rules_of_the_specification() {
+        let code = r#"(() => {
+const out = [];
+const show = (a) => JSON.stringify(Array.from({length: a.length}, (_, i) => i in a ? a[i] : '<hole>'), (k, v) => typeof v === 'number' && v === 0 && 1 / v < 0 ? '-0' : (typeof v === 'number' && Number.isNaN(v) ? 'NaN' : v));
+const order = (a) => a.map((o) => o.i).join(',');
+const mk = (n, seed) => { const a = []; let x = seed; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) % 2147483648; a.push({x: x % 97, i: i}); } return a; };
+let a = [10, 9, 1, 100, 2, 20, 3, -5, -50, 0.5, 0.25, 1e21, 1e-7, NaN, Infinity, -Infinity]; a.sort(); out.push(show(a));
+a = [0, -0, 0, -0, 1, -1, -0]; a.sort(); out.push(a.map((x) => x === 0 ? (1 / x < 0 ? '-0' : '+0') : String(x)).join(','));
+a = [3, undefined, 1, undefined, 2]; a.sort(); out.push(show(a));
+a = [3, , 1, undefined, , 2]; a.sort(); out.push(show(a) + a.length + (4 in a) + (5 in a));
+a = ['b', 2, '10', 1, 'a', true, null, false, 'B', '', 'undefined', 'null']; a.sort(); out.push(show(a));
+a = []; for (let i = 0; i < 3000; i++) a.push(['b', 'a', 'c'][i % 3] + '#' + i); a.sort();
+let ok = true; for (let j = 1; j < a.length; j++) { if (a[j][0] < a[j-1][0]) ok = false; if (a[j][0] === a[j-1][0] && +a[j].slice(2) < +a[j-1].slice(2)) ok = false; } out.push(ok);
+a = []; for (let i = 0; i < 3000; i++) a.push({k: i % 5, i: i}); a.sort((p, q) => p.k - q.k);
+ok = true; for (let j = 1; j < a.length; j++) { if (a[j].k < a[j-1].k || (a[j].k === a[j-1].k && a[j].i < a[j-1].i)) ok = false; } out.push(ok);
+a = mk(3000, 1); a.sort((p, q) => q.x - p.x);
+ok = true; for (let j = 1; j < a.length; j++) { if (a[j].x > a[j-1].x || (a[j].x === a[j-1].x && a[j].i < a[j-1].i)) ok = false; } out.push(ok);
+let n = 0; a = [{toString() { n++; return 'c'; }}, {toString() { n++; return 'a'; }}, {toString() { n++; return 'b'; }}]; a.sort(); out.push(a.map(String).join('') + n);
+a = [{valueOf() { return 3; }}, {valueOf() { return 1; }}, {valueOf() { return 2; }}]; a.sort(); out.push(a.map((o) => o.valueOf()).join(''));
+a = [3, 1, 2]; const o = {toString() { a.push(9); return '0'; }}; a.push(o); a.sort(); out.push(show(a));
+let calls = 0; Object.defineProperty(Array.prototype, 1, {get() { calls++; return 0; }, set(v) { calls += 100; Object.defineProperty(this, 1, {value: v, writable: true, configurable: true, enumerable: true}); }, configurable: true});
+a = [3, 1, 2]; a.sort(); out.push(show(a) + calls); delete Array.prototype[1];
+calls = 0; Object.defineProperty(Object.prototype, 0, {get() { calls++; return 'zz'; }, configurable: true});
+a = [3, , 2]; a.sort(); out.push(show(a) + calls + a.length); delete Object.prototype[0];
+let like = {0: 'b', 1: 'a', 2: 'c', length: 3}; Array.prototype.sort.call(like); out.push(like[0] + like[1] + like[2]);
+like = {0: 3, 2: 1, length: 4}; Array.prototype.sort.call(like); out.push(show([like[0], like[1], like[2], like[3]]) + (1 in like) + (3 in like));
+try { [Symbol('a'), 1].sort(); out.push('nothrown'); } catch (e) { out.push('thrown' + (e instanceof TypeError)); }
+a = Object.freeze([3, 1, 2]); try { a.sort(); out.push('nothrown'); } catch (e) { out.push('thrown' + show(a)); }
+a = Object.seal([3, 1, 2]); a.sort(); out.push(show(a));
+a = [3, 1, 2]; Object.defineProperty(a, 0, {writable: false}); try { a.sort(); out.push('nothrown'); } catch (e) { out.push('thrown' + show(a)); }
+a = [5, 3, 9]; a[100] = 1; a.sort(); out.push(Object.keys(a).join(',') + a.length + a[0] + a[1] + a[2] + a[3]);
+a = mk(500, 2); for (let i = 0; i < 500; i += 7) delete a[i].x; a.sort((p, q) => p.x - q.x); out.push(order(a).length + ':' + a.map((o) => o.x).slice(0, 8).join(','));
+a = mk(500, 2); for (let i = 0; i < 500; i += 7) a[i].x = NaN; a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); for (let i = 0; i < 500; i += 3) a[i].x = String(a[i].x); a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); const proto = {x: 5}; for (let i = 0; i < 500; i += 4) { const q = Object.create(proto); q.i = a[i].i; a[i] = q; } a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); for (let i = 0; i < 500; i += 4) { const v = a[i].x; const q = {i: a[i].i, _x: v}; Object.defineProperty(q, 'x', {get() { return this._x; }, enumerable: true}); a[i] = q; } a.sort((p, q) => p.x - q.x); out.push(order(a).slice(0, 60));
+a = mk(500, 2); a.sort((p, q) => { p.x = p.x + 1; return p.x - q.x; }); out.push(order(a).slice(0, 60) + ':' + a.map((o) => o.x).slice(0, 8).join(','));
+a = mk(300, 3); a[10] = undefined; try { a.sort((p, q) => p.x - q.x); out.push('nothrown'); } catch (e) { out.push('thrown' + order(a).slice(0, 40)); }
+a = mk(300, 3); a[10] = null; try { a.sort((p, q) => p.x - q.x); out.push('nothrown'); } catch (e) { out.push('thrown'); }
+a = mk(300, 3); a.length = 400; a.sort((p, q) => p.x - q.x); out.push(a.length + ':' + Object.keys(a).length + ':' + (399 in a));
+a = mk(300, 4); Object.freeze(a); try { a.sort((p, q) => p.x - q.x); out.push('nothrown'); } catch (e) { out.push('thrown'); }
+try { a = mk(300, 5); cnt = 0; a.sort((p, q) => { cnt++; if (cnt === 50) throw new RangeError('stop'); return p.x - q.x; }); out.push('nothrown'); } catch (e) { out.push(e.message + cnt + a.length); }
+a = mk(300, 6); a.sort((p, q) => p.x - q.x); let s = 0; for (let i = 0; i < a.length; i++) s = (s * 31 + a[i].i) % 1000000007; out.push(s);
+a = mk(300, 6); for (let i = 0; i < 300; i += 2) a[i].x = (i % 4 === 0) ? -0 : 0; a.sort((p, q) => p.x - q.x); s = 0; for (let i = 0; i < a.length; i++) s = (s * 31 + a[i].i) % 1000000007; out.push(s);
+a = []; for (let i = 0; i < 2000; i++) a.push(String.fromCharCode(0x4e00 + (i * 7919) % 500) + (i % 13)); a.sort(); out.push(a[0] + a[1] + a[999] + a[1999]);
+return out.join('|');
+})()"#;
+        let expected = r#"[-5,-50,null,0.25,0.5,1,10,100,1e+21,1e-7,2,20,3,9,null,"NaN"]|-1,+0,-0,+0,-0,-0,1|[1,2,3,null,null]|[1,2,3,null,"<hole>","<hole>"]6falsefalse|["",1,"10",2,"B","a","b",false,null,"null",true,"undefined"]|false|true|true|abc9|312|[{},1,2,3,9,9,9]|[1,2,3]0|[2,3,"<hole>"]13|abc|[1,3,null,null]truefalse|throwntrue|thrown[3,1,2]|[1,2,3]|thrown[3,1,2]|0,1,2,31011359|1889:,1,1,2,2,2,3,3|0,26,494,111,160,236,109,486,405,114,409,68,277,284,201,55,6|175,274,363,498,17,26,123,130,206,307,320,494,21,47,111,160,|175,274,363,498,17,26,123,130,206,307,494,21,47,111,385,413,|175,274,363,498,17,26,123,130,206,307,320,494,21,47,111,160,|26,385,387,17,21,206,307,306,8,109,111,123,125,130,114,14,16:5,6,7,8,9,10,10,10|nothrown|thrown|400:300:false|thrown|stop50300|864816942|569346072|一0一12仹6俳9"#;
+        let told = answer(code);
+        let inner = told.split_once(": \"").and_then(|(_, rest)| {
+            rest.rsplit_once('"')
+                .map(|(body, _)| body.lines().next().unwrap_or(body).replace("\\\"", "\""))
+        });
+        assert_eq!(inner.as_deref(), Some(expected), "{told}");
     }
 }

@@ -4,10 +4,12 @@
 //! the specification can be done at once. Every function here says when it doesn't apply.
 
 use crate::{
-    Context, JsObject, JsResult, JsValue,
+    Context, JsObject, JsResult, JsString, JsValue,
     object::JsPrototype,
-    vm::jit::NumericOrder,
+    vm::jit::{FieldOrder, NumericOrder},
 };
+use crate::property::PropertyKey;
+use crate::{js_string, value::JsVariant};
 use std::{cmp::Ordering, mem::MaybeUninit};
 
 /// Whether nothing in the prototype chain can have elements or react to setting one.
@@ -163,4 +165,175 @@ pub(super) fn sort<T>(
             .copy_from_nonoverlapping(from.as_ptr().cast(), len);
     }
     Ok(())
+}
+
+/// The text that the default sort compares an element by, if making it runs no script.
+/// The outer option is empty when it might run script; the inner one is empty when the element
+/// is undefined.
+fn default_key(value: &JsValue) -> Option<Option<JsString>> {
+    Some(match value.variant() {
+        // Undefined values go to the end, whatever they would say as text.
+        JsVariant::Undefined => None,
+        JsVariant::Null => Some(js_string!("null")),
+        JsVariant::Boolean(true) => Some(js_string!("true")),
+        JsVariant::Boolean(false) => Some(js_string!("false")),
+        JsVariant::Integer32(integer) => Some(JsString::from(integer)),
+        JsVariant::Float64(rational) => Some(JsString::from(rational)),
+        JsVariant::String(string) => Some(string),
+        // Objects can have their own toString or valueOf, and symbols can't become text.
+        JsVariant::Object(_) | JsVariant::Symbol(_) | JsVariant::BigInt(_) => return None,
+    })
+}
+
+fn by_key(a: &Option<JsString>, b: &Option<JsString>) -> Ordering {
+    match (a, b) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => a.cmp(b),
+    }
+}
+
+/// Sorts a plain array the default way, by the text of its elements, making that text once for
+/// each element. Returns whether it did.
+pub(super) fn sort_default(array: &JsObject, len: u64, context: &Context) -> bool {
+    if !is_plain(array, context) || !nothing_inherited(array.prototype()) {
+        return false;
+    }
+    let mut borrowed = array.borrow_mut();
+    let properties = borrowed.properties_mut();
+    if properties.dense_len().map(|len| len as u64) != Some(len) {
+        return false;
+    }
+    let Some(elements) = properties.dense_elements() else {
+        return false;
+    };
+    let mut keyed = Vec::with_capacity(elements.len());
+    for (index, element) in elements.iter().enumerate() {
+        let Some(key) = default_key(element) else {
+            return false;
+        };
+        keyed.push((key, index as u32));
+    }
+    // Stable, as the sort of the specification is.
+    keyed.sort_by(|a, b| by_key(&a.0, &b.0));
+    if keyed
+        .iter()
+        .enumerate()
+        .all(|(to, (_, from))| to == *from as usize)
+    {
+        return true;
+    }
+    let sorted: Vec<JsValue> = keyed
+        .iter()
+        .map(|(_, from)| elements[*from as usize].clone())
+        .collect();
+    properties.set_dense_elements(&sorted);
+    true
+}
+
+/// The number a property holds on an object, read as a script would read it without running any
+/// script. The outer option is empty when reading it could run script or give something that
+/// isn't a number. The inner one is empty when the property is missing and reads as undefined.
+fn field_number(value: &JsValue, name: &PropertyKey) -> Option<Option<f64>> {
+    let object = value.as_object()?;
+    if !object.is_ordinary() {
+        return None;
+    }
+    let found = {
+        let object = object.borrow();
+        match object.shape().lookup(name) {
+            Some(slot) => {
+                if slot.attributes.is_accessor_descriptor() || slot.attributes.bits() & 0b0010_0000 != 0 {
+                    return None;
+                }
+                Some(object.properties().storage.get(slot.index as usize)?.clone())
+            }
+            None => None,
+        }
+    };
+    let found = match found {
+        Some(found) => found,
+        None => {
+            // Not its own: it must not be anywhere above either, so it reads as undefined.
+            let mut prototype = object.prototype();
+            while let Some(parent) = prototype {
+                if !parent.is_ordinary() {
+                    return None;
+                }
+                let parent = parent.borrow();
+                if parent.shape().lookup(name).is_some() {
+                    return None;
+                }
+                if let PropertyKey::Index(index) = name
+                    && parent.properties().get_dense_property(index.get()).is_some()
+                {
+                    return None;
+                }
+                prototype = parent.prototype();
+            }
+            return Some(None);
+        }
+    };
+    match found.variant() {
+        JsVariant::Integer32(integer) => Some(Some(f64::from(integer))),
+        JsVariant::Float64(rational) => Some(Some(rational)),
+        // Anything else is turned into a number, which can run script.
+        _ => None,
+    }
+}
+
+/// Sorts a plain array of objects by one numeric property of each, reading that property once
+/// for each object. Returns whether it did.
+pub(super) fn sort_by_field(array: &JsObject, len: u64, order: &FieldOrder) -> bool {
+    if !array.is_array() {
+        return false;
+    }
+    if !array.borrow().extensible {
+        return false;
+    }
+    if !nothing_inherited(array.prototype()) {
+        return false;
+    }
+    let name = PropertyKey::from(order.name.clone());
+    let mut borrowed = array.borrow_mut();
+    let properties = borrowed.properties_mut();
+    if properties.dense_len().map(|len| len as u64) != Some(len) {
+        return false;
+    }
+    let Some(elements) = properties.dense_elements() else {
+        return false;
+    };
+    let mut keyed = Vec::with_capacity(elements.len());
+    for (index, element) in elements.iter().enumerate() {
+        // A missing property or a NaN makes differences that aren't an order, so leave those.
+        let Some(Some(key)) = field_number(element, &name) else {
+            return false;
+        };
+        if key.is_nan() {
+            return false;
+        }
+        keyed.push((key, index as u32));
+    }
+    keyed.sort_by(|a, b| {
+        let ordering = a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal);
+        if order.descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
+    if keyed
+        .iter()
+        .enumerate()
+        .all(|(to, (_, from))| to == *from as usize)
+    {
+        return true;
+    }
+    let sorted: Vec<JsValue> = keyed
+        .iter()
+        .map(|(_, from)| elements[*from as usize].clone())
+        .collect();
+    properties.set_dense_elements(&sorted);
+    true
 }

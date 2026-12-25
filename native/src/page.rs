@@ -3653,6 +3653,8 @@ mod tests {
                         3|a1|1a|truex|nully|1,2z|[object Object]w|abababcdcd|x9007199254740993";
         let told = answer(code);
         assert_eq!(told.split('"').nth(1), Some(expected), "{told}");
+    }
+
     /// Sorting has short cuts for the default order of plain values and for comparators that
     /// subtract one numeric property. They must give what the steps of the specification give:
     /// stable order, undefined last, holes last, and the same when a comparator or a conversion

@@ -6,7 +6,7 @@ exclude = ["blitz", "boa", "taffy", "vello-encoding"]
 [package]
 name = "crust-native"
 description = "Crust, a web browser in which every part is Rust"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 publish = false
 

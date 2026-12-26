@@ -1,5 +1,17 @@
 # Changes
 
+## v0.1.12
+
+- Pages can use Encrypted Media Extensions with PlayReady, which comes with Windows.
+  `navigator.requestMediaKeySystemAccess`, `MediaKeys`, `MediaKeySession` and
+  `HTMLMediaElement.setMediaKeys` are there for the PlayReady key systems.
+- A session asks PlayReady for a license request and fires a `message` event with it, and
+  `update` gives PlayReady the license server's answer. Key statuses come from PlayReady.
+- When pieces added to a `SourceBuffer` hold a `pssh` box that wasn't seen before, the video
+  gets an `encrypted` event with it.
+- Protected video doesn't play yet: the keys aren't given to the media engine, so protected
+  samples aren't decrypted. Unprotected playback is unchanged.
+
 ## v0.1.11
 
 - `CrustSetup.exe` is back, now for the all-Rust browser. It installs Crust for the current user in

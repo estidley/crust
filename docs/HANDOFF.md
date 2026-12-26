@@ -348,9 +348,20 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       media is encrypted; and attached keys aren't used to decrypt. Unprotected
       playback is unchanged: 1080p60 MP4, 720p60 VP9 and 2160p60 MP4 played with
       no dropped frames in the local probe, and the public YouTube watch page
-      played through to the end. Next: PlayReady license sessions, the encrypted
-      event, and decryption of protected samples. A signed-in YouTube or other
-      PlayReady site is needed only when license playback can be tried.
+      played through to the end. The branch playready-license-sessions adds license sessions.
+      PlayReady needs a host for its protected process outside packaged apps, so the
+      module now gets an IMFPMPHostApp that lets PlayReady start the objects it keeps
+      there. createSession makes a PlayReady session. generateRequest asks it for a
+      license request, and the session fires a message event with it.
+      update gives PlayReady the license server's answer, and keystatuseschange follows.
+      sessionId and keyStatuses come from PlayReady. When pieces added to a SourceBuffer
+      hold a pssh box that wasn't seen before, the video gets an encrypted event with it.
+      In a local probe with Microsoft's PlayReady test content, generateRequest gave a
+      license request, Microsoft's test license server answered it, and after update the
+      key status was usable. The encrypted event carried the pssh box that was added.
+      Still missing: the keys aren't given to the media engine yet, so protected samples
+      aren't decrypted and protected video doesn't play. Next: give the media engine the
+      content decryption module, then try protected playback.
 
 #### Phase 5: Speed
 

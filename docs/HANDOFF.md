@@ -334,6 +334,23 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
 - [ ] Picture-in-picture.
 - [ ] Protected video through PlayReady, which comes with Windows and needs no license
       from Google. Sites that only offer Widevine won't play, and Crust says so. *Claude*
+      The branch youtube-playready-eme starts this. Pages get
+      navigator.requestMediaKeySystemAccess, MediaKeySystemAccess, MediaKeys,
+      MediaKeySession and MediaKeyStatusMap, and a video or sound gets
+      setMediaKeys, mediaKeys and onencrypted. Windows Media Foundation answers
+      for PlayReady (com.microsoft.playready and its recommendation and hardware
+      names) for cenc and keyids, including MP4 H.264, VP9 and AAC. Widevine and
+      ClearKey are refused. createMediaKeys makes a PlayReady module.
+      A configuration that also names an init data type PlayReady doesn't use,
+      such as webm, keeps the types it does use.
+      Still missing: generateRequest and update don't talk to PlayReady yet, so
+      no license is requested or applied; encrypted events aren't raised when
+      media is encrypted; and attached keys aren't used to decrypt. Unprotected
+      playback is unchanged: 1080p60 MP4, 720p60 VP9 and 2160p60 MP4 played with
+      no dropped frames in the local probe, and the public YouTube watch page
+      played through to the end. Next: PlayReady license sessions, the encrypted
+      event, and decryption of protected samples. A signed-in YouTube or other
+      PlayReady site is needed only when license playback can be tried.
 
 #### Phase 5: Speed
 

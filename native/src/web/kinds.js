@@ -12,8 +12,8 @@
         HTMLAreaElement: "alt download hash host hostname href origin password pathname port protocol referrerPolicy rel search target username",
         HTMLMediaElement: "HAVE_CURRENT_DATA HAVE_ENOUGH_DATA HAVE_FUTURE_DATA HAVE_METADATA HAVE_NOTHING NETWORK_EMPTY NETWORK_IDLE " +
             "NETWORK_LOADING NETWORK_NO_SOURCE autoplay buffered canPlayType controls crossOrigin currentSrc currentTime " +
-            "defaultMuted defaultPlaybackRate duration ended error fastSeek load loading loop mediaKeys muted networkState pause " +
-            "paused play playbackRate played preservesPitch readyState seekable seeking src volume",
+            "defaultMuted defaultPlaybackRate duration ended error fastSeek load loading loop mediaKeys muted networkState onencrypted pause " +
+            "paused play playbackRate played preservesPitch readyState seekable seeking setMediaKeys src volume",
         HTMLBaseElement: "href target",
         HTMLBodyElement: "text",
         HTMLButtonElement: "checkValidity disabled form labels name reportValidity setCustomValidity type validationMessage validity value " +

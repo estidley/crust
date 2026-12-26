@@ -1,6 +1,7 @@
 //! Video and sound. Windows has a player that follows the rules of HTML, with everything it
 //! takes to decode them. This connects it to pages, and `web/media.js` does the rest.
 
+mod drm;
 mod feed;
 mod screen;
 mod source;
@@ -993,6 +994,7 @@ pub fn add_to(tools: &JsObject, context: &mut Context) -> JsResult<()> {
         let function = function(name, 0, work, context);
         media.set(JsString::from(name), function, true, context)?;
     }
+    drm::add_to(&media, context)?;
     tools.set(js_string!("media"), media, true, context)?;
     Ok(())
 }

@@ -50,6 +50,7 @@ const WEB: &str = concat!(
     include_str!("web/lazy_apis.js"),
     include_str!("web/media.js"),
     include_str!("web/source.js"),
+    include_str!("web/eme.js"),
     include_str!("web/kinds.js"),
     include_str!("web/formats.js"),
     include_str!("web/animate.js"),

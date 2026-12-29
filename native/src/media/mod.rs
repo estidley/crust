@@ -217,7 +217,29 @@ pub struct State {
     /// A hidden player can have advanced without transferring its latest frame.
     refresh_frame: bool,
     pub frame: Option<Arc<Pixels>>,
+    /// Shares the displayed pixels. Keep it here so hiding can release both references.
+    displayed: Option<peniko::ImageData>,
     pub poster: Option<Arc<Pixels>>,
+}
+
+impl State {
+    fn clear_frame(&mut self) {
+        self.frame = None;
+        self.displayed = None;
+    }
+
+    fn rest_frame(&mut self) -> bool {
+        if !self.compact
+            || self
+                .canvas_until
+                .is_some_and(|until| until > Instant::now())
+        {
+            return false;
+        }
+        self.clear_frame();
+        self.refresh_frame = true;
+        true
+    }
 }
 
 impl Shared {
@@ -236,13 +258,6 @@ impl Shared {
     fn linger(&self) {
         self.lock().until = Some(Instant::now() + LINGER);
         self.news.notify_all();
-    }
-
-    /// The window shows it at this size, so larger frames would be a waste.
-    pub fn show_at(&self, size: (u32, u32)) {
-        if self.lock().shown.replace(size) != Some(size) {
-            self.linger();
-        }
     }
 
     pub fn redraw(&self) {
@@ -624,16 +639,9 @@ impl Projector {
     /// Skip the GPU transfer, pixel conversion and repaint until a tab or canvas
     /// needs the picture. The usual wait above still parks paused players.
     fn rest_hidden(&mut self) -> bool {
-        let mut state = self.shared.lock();
-        if !state.compact
-            || state
-                .canvas_until
-                .is_some_and(|until| until > Instant::now())
-        {
+        if !self.shared.lock().rest_frame() {
             return false;
         }
-        state.refresh_frame = true;
-        drop(state);
         self.easel = None;
         self.last = -1;
         self.step = 0;
@@ -649,7 +657,13 @@ impl Projector {
     fn wait(&self, playing: bool) -> Option<Option<Arc<Feed>>> {
         let mut state = self.shared.lock();
         let recent = state.until.is_some_and(|until| until > Instant::now());
-        if !(state.stopped || state.next.is_some() || playing || recent) {
+        // A paused canvas can finish its last request as the linger period ends.
+        let release = state.compact
+            && state.frame.is_some()
+            && state
+                .canvas_until
+                .is_none_or(|until| until <= Instant::now());
+        if !(state.stopped || state.next.is_some() || playing || recent || release) {
             let waited = self.shared.news.wait(state);
             state = waited.expect("no panics while held");
         }
@@ -924,7 +938,7 @@ fn act(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
                 let feeds = {
                     let mut state = player.shared.lock();
                     state.address.clear();
-                    state.frame = None;
+                    state.clear_frame();
                     [state.next.take(), state.now.take()]
                 };
                 let done = player.engine.Pause();
@@ -937,7 +951,7 @@ fn act(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
                 let mut state = player.shared.lock();
                 state.address = address;
                 state.turn = turn;
-                state.frame = None;
+                state.clear_frame();
                 state.in_pieces = false;
                 Ok(())
             }
@@ -1045,6 +1059,9 @@ fn frame(_: &JsValue, arguments: &[JsValue], _: &mut Context) -> JsResult<JsValu
             && frame.is_none_or(|frame| Some((frame.0.width(), frame.0.height())) == size)
     };
     state.canvas_until = Some(Instant::now() + LINGER);
+    if state.compact {
+        state.until = state.canvas_until;
+    }
     if state.refresh_frame || (!state.whole && !full(&state)) {
         // Until now, frames were either hidden or only as large as the window.
         state.whole = true;

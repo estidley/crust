@@ -174,3 +174,21 @@ The lesson played from 36.349 to 83.182 s on the media clock, adding 1405 frames
 estimated drops. The error remained visible at the final observation. The cause is unresolved.
 The subsequent address fix was verified separately by launching about:blank#local in a fresh
 release profile and checking the address, window title and empty content area.
+
+## Returning to a paused stream
+
+With Memory Saver on, open a local muted 640 by 360 fragmented MP4 in an open MediaSource
+and a second blank tab. Append 60 seconds, seek to 30 seconds, play briefly and pause.
+Switch to the blank tab for five seconds. Switch back, stay paused for three seconds
+and then resume. Record the source buffer range, media clock and paused state once
+a second. Compare the player picture before hiding and after returning.
+
+In one Windows release run the clock held at 31.994 seconds. The range went from 0–60
+to 22–47 seconds. The same frame (767 at 31.958 seconds) appeared before and after
+the switch. Playback then advanced past 35 seconds. The tab was still paused when
+the restored frame was checked. The previous build already trimmed the buffered range.
+The new change lets the player drop both references to its displayed pixels while hidden.
+A renderer or a page using a canvas can still hold pixels independently.
+
+This checks one local stream without a refill. It does not establish a memory saving
+per tab, sustained playback beyond the retained range, or YouTube performance.

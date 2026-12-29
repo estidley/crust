@@ -30,8 +30,6 @@ const FAINT: Color = Color::from_rgba8(0xff, 0xf4, 0xe6, 0x55);
 pub struct Screen {
     player: Weak<Player>,
     fonts: Arc<Mutex<FontContext>>,
-    /// What the window has now.
-    last: Option<ImageData>,
     has_bar: bool,
     /// How large it is in the window, in the page's pixels.
     size: (f64, f64),
@@ -42,7 +40,6 @@ impl Screen {
         Self {
             player,
             fonts,
-            last: None,
             has_bar: false,
             size: (0.0, 0.0),
         }
@@ -216,25 +213,30 @@ impl Widget for Screen {
         };
         let room = (f64::from(width), f64::from(height));
         let how = styles.clone_object_fit();
-        let size = player.shared.lock().size;
-        if let Some((across, down)) = size {
-            let place = fit((across.into(), down.into()), room, how);
-            let pixels = |side: f64| side.round().max(1.0) as u32;
-            let size = (pixels(place.width()), pixels(place.height()));
-            player.shared.show_at(size);
-        }
-        if player.shared.fresh.swap(false, Ordering::Relaxed) || self.last.is_none() {
-            let state = player.shared.lock();
-            let pixels = state.frame.as_ref().or(state.poster.as_ref());
-            self.last = pixels.map(image_of);
-        }
-        if let Some(image) = &self.last {
+        let image = {
+            let mut state = player.shared.lock();
+            if let Some((across, down)) = state.size {
+                let place = fit((across.into(), down.into()), room, how);
+                let pixels = |side: f64| side.round().max(1.0) as u32;
+                let size = (pixels(place.width()), pixels(place.height()));
+                if state.shown.replace(size) != Some(size) {
+                    state.until = Some(std::time::Instant::now() + super::LINGER);
+                    player.shared.news.notify_all();
+                }
+            }
+            if player.shared.fresh.swap(false, Ordering::Relaxed) || state.displayed.is_none() {
+                let pixels = state.frame.as_ref().or(state.poster.as_ref());
+                state.displayed = pixels.map(image_of);
+            }
+            state.displayed.clone()
+        };
+        if let Some(image) = image {
             let size = (f64::from(image.width), f64::from(image.height));
             let place = fit(size, room, how);
             let matrix = Affine::translate(place.origin().to_vec2())
                 * Affine::scale_non_uniform(place.width() / size.0, place.height() / size.1);
             let brush = ImageBrush {
-                image: image.clone(),
+                image,
                 sampler: ImageSampler::new().with_quality(ImageQuality::Medium),
             };
             let seen = place.intersect(Rect::new(0.0, 0.0, room.0, room.1));
@@ -253,6 +255,27 @@ impl Widget for Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_player_releases_the_displayed_frame_after_canvas_use() {
+        use std::time::{Duration, Instant};
+        let pixels = Arc::new(Pixels(tiny_skia::Pixmap::new(16, 16).unwrap()));
+        let weak = Arc::downgrade(&pixels);
+        let mut state = super::super::State {
+            displayed: Some(image_of(&pixels)),
+            frame: Some(pixels),
+            ..Default::default()
+        };
+        assert!(!state.rest_frame());
+        state.compact = true;
+        state.canvas_until = Some(Instant::now() + Duration::from_secs(10));
+        assert!(!state.rest_frame());
+        assert_eq!(weak.strong_count(), 2);
+        state.canvas_until = Some(Instant::now());
+        assert!(state.rest_frame());
+        assert!(state.refresh_frame);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn times_read_like_a_clock() {

@@ -311,7 +311,7 @@ pub fn source(_: &JsValue, arguments: &[JsValue], _: &mut Context) -> JsResult<J
             old.close();
         }
         state.in_pieces = true;
-        state.frame = None;
+        state.clear_frame();
         state.opened = state.turn;
     }
     // SAFETY: a plain call.

@@ -4,7 +4,7 @@ Start here to pick up work on Crust. It says where things stand, how to work on
 them, and what comes next. [The design notes](DESIGN.md) explain why things are
 the way they are.
 
-*Last updated 26 December 2026.*
+*Last updated 28 December 2026, for v0.1.12.*
 
 ## Where things stand
 
@@ -16,17 +16,35 @@ version, its installer and its updater. Don't bring Chromium or CEF back.
 **The goal** is a complete browser that is as fast and as correct as Chrome, opens
 its window in about 0.1 seconds, and uses less memory.
 
-| Goal | State, measured on 18 December 2026 |
+| Goal | State |
 |---|---|
-| Window opens in about 0.1 seconds | Reached: 97 ms, Chrome 268 |
-| First page as soon as in Chrome | Not yet: 805 ms, Chrome 398 |
-| Script speed | Even on the small speed test (55 ms). Far behind on heavy scripts: 3,027 ms, Chrome 105 |
-| Web standards | 91.7% of 133 checks, Chrome 99.2% |
-| Memory | Better on four real sites: 143 MB on average, Chrome 189 |
+| Window opens in about 0.1 seconds | Reached on a quiet PC: 82 ms, Chrome 261 (v0.1.10, 24 December). With other programs busy: 119, Chrome 309 (v0.1.12, 28 December) |
+| First page as soon as in Chrome | Depends on the test: 716 ms, Chrome 993 in `measure.py` (v0.1.10, 24 December), but 805, Chrome 398 in `stress_suite.py` (18 December, not repeated since) |
+| Script speed | Ahead on the small speed test: 51.5 ms, Chrome 59 (v0.1.12, 28 December, 6 rounds in turns). Far behind on heavy scripts: 3,027 ms, Chrome 105 (18 December, not repeated since) |
+| Web standards | 245 of 259 answers are the same as Chrome's, 94.6% (v0.1.12, 28 December) |
+| Memory | Less than Chrome on 4 of 5 pages and the same on a GitHub page, 296 MB against 295 (v0.1.10, 24 December) |
 
 [The design notes](DESIGN.md) have all measurements and the list of
 [what doesn't work yet](DESIGN.md#what-it-cant-do-yet). Read the part about pages
 sharing one process before signing in to anything with Crust.
+
+### In short, on 28 December 2026
+
+- **Published:** v0.1.12 is the newest release, and `main` is the same code. GitHub's automatic
+  checks pass on it.
+- **Works:** ordinary sites, tabs, bookmarks, history, downloads, find, zoom, fullscreen, the ad
+  blocker, cookies that stay after closing, the installer, and YouTube videos in the quality Chrome gets.
+- **The biggest gaps:** no sandbox and no process for each site, so don't sign in to anything
+  important; YouTube stops videos early in many visits, and its player sometimes stays white; protected video doesn't play yet; no
+  extensions, printing, file uploads or rich text fields.
+- **Being worked on:** YouTube's start ([below](#4-start-youtube-faster)) and the boxes of inline
+  elements ([below](#5-give-inline-elements-their-boxes)).
+- **Not pushed, and not finished:** three tries at compiling more kinds of scripts, on the owner's
+  computer only. Branch `push-loop-speed` runs `a.push(value)` in loops directly. Its tests passed.
+  In 12 pairs of speed tests, text got faster in 10 and sorting slower in 8. `jit-cranelift-props`
+  and `jit-objects-latest` run functions that use objects without an interpreter frame, and have no
+  results written down. Ask the owner before starting
+  [the same thing](#2-make-more-kinds-of-scripts-fast) again.
 
 ## Branches
 
@@ -166,6 +184,8 @@ show their content.
       This is YouTube's check for automated browsers. **Don't work around it**, neither by
       imitating another browser nor by making up its tokens. It's up to the owner whether to
       ask YouTube. Closing gaps in the standards for all sites is fine.
+      Seen again on 28 December after 42 seconds, with the code of 24 December. It isn't every visit:
+      one run for the protected video work below played to the end.
       Test videos for at least two minutes from now on. *Claude*
 - [x] Saved passwords are encrypted with the Windows account (DPAPI). *Claude*
 - [x] Menu items that do nothing yet are gray and say so: Print, Save page as,
@@ -230,7 +250,11 @@ Done when: a week of normal browsing never needs another browser, video aside.
       inside arrow functions; the fix is in `native/boa/ast/src/scope.rs`.
 - [x] Zoom without loading the page again (Claude).
 - [ ] Remember the zoom for each site.
-- [ ] A cache on disk for pages, scripts and pictures.
+- [x] A cache on disk for pages, scripts, styles, pictures and fonts (`native/src/cache.rs`), with the
+      rules of RFC 9111, `Vary`, and the cache modes of `fetch`. It holds 320 MB and keeps sites apart.
+      Ctrl+Shift+R loads everything anew. Missing: `stale-while-revalidate`. *Claude*
+- [x] Large scripts of a site that was visited before are read ahead, before its page asks for them
+      (`native/src/ahead.rs`). *Claude*
 - [ ] Printing, saving a page for real, viewing its source, and PDF files.
 - [ ] Dark mode: pages always hear "light" now (`native/src/web/browser.js`,
       `native/src/window.rs`).
@@ -250,15 +274,18 @@ Done when: YouTube and Twitch play in 1080p at 60 frames a second with sound in 
       no `WritableStream` or `TransformStream`.
 - [ ] Now and then (once in 25 starts) the picture of a video stood still while its clock went on.
       `push_if_stuck` in `src/media/mod.rs` gets it going again; the reason isn't known.
-- [ ] YouTube at rest still takes 0.8 to 1 core (test build, 24 Dec), and Wikipedia about 0.9: a
-      spinner behind the preview picture, and a pulsing dot. The page's own thread rests now
-      (`animation_pace` in `src/pane.rs`, `keeps_layout` in `blitz/dom/src/resolve.rs`). What is
-      left on Wikipedia is mostly the window's thread, which draws the whole picture for each step
-      of an animation. Only what moves should be drawn again, and nothing if it can't be seen.
+- [x] YouTube at rest takes 0.06 to 0.07 cores instead of 1.1 (test build, 24 Dec). Its loading ring
+      never went away because the video never said that it was ready, and animations that nobody
+      can see no longer make the page paint. *Claude*
+- [ ] Wikipedia at rest took about 0.9 cores for a pulsing dot (24 Dec, before the change above, not
+      measured since). The window's thread draws the whole picture for each step of an animation. Only
+      what moves should be drawn again.
 - [x] YouTube's memory stays level at rest, and its icons always show. What a parent hides has no
       boxes (`has_boxes` in `blitz/dom/src/node/node.rs`), so observers don't see it. *Claude*
 - [ ] Once in 25 starts of 0.1.9 YouTube's player stayed empty (white) while the rest of the page was
       there, after 60 seconds. It didn't happen in 9 starts of 0.1.8, which is too few to tell.
+      On 28 December it happened in 1 of 4 starts, with the code of 24 December. The player said that it
+      was playing and dropped no frames, but its place on the page stayed white. Look at this first.
 - [ ] Correctness against Chrome (`compare.py`, the 12 pages of `STD_PAGES`): 245 of 259 answers are the
       same (94.6%, 91.7% before 0.1.3). What is left: 8 canvas answers
       differ by at most 1, `toneMapping` is missing from a canvas's attributes, and a quarter pixel (64,
@@ -369,6 +396,9 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       200 times as long as in Chrome. See [below](#2-make-more-kinds-of-scripts-fast).
 - [x] Read scripts away from the thread that draws (Claude, `Code::read` in `native/src/net.rs`).
       The reader itself takes about 40% less time than it did.
+- [x] Scripts inside pages are read on helper threads, too, from 10 KB on. *Claude*
+- [x] The machine code for loops is written on another thread, while the loop goes on in the
+      interpreter (`native/boa/engine/src/vm/jit/helper.rs`). Functions still wait for theirs. *Claude*
 - [ ] Keep compiled scripts on disk for the next visit, and read modules on other threads too.
 - [ ] Work out styles only for what changed, not for the whole page.
 - [x] Run a page's scripts in the right order, and show it before all of them have run (Claude,
@@ -434,7 +464,7 @@ Done when: someone who has never built Crust can install it, use it and get upda
 
 **Changes to how Crust is built**, which the phases need:
 
-- [ ] Split `native/src/window.rs` (1,870 lines in one component) into tabs, toolbar,
+- [ ] Split `native/src/window.rs` (2,758 lines, most of them in one component) into tabs, toolbar,
       menu and dialogs before phase 3, so that two agents can work on it.
 - [ ] Settings are described in one table that makes the page, saves them and says what
       reads them. A test fails when nothing reads a setting. That keeps phase 1 true.
@@ -442,8 +472,7 @@ Done when: someone who has never built Crust can install it, use it and get upda
       before every release: it shows content, answers in time, and has no script errors.
 
 **Only the owner can decide or get these:** a certificate to sign programs, a license
-for Crust itself, permission to ship filter lists made by others, a Widevine license, and
-the billing block that keeps GitHub's automatic checks from running.
+for Crust itself, permission to ship filter lists made by others, and a Widevine license.
 
 ## Find your way around
 
@@ -458,6 +487,7 @@ the billing block that keeps GitHub's automatic checks from running.
 | `native/src/canvas` | Canvas drawing and WebGL |
 | `native/boa` | The script engine, its parser and its syntax tree, with a compiler added |
 | `native/blitz` | The page layout engine, with shadow DOM added, and its painter |
+| `native/regress` | Regular expressions, with faster searches in text stored as bytes |
 | `native/taffy` | How boxes are laid out, with changes to flexible boxes that hide what overflows and to how far pages reach |
 | `native/vello-window` | What draws the window, from AnyRender, with only the shaders Crust uses |
 | `native/vello-encoding` | What turns drawings and letters into data for the graphics card, from Vello |
@@ -469,8 +499,8 @@ The files in `native/src/web` become one big function, in the order that `WEB` i
 `native/src/page.rs` gives. They share one scope, so every name at the top level
 of a file has to be unique.
 
-`native/boa`, `native/blitz`, `native/taffy`, `native/vello-encoding` and `native/vello-window` hold only the parts that Crust
-changes. The rest
+`native/boa`, `native/blitz`, `native/regress`, `native/taffy`, `native/vello-encoding` and
+`native/vello-window` hold only the parts that Crust changes. The rest
 comes from the exact versions pinned in `native/Cargo.toml`. Edit the copies in
 place. To move to a newer version, change the pinned version and carry the
 changes over together.
@@ -556,10 +586,60 @@ numbers. Compiling whole functions that use objects would help the most.
 
 ### 3. Compare again
 
+Not measured since the changes named here: heavy scripts, 2D canvas and the live sites of
+`stress_suite.py` (last on 18 December), and memory (last with v0.1.10). `docs/measurements.json` and the
+charts in the README are older than v0.1.10, too.
+
+
 `tools/compare/measure.py` measures Crust and Google Chrome, and `chart.py` draws
 the result. `stress_suite.py` runs the 15 heavier tests behind the charts in the
 README, and `render_dashboard.py` draws those. Run both after a change that could make Crust faster or lighter,
 and update the tables in the design notes with the new `docs/measurements.json`.
+
+### 4. Start YouTube faster
+
+Times on 24 December for a video page, in milliseconds, medians of 3 visits each, for the code before and
+after scripts inside pages and the machine code for loops moved to other threads (test builds):
+
+| | First visit | Second | Third |
+|---|---|---|---|
+| Title appears, before | 8,084 | 8,084 | 8,072 |
+| Title appears, after | 8,616 | 6,628 | 6,838 |
+| Suggested videos, before | 9,578 | 8,794 | 8,978 |
+| Suggested videos, after | 10,162 | 7,706 | 7,860 |
+
+Later visits got about 1.3 seconds faster, first visits didn't. After the main script there is one task of
+about 4 seconds in which nothing waits for the network. What to try, most promising first:
+
+- **Look for custom elements once.** `customElements.define` (`native/src/web/nodes.js`) goes through the
+  whole page for every definition (`components` in `native/blitz/script/src/dom/shadow.rs`), and YouTube
+  defines hundreds in a row: 2.7% of that task. Keep the answer while the page's structure stays the same.
+- **Build with recorded use** (profile-guided optimization). The time in the interpreter is spread over many
+  tiny functions, which is where it helps. `tools/pgo/raw_to_text.py` turns the profiles of Rust 1.98.1 into
+  text that LLVM 23's `llvm-profdata` can read. The first recording failed: all 14 profile files were
+  empty, and the reason isn't known. Try `__llvm_profile_write_file()` just before the program ends.
+- **Garbage collection** took 8.3% of the time, nearly all of it in full collections.
+- **Functions that wait for their first call** (10,609 in one start) took 0.9 seconds to read and compile.
+- **Freeing syntax trees** took about 6%. They can't go to another thread while `Scope` uses `Rc`.
+- Fonts are asked for up to four times at once.
+
+### 5. Give inline elements their boxes
+
+Margins, borders, padding, round corners, pictures and shadows of inline elements are ignored. Only a plain
+background behind the letters is drawn (`draw_inline_backgrounds` in `native/blitz/paint/src/text/parley.rs`).
+That is why Hacker News lacks the space after its name, and why code chips and badges look bare. A plan:
+
+- `native/blitz/dom/src/layout/inline/build.rs` puts an inline box without height at the start and end of
+  such an element, as wide as its margin, border and padding there. A line may not break between that box
+  and the element's text, which needs a small change to Parley, so Parley and `parley_web` have to be kept
+  here like `native/vello-encoding`. White space has to collapse across these boxes.
+- `inline_fragment_boxes` in `native/blitz/dom/src/node/node.rs` includes padding and border.
+- The painter draws one piece for each line. Start and end borders and round corners go only on the first
+  and last piece.
+- Clicks on the padding count, and a change of margin, padding or border lays the text out again.
+
+Also seen on real sites, and not looked into: a large empty gray area at the top of BBC's front page, and
+`Object.defineProperty: expected 'this' to be an Object` on Wikipedia.
 
 ## How we work
 
@@ -583,8 +663,6 @@ messages, because the history becomes public too.
       may use the code.
 - [x] List the licenses of everything that ships with Crust (`THIRD_PARTY_LICENSES.md`,
       reproducible via `tools/generate_licenses.py`). *Antigravity, PR #12*
-- [ ] Get the automatic checks in `.github/workflows/ci.yml` to pass on GitHub.
-      They haven't run there yet (GitHub Actions reports an account billing /
-      spending-limit block before steps start; all CI commands pass locally).
+- [x] The automatic checks in `.github/workflows/ci.yml` pass on GitHub, since 25 December 2026.
 - [x] Say how to report security problems, in `SECURITY.md`. *Antigravity, PR #12*
 - [ ] Try the README's build steps on a computer that has never built Crust.

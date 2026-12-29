@@ -117,13 +117,14 @@ What `html` or `body` say about `overflow` counts for the page as a whole, not f
 
 ## What it can't do yet
 
-- Video that scripts put together (MediaSource).
+- Protected video. Pages can ask PlayReady for keys, but the video isn't decrypted yet.
 - Pause downloads.
 - File uploads, extensions and printing. Some of these have a button or a page already, with nothing
   behind it. [The overhaul plan](HANDOFF.md#the-overhaul-plan) lists them.
 - Remember databases (`IndexedDB`) after it closes.
-- Keep pages apart. They run in the same process as the window, so a page that
-  crashes or hangs takes all of Crust with it. It also ignores a site's content
+- Keep pages apart. Each page has a thread of its own, so a busy page doesn't stop the window, and most
+  crashes only close their tab. But all of them share the window's process without a sandbox, so a bad
+  crash takes all of Crust with it. It also ignores a site's content
   security policy. **Don't sign in to anything important with it.**
 
 **How it compares.** [The tables below](#comparison-with-chrome-and-brave) have

@@ -437,7 +437,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       One Chrome reference run took 102.7 ms total, including 26 ms sieve, 223 MiB.
       These are short local comparisons, with extra overhead on the new binary's first launch.
 - [ ] Pass integer indices and values directly from compiled loops to array stores. Reuse the existing checked writes and fall back to the VM for other receivers. The two focused native tests passed. *Codex, `codex/indexed-stores`, builds on the performance preview*
-      Experimental only. Compared fa0d1d3 with e4c3303 on Windows in opposite orders.
+      The first version alone was inconclusive. Compared fa0d1d3 with e4c3303 on Windows in opposite orders.
       PAGE_06_JS_COMPUTE took 1151/1070 ms before and 1061/1074 after. Sieve went
       from 424/382 to 387/389 and sort from 214/200 to 189/194. All checksums matched.
       A separate page filled 2 million Uint8 entries with 1 and 2 million Int32 entries
@@ -445,6 +445,14 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       54/60/58 after. Both verified every element and used 111 MiB of private memory.
       A debug trace confirmed both fills emitted direct stores and a redundant array
       copy each iteration. Skip the copy for identical bits. Three focused tests passed.
+      With that check, the same four million writes took 41/43/41 ms on 872f71a
+      versus 58/59/55 on fa0d1d3, with no incorrect elements. First launch on the new
+      binary took 343 ms and 153 MiB versus 89 ms and 111 MiB for the previous preview.
+      In two opposite-order pairs on PAGE_06_JS_COMPUTE, total time fell from
+      1092/1166 to 1062/1131 ms and sieve from 398/452 to 327/383. Sort went from
+      201/204 to 205/202, ray math 165/171 to 178/185, JSON 182/190 to 198/198,
+      regex 146/149 to 154/163. Checksums matched. Private memory was 246 to 245 MiB.
+      Next, try limiting the register comparison to repeated array receivers.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

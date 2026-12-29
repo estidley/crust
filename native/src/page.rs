@@ -2426,6 +2426,34 @@ mod tests {
     }
 
     #[test]
+    fn components_follow_shadow_order_and_document_edits() {
+        let markup = "<body><div id='host'><x-item id='light'></x-item></div>\
+                      <x-next id='gone'></x-next><x-item id='last'></x-item>";
+        let code = "
+            var log = [];
+            const make = () => class extends HTMLElement {
+                constructor() { super(); log.push(this.id); }
+            };
+            const root = document.getElementById('host').attachShadow({mode:'closed'});
+            const item = document.createElement('x-item');
+            item.id = 'shadow';
+            root.appendChild(item);
+            customElements.define('x-absent', make());
+            customElements.define('x-item', make());
+            customElements.define('x-another', make());
+            document.getElementById('gone').remove();
+            const next = document.createElement('x-next');
+            next.id = 'added';
+            document.body.appendChild(next);
+            customElements.define('x-next', make());";
+        let log = asked(&mut page_with(markup, code), "log.join('|')");
+        assert!(
+            log.contains("shadow|light|last|added") && !log.contains("gone"),
+            "{log}"
+        );
+    }
+
+    #[test]
     fn components_start_as_soon_as_they_are_copied() {
         let markup = "<body><template id='t'><x-a></x-a><p><x-b></x-b></p></template>";
         let code = "

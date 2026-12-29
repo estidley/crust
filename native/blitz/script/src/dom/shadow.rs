@@ -1,6 +1,8 @@
 //! Native helpers for shadow trees. The classes that scripts see are built on
 //! top of these in JavaScript, which takes `__blitz_shadow` away from the page.
 
+use std::collections::HashMap;
+
 use blitz_dom::node::NodeFlags;
 use blitz_dom::{BaseDocument, Node, NodeId};
 use boa_engine::object::ObjectInitializer;
@@ -181,8 +183,49 @@ fn define(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
     Ok(JsValue::undefined())
 }
 
-/// The custom elements at and below a node, shadow trees included, in the order of the page.
-/// With a name, only those that are called so.
+/// Definitions often arrive in batches, most for names absent from this page.
+/// Keep IDs only, so an old index cannot keep detached JS wrappers alive.
+pub(crate) struct ComponentIndex {
+    changes: u64,
+    by_name: HashMap<Box<str>, Vec<NodeId>>,
+}
+
+/// Visit shadow children before light children, as required for upgrade order.
+fn visit_elements(doc: &BaseDocument, start: NodeId, mut visit: impl FnMut(NodeId, &str)) {
+    let mut next = vec![start];
+    while let Some(node_id) = next.pop() {
+        let Some(node) = doc.get_node(node_id) else {
+            continue;
+        };
+        if let Some(el) = node.element_data() {
+            visit(node_id, &el.name.local);
+        }
+        next.extend(node.dom_children().iter().rev());
+        next.extend(node.shadow_root());
+    }
+}
+
+impl ComponentIndex {
+    fn build(doc: &BaseDocument) -> Self {
+        let mut by_name: HashMap<Box<str>, Vec<NodeId>> = HashMap::new();
+        visit_elements(doc, doc.root_node().id, |id, name| {
+            if name.contains('-') {
+                if let Some(ids) = by_name.get_mut(name) {
+                    ids.push(id);
+                } else {
+                    by_name.insert(name.into(), vec![id]);
+                }
+            }
+        });
+        Self {
+            changes: doc.changes(),
+            by_name,
+        }
+    }
+}
+
+/// Named document queries come from customElements.define. Copies and subtree
+/// upgrades still walk just their own nodes, even when detached.
 fn components(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let start = node_arg(args, 0)?;
     let name = args.get(1).and_then(JsValue::as_string);
@@ -191,20 +234,24 @@ fn components(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
     let mut found = Vec::new();
     {
         let doc = ctx.doc.borrow();
-        let mut next = vec![start];
-        while let Some(node_id) = next.pop() {
-            let Some(node) = doc.get_node(node_id) else {
-                continue;
-            };
-            let is_wanted = |own: &str| match &name {
-                Some(name) => own == name,
-                None => own.contains('-'),
-            };
-            if node.element_data().is_some_and(|el| is_wanted(&el.name.local)) {
-                found.push(node_id);
+        if let Some(name) = name.as_deref()
+            && name.contains('-')
+            && start == doc.root_node().id
+        {
+            let mut state = ctx.state.borrow_mut();
+            let index = &mut state.components;
+            if index.as_ref().is_none_or(|old| old.changes != doc.changes()) {
+                *index = Some(Box::new(ComponentIndex::build(&doc)));
             }
-            next.extend(node.dom_children().iter().rev());
-            next.extend(node.shadow_root());
+            if let Some(ids) = index.as_ref().and_then(|index| index.by_name.get(name)) {
+                found.extend_from_slice(ids);
+            }
+        } else {
+            visit_elements(&doc, start, |id, own| {
+                if name.as_deref().map_or_else(|| own.contains('-'), |wanted| own == wanted) {
+                    found.push(id);
+                }
+            });
         }
     }
     wrap_all(found, context)

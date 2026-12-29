@@ -405,15 +405,21 @@ async fn build(
         style_threading: StyleThreading::Parallel,
         ..Default::default()
     };
-    let script = ScriptDocument::from_markup(html, config);
+    let mut script = ScriptDocument::from_markup(html, config);
 
     let policy = net.shields.effective_for_url(&url);
     let block_scripts = is_web(&url) && policy.should_block_scripts();
+    let (external, inline) = if block_scripts {
+        script.skip_scripts();
+        (script.external_scripts(), Vec::new())
+    } else {
+        script.begin_scripts_with_preloads(READ_APART)
+    };
     let arrivals = Arc::new(Arrivals::default());
     for ExternalScript {
         url: address,
         is_module,
-    } in script.external_scripts()
+    } in external
     {
         if block_scripts {
             if net
@@ -443,8 +449,8 @@ async fn build(
     }
 
     // Some pages bring megabytes of data as a script. Reading it would keep the page waiting.
-    for (name, text) in script.inline_scripts() {
-        if !block_scripts && text.len() >= READ_APART && arrivals.expect(&name) {
+    for (name, text) in inline {
+        if arrivals.expect(&name) {
             let postman = mailbox.postman.clone();
             Arc::clone(&arrivals).arrive(name, Some(text), false, move || postman.wake());
         }
@@ -496,11 +502,6 @@ async fn build(
             }
         }
     }));
-    if block_scripts {
-        script.skip_scripts();
-    } else {
-        script.begin_scripts();
-    }
 
     let mut page = Page {
         script,
@@ -1504,8 +1505,9 @@ mod tests {
         let markup = "<script>var log = 'a'; let own = 1;</script>\
                       <script type=module>log += 'm';</script>\
                       <script>log += 'b' + own;</script><script>log += 'c';</script>";
-        let script = ScriptDocument::from_markup(markup, DocumentConfig::default());
-        let texts = script.inline_scripts();
+        let mut script = ScriptDocument::from_markup(markup, DocumentConfig::default());
+        let (external, texts) = script.begin_scripts_with_preloads(0);
+        assert!(external.is_empty());
         assert_eq!(texts.len(), 3);
         let parsed = ParsedScript::parse("log += 'B' + own;").unwrap();
         let ready = HashMap::from([(texts[1].0.clone(), parsed)]);
@@ -2935,7 +2937,10 @@ mod tests {
             <script src='data:text/javascript,log.push(\"last\")'></script>";
         let run = |late: &'static str| {
             let mut script = page_with(markup, "");
-            script.begin_scripts();
+            let (external, inline) = script.begin_scripts_with_preloads(60);
+            assert_eq!(external.len(), 4);
+            assert_eq!(inline.len(), 1);
+            assert!(inline[0].1.contains("DOMContentLoaded"));
             assert!(!script.may_be_shown());
             let (mut waits, mut shown_after) = (0, None);
             loop {

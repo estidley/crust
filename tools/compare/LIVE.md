@@ -192,3 +192,26 @@ A renderer or a page using a canvas can still hold pixels independently.
 
 This checks one local stream without a refill. It does not establish a memory saving
 per tab, sustained playback beyond the retained range, or YouTube performance.
+
+## Single startup scan experiment
+
+Open the same short YouTube page as above, one fresh profile at a time in the order
+shown. Sample every half second from launch through 16 seconds, without clicking Play.
+Count the first video picture separately from the first sample that shows both the
+on-page title and the player. Private memory covers the browser process tree at 16 s.
+
+|Build|First picture|Title and player|Private MiB|
+|---|---:|---:|---:|
+|Preview 4a57303|1.5 s|11 s|862|
+|Chrome|1.5 s|5 s|647|
+|Single scan experiment|2.5 s|12.5 s|1071|
+
+Three focused tests passed for script order, reading inline scripts ahead and
+preserving completed responses when a duplicate tag arrives. The experiment
+avoids two walks of the document during startup. The duplicate tag fix prevents
+a completed or failed response from being overwritten with a pending state.
+
+The experiment took 10 seconds from picture to title, compared with 9.5 on the preview
+and 3.5 in Chrome. One run per build cannot assign the difference to the code change.
+Keep the experiment separate. Measure time spent executing scripts and updating layout
+between these milestones before doing more work on discovery.

@@ -231,10 +231,34 @@ impl ScriptDocument {
         if self.scripts_executed {
             return;
         }
+        self.queue_scripts(self.collect_scripts());
+    }
+
+    /// Discover preloads and queue their execution from the same document walk.
+    /// Only large classic inline scripts need a separate copy for the parser thread.
+    pub fn begin_scripts_with_preloads(
+        &mut self,
+        minimum: usize,
+    ) -> (Vec<ExternalScript>, Vec<(Url, String)>) {
+        if self.scripts_executed {
+            return (Vec::new(), Vec::new());
+        }
+        let scripts = self.collect_scripts();
+        let external = self.external_from(&scripts);
+        let inline = scripts
+            .iter()
+            .filter(|s| s.src.is_none() && !s.is_module && s.inline_text.len() >= minimum)
+            .map(|s| (s.name.clone(), s.inline_text.clone()))
+            .collect();
+        self.queue_scripts(scripts);
+        (external, inline)
+    }
+
+    fn queue_scripts(&mut self, scripts: Vec<PendingScript>) {
         self.scripts_executed = true;
         let (mut blocking, mut deferred) = (VecDeque::new(), VecDeque::new());
         let mut any_time = Vec::new();
-        for script in self.collect_scripts() {
+        for script in scripts {
             match script.turn {
                 Turn::Blocking => blocking.push_back(script),
                 Turn::Deferred => deferred.push_back(script),
@@ -385,8 +409,11 @@ impl ScriptDocument {
 
     /// Like [`Self::external_script_urls`], with what kind of script each one is.
     pub fn external_scripts(&self) -> Vec<ExternalScript> {
-        let scripts = self.collect_scripts().into_iter();
-        let scripts = scripts.filter_map(|script| {
+        self.external_from(&self.collect_scripts())
+    }
+
+    fn external_from(&self, scripts: &[PendingScript]) -> Vec<ExternalScript> {
+        let scripts = scripts.iter().filter_map(|script| {
             let url = self.resolve_script_url(script.src.as_deref()?)?;
             document_may_load(self.base_url.as_ref(), &url).then_some(ExternalScript {
                 url,
@@ -592,7 +619,11 @@ impl ScriptDocument {
                         scripts.push(PendingScript {
                             name,
                             src: src.map(str::to_string),
-                            inline_text: node.text_content(),
+                            inline_text: if src.is_none() {
+                                node.text_content()
+                            } else {
+                                String::new()
+                            },
                             is_module,
                             is_in_head,
                             turn,

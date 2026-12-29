@@ -1011,8 +1011,13 @@ enum Arrival {
 impl Arrivals {
     /// Says whether it wasn't expected before.
     pub fn expect(&self, url: &Url) -> bool {
-        let old = self.lock().insert(url.clone(), Arrival::Loading);
-        old.is_none()
+        // A fast response may already be here when a second tag names the same URL.
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.lock().entry(url.clone()) {
+            slot.insert(Arrival::Loading);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn is_loading(&self, url: &Url) -> bool {
@@ -1176,6 +1181,29 @@ mod tests {
 
     fn url(text: &str) -> Url {
         Url::parse(text).unwrap()
+    }
+
+    #[test]
+    fn duplicate_script_tags_preserve_finished_arrivals() {
+        let arrivals = Arc::new(Arrivals::default());
+        for text in [Some("var answer = 42;".to_string()), None] {
+            let address = url(if text.is_some() {
+                "https://example.org/ok.js"
+            } else {
+                "https://example.org/missing.js"
+            });
+            assert!(arrivals.expect(&address));
+            assert!(!arrivals.expect(&address));
+            assert!(arrivals.is_loading(&address));
+            Arc::clone(&arrivals).arrive(address.clone(), text.clone(), false, || {});
+            assert!(!arrivals.expect(&address));
+            assert!(!arrivals.is_loading(&address));
+            match arrivals.lock().remove(&address) {
+                Some(Arrival::Here(Code::Text(code))) => assert_eq!(Some(code), text),
+                Some(Arrival::Failed) => assert!(text.is_none()),
+                _ => panic!("lost script response"),
+            }
+        }
     }
 
     #[test]

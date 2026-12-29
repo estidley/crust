@@ -2794,6 +2794,17 @@ mod tests {
             r#"var wrong = [];
             const is = (what, was, wanted) => Object.is(was, wanted) || wrong.push(`${what}: ${was}`);
             const all = { a: [1, -0, 1.5, NaN, null, undefined, () => 1, Symbol()], b: undefined, c() {}, 2: true, d: {}, e: [], f: "x" };
+            const row = (a, b) => ({ a, b });
+            const indexed = row(3, true);
+            indexed[1] = "one";
+            const changed = row(0, "old");
+            changed.a = { toJSON() { changed.b = "new"; return 4; } };
+            const getter = row(0, "before");
+            Object.defineProperty(getter, "a", { get() { this.b = "after"; return 5; } });
+            const rows = [row(1, "a"), row(undefined, Symbol()), indexed, changed, getter, row(-0, 1e-7)];
+            is("records", JSON.stringify(rows),
+                '[{"a":1,"b":"a"},{},{"1":"one","a":3,"b":true},{"a":4,"b":"new"},{"a":5,"b":"after"},{"a":0,"b":1e-7}]');
+            is("numbers", JSON.stringify([-2147483648, 1e21, 5e-324, -Infinity]), '[-2147483648,1e+21,5e-324,null]');
             is("all", JSON.stringify(all), '{"2":true,"a":[1,0,1.5,null,null,null,null,null],"d":{},"e":[],"f":"x"}');
             is("indented", JSON.stringify({ a: [1, {}], b: { c: [] }, x: undefined }, null, 2),
                 '{\n  "a": [\n    1,\n    {}\n  ],\n  "b": {\n    "c": []\n  }\n}');

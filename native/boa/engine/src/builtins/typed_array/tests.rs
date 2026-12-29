@@ -45,6 +45,40 @@ fn uint8array_out_of_bounds_behavior() {
 }
 
 #[test]
+fn indexed_subviews_use_current_byte_bounds() {
+    run_test_actions([TestAction::assert(
+        "(() => {
+            const buf = new ArrayBuffer(12, { maxByteLength: 32 });
+            const fixed = new Uint32Array(buf, 4, 2);
+            const tracking = new Uint32Array(buf, 4);
+            function probe(view, value) {
+                let count = 0;
+                for (let i = 0; i < 1000; i++) {
+                    const index = i & 1;
+                    view[index] = value;
+                    if (view[index] === value) count++;
+                }
+                return count;
+            }
+            const both = probe(fixed, 17);
+            buf.resize(9);
+            const shrunk = probe(fixed, 18) === 0 && probe(tracking, 19) === 500;
+            buf.resize(7);
+            const partial = probe(tracking, 20) === 0;
+            buf.resize(16);
+            const grown = probe(fixed, 21) === 1000;
+            buf.transfer();
+            const detached = probe(tracking, 22) === 0;
+            const shared = new SharedArrayBuffer(4);
+            const signed = new Int8Array(shared, 1, 2);
+            const unsigned = new Uint8Array(shared, 1, 2);
+            const bytes = probe(signed, -1) === 1000 && probe(unsigned, 255) === 1000;
+            return both === 1000 && shrunk && partial && grown && detached && bytes;
+        })()",
+    )]);
+}
+
+#[test]
 fn uint8array_numeric_coercion() {
     run_test_actions([
         TestAction::run("let a = new Uint8Array(1); a[0] = 256;"),
@@ -52,6 +86,26 @@ fn uint8array_numeric_coercion() {
         TestAction::run("a[0] = -1;"),
         TestAction::assert_eq("a[0]", 255),
     ]);
+}
+
+#[test]
+fn numeric_typed_array_writes_use_wrapping_and_even_rounding() {
+    run_test_actions([TestAction::assert(
+        "(() => {
+            const input = [1e20, -257.75, 2.5, 3.5, NaN, Infinity];
+            const bytes = new Uint8Array(input.length);
+            for (let i = 0; i < 6000; i++) bytes[i % 6] = input[i % 6];
+            const copied = new Uint8Array(new Float64Array(input));
+            const clamped = new Uint8ClampedArray(new Float64Array(input));
+            const words = new Uint16Array(new Float64Array([1e20, -1.5, 65537.75]));
+            const dwords = new Uint32Array(new Float64Array([-1.5, 4294967297]));
+            let calls = 0;
+            bytes[100] = { valueOf() { calls++; return 1; } };
+            return bytes.join() === '0,255,2,3,0,0' && copied.join() === bytes.join()
+                && clamped.join() === '255,0,2,4,0,255' && words.join() === '0,65535,1'
+                && dwords.join() === '4294967295,1' && calls === 1;
+        })()",
+    )]);
 }
 
 #[test]

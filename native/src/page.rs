@@ -3656,6 +3656,78 @@ mod tests {
         assert_eq!(told.split('"').nth(1), Some(expected), "{told}");
     }
 
+    #[test]
+    fn typed_array_loops_keep_numeric_conversions_and_bounds() {
+        let result = answer(
+            r#"(() => {
+            const large = new DataView(new ArrayBuffer(4));
+            large.setInt8(0, 1e20);
+            large.setUint8(1, 1e20);
+            large.setInt16(2, 1e20);
+            if (large.getUint32(0) !== 0) return 'large integer';
+            large.setUint16(0, 1e20);
+            if (large.getUint16(0) !== 0) return 'large unsigned';
+            const values = [-257, -1, 0, 255, 256, 65535, 65537, -2147483648, 2147483647,
+                            4294967295, -1.75, 2.5, 3.5, 1e20, NaN, Infinity, -0];
+            for (const T of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+                             Int32Array, Uint32Array, Float32Array, Float64Array]) {
+                const a = new T(values.length + 2);
+                a.fill(42);
+                const view = a.subarray(1, a.length - 1);
+                for (let i = 0; i < 6000; i++) {
+                    const k = i % values.length;
+                    view[k] = values[k];
+                    view[view.length] = 0;
+                }
+                if (a[0] !== 42 || a[a.length-1] !== 42) return 'guard ' + T.name;
+                const data = new DataView(new ArrayBuffer(8));
+                const kind = T.name.replace('Array', '');
+                for (let k = 0; k < values.length; k++) {
+                    let expected;
+                    if (T === Uint8ClampedArray) {
+                        expected = [0,0,0,255,255,255,255,0,255,255,0,2,4,255,0,255,0][k];
+                    } else {
+                        data['set'+kind](0, values[k]);
+                        expected = data['get'+kind](0);
+                    }
+                    if (!Object.is(view[k], expected)) return T.name + ' at ' + k;
+                }
+            }
+            const buf = new ArrayBuffer(12, {maxByteLength:32});
+            const fixed = new Uint32Array(buf, 4, 2);
+            const tracking = new Uint32Array(buf, 4);
+            function write(view) {
+                let count = 0;
+                for (let i = 0; i < 1000; i++) {
+                    const k = i & 1;
+                    view[k] = -1;
+                    if (view[k] === 4294967295) count++;
+                }
+                return count;
+            }
+            if (write(fixed) !== 1000) return 'initial';
+            buf.resize(9);
+            if (write(fixed) !== 0 || write(tracking) !== 500) return 'partial';
+            buf.resize(16);
+            if (write(fixed) !== 1000) return 'regrown';
+            buf.transfer();
+            if (write(tracking) !== 0) return 'detached';
+            const shared = new SharedArrayBuffer(8);
+            if (write(new Uint32Array(shared)) !== 1000 || new Int8Array(shared)[1] !== -1)
+                return 'shared';
+            const clamped = new Uint8ClampedArray(new Float64Array([-1.5, 2.5, 3.5, 256]));
+            if (clamped.join() !== '0,2,4,255') return 'copy';
+            let calls = 0;
+            clamped[99] = {valueOf(){ calls++; return 9; }};
+            if (calls !== 1) return 'conversion';
+            try { new BigInt64Array(1)[0] = 1; return 'number accepted'; }
+            catch (e) { if (!(e instanceof TypeError)) return 'wrong error'; }
+            return 'ok';
+        })()"#,
+        );
+        assert_eq!(result.split('"').nth(1), Some("ok"), "{result}");
+    }
+
     /// Sorting has short cuts for the default order of plain values and for comparators that
     /// subtract one numeric property. They must give what the steps of the specification give:
     /// stable order, undefined last, holes last, and the same when a comparator or a conversion

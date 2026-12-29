@@ -404,6 +404,11 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [x] Run a page's scripts in the right order, and show it before all of them have run (Claude,
       `run_next_script` in `native/blitz/script/src/document.rs`).
 - [ ] Speed up typed array reads and writes. *Codex, `codex/typed-array-access`*
+      Borrow the values used by a compiled store, check the current view bounds and
+      use direct integer loads and stores on private buffers. Shared access stays atomic.
+      Narrow integers wrap even outside i64 range, including in DataView. The browser test
+      `typed_array_loops_keep_numeric_conversions_and_bounds` covers these conversions,
+      changes to buffer size, detachment and clamping.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

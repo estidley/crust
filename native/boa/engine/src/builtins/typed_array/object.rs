@@ -4,7 +4,10 @@ use std::sync::atomic::Ordering;
 
 use crate::{
     Context, JsExpect, JsNativeError, JsResult, JsString, JsValue,
-    builtins::array_buffer::{BufferObject, BufferRef},
+    builtins::array_buffer::{
+        BufferObject, BufferRef,
+        utils::{SliceRef, SliceRefMut},
+    },
     object::{
         JsData, JsObject,
         internal_methods::{
@@ -278,6 +281,20 @@ impl TypedArray {
 
         // 4. Return true.
         Some(index)
+    }
+
+    /// Finds an indexed element using the buffer length sampled for this operation.
+    fn element_byte_index(&self, index: u32, buffer_len: usize) -> Option<usize> {
+        let available = (buffer_len as u64).checked_sub(self.byte_offset)?;
+        let view_len = self.byte_length.unwrap_or(available);
+        let width = self.kind.element_size();
+        let start = u64::from(index) * width;
+
+        // A fixed view must fit completely. A length-tracking view can end in a partial element.
+        if view_len > available || start + width > view_len {
+            return None;
+        }
+        Some((self.byte_offset + start) as usize)
     }
 
     /// Abstract operation `IsTypedArrayFixedLength ( O )`.
@@ -782,23 +799,50 @@ pub(crate) fn element_at(object: &JsObject, index: u32) -> Option<JsValue> {
     let array = object.downcast_ref::<TypedArray>()?;
     let buffer = array.viewed_array_buffer().as_buffer();
     let buffer = buffer.bytes(Ordering::Relaxed)?;
-    let Some(index) = array.validate_index_u64(index.into(), buffer.len()) else {
+    let Some(start) = array.element_byte_index(index, buffer.len()) else {
         return Some(JsValue::undefined());
     };
     let kind = array.kind();
-    let start = (index * kind.element_size() + array.byte_offset()) as usize;
+    if matches!(
+        kind,
+        TypedArrayKind::Int8 | TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped
+    ) {
+        let byte = match buffer {
+            SliceRef::Slice(bytes) => bytes[start],
+            SliceRef::AtomicSlice(bytes) => bytes[start].load(Ordering::Relaxed),
+        };
+        let value = if kind == TypedArrayKind::Int8 {
+            i32::from(byte as i8)
+        } else {
+            i32::from(byte)
+        };
+        return Some(JsValue::from(value));
+    }
+    if let SliceRef::Slice(bytes) = buffer {
+        let element = &bytes[start..];
+        match kind {
+            TypedArrayKind::Int16 => {
+                return Some(i16::from_ne_bytes(*element.first_chunk()?).into());
+            }
+            TypedArrayKind::Uint16 => {
+                return Some(u16::from_ne_bytes(*element.first_chunk()?).into());
+            }
+            TypedArrayKind::Int32 => {
+                return Some(i32::from_ne_bytes(*element.first_chunk()?).into());
+            }
+            TypedArrayKind::Uint32 => {
+                return Some(u32::from_ne_bytes(*element.first_chunk()?).into());
+            }
+            _ => {}
+        }
+    }
     // SAFETY: Typed arrays are aligned, and the index was checked.
     let value = unsafe { buffer.subslice(start..).get_value(kind, Ordering::Relaxed) };
     Some(value.into())
 }
 
 /// Writes a number the short way. `false` means that the general way has to do it.
-pub(crate) fn set_number_at(
-    object: &JsObject,
-    index: u32,
-    value: &JsValue,
-    context: &mut Context,
-) -> bool {
+pub(crate) fn set_number_at(object: &JsObject, index: u32, value: &JsValue) -> bool {
     if !value.is_number() {
         return false;
     }
@@ -809,18 +853,46 @@ pub(crate) fn set_number_at(
     if matches!(kind, TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64) {
         return false;
     }
-    // This can't run a script, as it's a number already.
-    let Ok(value) = kind.get_element(value, context) else {
-        return false;
-    };
     let mut buffer = array.viewed_array_buffer().as_buffer_mut();
     let Some(mut buffer) = buffer.bytes(Ordering::Relaxed) else {
         return false;
     };
-    if let Some(index) = array.validate_index_u64(index.into(), buffer.len()) {
-        let start = (index * kind.element_size() + array.byte_offset()) as usize;
-        // SAFETY: Typed arrays are aligned, and the index was checked.
-        unsafe { buffer.subslice_mut(start..).set_value(value, Ordering::Relaxed) };
+    // The input is already a Number, so an out-of-range store has no side effects.
+    let Some(start) = array.element_byte_index(index, buffer.len()) else {
+        return true;
+    };
+    // Signed and unsigned integer views store the same low bits. Shared buffers
+    // must still use the engine's atomic stores.
+    if let SliceRefMut::Slice(bytes) = &mut buffer
+        && let Some(word) = value.as_i32()
+    {
+        match kind {
+            TypedArrayKind::Int8 | TypedArrayKind::Uint8 => bytes[start] = word as u8,
+            TypedArrayKind::Uint8Clamped => bytes[start] = word.clamp(0, 255) as u8,
+            TypedArrayKind::Int16 | TypedArrayKind::Uint16 => {
+                bytes[start..start + 2].copy_from_slice(&(word as u16).to_ne_bytes());
+            }
+            TypedArrayKind::Int32 | TypedArrayKind::Uint32 => {
+                bytes[start..start + 4].copy_from_slice(&word.to_ne_bytes());
+            }
+            TypedArrayKind::Float32 => {
+                bytes[start..start + 4].copy_from_slice(&(word as f32).to_ne_bytes());
+            }
+            TypedArrayKind::Float64 => {
+                bytes[start..start + 8].copy_from_slice(&f64::from(word).to_ne_bytes());
+            }
+            _ => return false,
+        }
+        return true;
     }
+    let Some(value) = kind.get_number_element(value) else {
+        return false;
+    };
+    // SAFETY: Typed arrays are aligned, and the index was checked.
+    unsafe {
+        buffer
+            .subslice_mut(start..)
+            .set_value(value, Ordering::Relaxed)
+    };
     true
 }

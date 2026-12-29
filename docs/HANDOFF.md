@@ -436,6 +436,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       Opening took 87/91 to 369/85 ms and private memory 246/246 to 318/247 MiB.
       One Chrome reference run took 102.7 ms total, including 26 ms sieve, 223 MiB.
       These are short local comparisons, with extra overhead on the new binary's first launch.
+- [ ] Pass integer indices and values directly from compiled loops to array stores. *Codex, `codex/indexed-stores`, builds on the performance preview*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

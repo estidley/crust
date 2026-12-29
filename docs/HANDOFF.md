@@ -418,6 +418,11 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       form state in memory. The Performance setting applies to open tabs and defaults to on.
       Five focused browser tests and three image tests passed in debug builds. To exercise
       the real grace period, run the ignored test `memory_saver_wakes_for_timer_and_restores_form`.
+      Combined release preview, one fresh profile per setting, two tabs. The hidden tab
+      drew a 4096 by 3072 PNG into a one-pixel canvas and confirmed the pixel and its
+      hidden state. Private memory at 10 and 27 seconds was 290 to 290 MiB with the
+      setting off and 215 to 167 MiB with it on. Compare changes within each run.
+      The 48 MiB released matches one RGBA image. Savings depend on the page.
 - [ ] A GitHub page in as little memory as Chrome: 229 MB against 224.
 
 #### Phase 6: What websites expect

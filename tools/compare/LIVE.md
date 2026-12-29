@@ -155,3 +155,22 @@ at about 11.86 seconds of playback showed 356 frame transfers before and zero af
 These are single observations. The frame count measures Crust transfers, not hardware decoder
 work. The clip has no audio track. This does not establish YouTube reliability, sound quality,
 or savings across many tabs.
+
+## Live YouTube tab switch on 34aa4ca
+
+One fresh signed-out profile with the Python lesson in the second tab. Play was pressed at
+12.034 s from launch. Switch away 11 s after Play and back at 23 s. Observe through 125 s
+after Play. Two preroll ads ran, so the switch tested the ads. The other tab unexpectedly
+showed a DuckDuckGo challenge because Crust searched for about:blank. Leave the challenge
+alone. This run cannot be used as a blank-tab comparison or a measure of CPU savings.
+
+The native frame count was 187 from 12 through 23 s after Play while the other tab was selected.
+The first ad ended and the second started while hidden. The YouTube tab was selected at the
+0.25 s return sample and the count reached 189 at 0.5 s. This bounds the observed transfer
+restart, not the latency to present a frame on screen. Private memory for the entire browser
+ranged from 1057 to 1074 MiB in those hidden samples.
+
+The lesson played from 36.349 to 83.182 s on the media clock, adding 1405 frames with no
+estimated drops. The error remained visible at the final observation. The cause is unresolved.
+The subsequent address fix was verified separately by launching about:blank#local in a fresh
+release profile and checking the address, window title and empty content area.

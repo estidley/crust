@@ -4,6 +4,7 @@ use crate::settings::SearchSettings;
 use blitz_traits::net::Url;
 use std::path::Path;
 
+pub const BLANK: &str = "about:blank";
 pub const NEW_TAB: &str = "crust:new-tab";
 pub const HISTORY: &str = "crust:history";
 pub const BOOKMARKS: &str = "crust:bookmarks";
@@ -26,6 +27,15 @@ pub fn read(text: &str) -> Url {
 /// Reads an address, or searches using the user's configured search engines and shortcuts.
 pub fn read_with_search(text: &str, search: &SearchSettings) -> Url {
     let text = text.trim();
+    // A blank document, including its fragment or query, stays on this computer.
+    if starts_with(text, BLANK) {
+        let suffix = &text[BLANK.len()..];
+        if (suffix.is_empty() || suffix.starts_with(['?', '#']))
+            && let Ok(url) = Url::parse(&format!("{BLANK}{suffix}"))
+        {
+            return url;
+        }
+    }
     if starts_with(text, "crust://") {
         let normalized = format!("crust:{}", &text["crust://".len()..]);
         if let Ok(url) = Url::parse(&normalized) {
@@ -104,6 +114,28 @@ mod tests {
         reads("crust:history", "crust:history");
         reads("crust://settings", "crust:settings");
         reads("crust://extensions", "crust:extensions");
+    }
+
+    #[test]
+    fn blank_documents_are_not_searches() {
+        let search = SearchSettings::default();
+        for text in [
+            "about:blank",
+            " ABOUT:BLANK ",
+            "About:Blank#part",
+            "about:blank?test#here",
+        ] {
+            let url = read(text);
+            assert_eq!(url.scheme(), "about");
+            assert_eq!(url.path(), "blank");
+            assert_eq!(url, given(text, &search));
+        }
+        assert_eq!(
+            read("about:blank?test#here").as_str(),
+            "about:blank?test#here"
+        );
+        assert_eq!(read("about:blanket").scheme(), "https");
+        assert!(!may_open(&own("https://example.org"), &own(BLANK)));
     }
 
     #[test]

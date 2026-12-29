@@ -290,6 +290,16 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
         }
     };
     let asked = request.url.clone();
+    if asked.scheme() == "about" && asked.path() == "blank" && !asked.has_authority() {
+        return build(
+            asked,
+            "<!doctype html><title></title><body></body>",
+            true,
+            around,
+            shell,
+        )
+        .await;
+    }
     if asked.scheme() == "crust" {
         // Defense-in-depth: never let an external web/file origin navigate to internal `crust:` pages.
         if from.as_ref().is_some_and(|u| u.scheme() != "crust") {

@@ -31,3 +31,10 @@ The title and channel appeared at 11 s in Crust and 4 s in Chrome. Both showed m
 2. Inspect OpenStreetMap tile requests and painting. Page controls alone were a false indication of readiness.
 3. Check why the Allrecipes page waited on a script and cookie prompt. Investigate BBC and GitHub layout differences separately from first paint.
 4. Record website challenges separately from timings. A failed page can consume less memory simply because its content never loaded.
+
+## Follow-up on 11317b5
+
+Two fresh signed-out Crust runs using the same window and 12 second observation period. Keep the original comparison above intact.
+
+- OpenStreetMap still failed. The fallback text disappeared and narrow strips of imagery were visible. A separate debug trace showed loaded tiles positioned across the viewport. The center remained white. Investigate painting and clipping before changing network behavior again.
+- Allrecipes showed the title and summary at the 1 second sample and used 336 MiB at the end. The earlier prompt did not appear. Live responses vary, so this single observation cannot establish a speedup from the patch.

@@ -54,6 +54,8 @@ struct Place {
 #[derive(Default)]
 struct State {
     blocks: BTreeMap<u64, Vec<u8>>,
+    /// One active download can be waiting for room. Dropping the feed cancels it.
+    room: Option<tokio::sync::oneshot::Sender<()>>,
     seekable: bool,
     compact: bool,
     /// The active download was ahead of the retained window. Restart on a miss.
@@ -71,6 +73,12 @@ struct State {
 }
 
 impl State {
+    fn wake_download(&mut self) {
+        if let Some(sender) = self.room.take() {
+            let _ = sender.send(());
+        }
+    }
+
     fn trim(&mut self) {
         let first = self.wanted / BLOCK;
         let last = first + BACKGROUND_BLOCKS;
@@ -87,7 +95,11 @@ impl Feed {
     pub fn compact(&self, enabled: bool) {
         let mut state = self.lock();
         // A Content-Length alone doesn't mean discarded ranges can be fetched again.
-        state.compact = enabled && state.seekable;
+        let compact = enabled && state.seekable;
+        if state.compact != compact {
+            state.compact = compact;
+            state.wake_download();
+        }
         if state.compact {
             state.trim();
         }
@@ -169,6 +181,7 @@ impl Feed {
     pub fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
+        state.wake_download();
         state.blocks.clear();
         self.news.notify_all();
     }
@@ -180,7 +193,10 @@ impl Feed {
         }
         let mut state = self.lock();
         let moved = state.wanted / BLOCK != place / BLOCK;
-        state.wanted = place;
+        if state.wanted != place {
+            state.wanted = place;
+            state.wake_download();
+        }
         if moved && state.compact {
             state.trim();
         }
@@ -207,6 +223,7 @@ impl Feed {
                 state.parked = false;
                 let again = std::mem::take(&mut state.failed);
                 state.run += 1;
+                state.wake_download();
                 state.at = place / BLOCK * BLOCK;
                 let (weak, run, at) = (Arc::downgrade(self), state.run, state.at);
                 let (net, url, page) = (Arc::clone(&from.net), from.url.clone(), from.page.clone());
@@ -286,7 +303,7 @@ async fn receive(feed: Weak<Feed>, mut reply: Response, run: u64) {
 /// Returns whether to go on.
 async fn keep(feed: &Weak<Feed>, run: u64, mut chunk: Bytes) -> bool {
     loop {
-        {
+        let room = {
             let Some(feed) = feed.upgrade() else {
                 return false;
             };
@@ -323,9 +340,14 @@ async fn keep(feed: &Weak<Feed>, run: u64, mut chunk: Bytes) -> bool {
                 feed.news.notify_all();
                 return true;
             }
+            // Register before unlocking so a read cannot race past the wait.
+            let (sender, room) = tokio::sync::oneshot::channel();
+            state.room = Some(sender);
+            room
+        };
+        if room.await.is_err() {
+            return false;
         }
-        // Enough for now.
-        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -491,6 +513,43 @@ mod tests {
         assert!(!feed.lock().compact);
         feed.close();
         assert!(feed.parts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn full_download_waits_for_reads_visibility_or_shutdown() {
+        for action in ["read", "show", "hide", "close", "drop"] {
+            let feed = Feed::whole(&[7; 1024], None, true, true);
+            {
+                let mut state = feed.lock();
+                state.seekable = true;
+                state.compact = action == "show";
+                state.at = if state.compact {
+                    BACKGROUND_BLOCKS * BLOCK
+                } else {
+                    AHEAD
+                };
+            }
+            let weak = Arc::downgrade(&feed);
+            let pending = keep(&weak, 0, Bytes::from_static(b"x"));
+            tokio::pin!(pending);
+            tokio::select! {
+                biased;
+                _ = &mut pending => panic!("full download did not wait"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(feed.lock().room.is_some());
+            match action {
+                "read" => assert_eq!(feed.read(1, &mut [0]), Ok(1)),
+                "show" => feed.compact(false),
+                "hide" => feed.compact(true),
+                "close" => feed.close(),
+                _ => drop(feed),
+            }
+            let continued = tokio::time::timeout(Duration::from_secs(1), pending)
+                .await
+                .expect("download still waiting");
+            assert_eq!(continued, matches!(action, "read" | "show"), "{action}");
+        }
     }
 
     #[test]

@@ -461,7 +461,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [ ] Skip hidden video frame transfers while keeping Windows media ticks and allowing canvas requests. Two Windows tab tests passed. One local hidden 720p pair used 0.922 vs 0.172 CPU seconds in ten seconds. See tools/compare/LIVE.md. *Codex, `codex/hidden-video-frames`*
 - [ ] Live YouTube frame transfers stopped while hidden during preroll and resumed within the 0.5 s sample. The lesson stopped after 46.833 s. See tools/compare/LIVE.md. *Codex, `codex/live-video-switch`*
 - [ ] Open about:blank locally. Five address tests passed and a release launch retained about:blank#local with a blank body. *Codex, `codex/live-video-switch`*
-- [ ] Wake video downloads on demand when read-ahead is full. *Codex, `codex/video-read-ahead`*
+- [x] Wake video downloads on demand when read-ahead is full. Direct media now waits for a read, a visibility change or shutdown instead of checking every 50 ms. Four feed tests passed. A hidden 65 s local HTTP range video held at 1.14 s during pause, resumed and played past 55 s after seeking to 52 s. This path is separate from YouTube MediaSource. *Codex, `codex/video-read-ahead`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

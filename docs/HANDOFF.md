@@ -419,6 +419,14 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       Narrow integers wrap even outside i64 range, including in DataView. The browser test
       `typed_array_loops_keep_numeric_conversions_and_bounds` covers these conversions,
       changes to buffer size, detachment and clamping.
+      Two pairs on stress page 06 in opposite order, fresh profiles, combined release
+      preview against the previous preview with the sorting change. All four checksums
+      matched. The sieve took 590 and 589 ms (740 and 754 before), total 1,392 and
+      1,389 ms (1,504 and 1,506 before). JSON was slower at 265 and 267 ms (246 and
+      244), as were regular expressions at 156 and 158 ms (146 and 142). Sorting was
+      204 and 200 ms (197 and 203), ray math 177 and 175 ms (175 and 163). Window
+      opening took 306 and 82 ms (85 and 84), private memory 288 and 246 MiB (247
+      and 246). No overall memory or startup improvement established.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

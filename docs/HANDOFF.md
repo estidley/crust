@@ -452,7 +452,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       1092/1166 to 1062/1131 ms and sieve from 398/452 to 327/383. Sort went from
       201/204 to 205/202, ray math 165/171 to 178/185, JSON 182/190 to 198/198,
       regex 146/149 to 154/163. Checksums matched. Private memory was 246 to 245 MiB.
-- [ ] Limit identical-value checks to moves used for indexed access. *Codex, `codex/indexed-receivers`, based on the performance preview*
+- [ ] Limit identical-value checks to moves used for indexed access. Identify receivers during the first liveness pass. Three focused native tests passed. *Codex, `codex/indexed-receivers`, based on the performance preview*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

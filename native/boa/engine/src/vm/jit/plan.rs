@@ -4,7 +4,7 @@ use crate::vm::{
     CodeBlock,
     opcode::{Instruction, RegisterOperand},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 /// What a register holds.
@@ -96,6 +96,8 @@ pub(super) struct Block {
 pub(super) struct Plan {
     pub(super) blocks: BTreeMap<u32, Block>,
     pub(super) live_after: FxHashMap<u32, u64>,
+    /// Moves whose destination is used as an indexed receiver in the same block.
+    pub(super) receiver_moves: FxHashSet<u32>,
 }
 
 pub(super) fn register(operand: RegisterOperand) -> u32 {
@@ -430,15 +432,32 @@ impl Plan {
         let all = if state.kinds.len() >= 64 { u64::MAX } else { (1 << state.kinds.len()) - 1 };
         let mut live_in: FxHashMap<u32, u64> = FxHashMap::default();
         let mut live_after = FxHashMap::default();
+        let mut receiver_moves = FxHashSet::default();
         loop {
             let mut changed = false;
             for (&start, (last, follows)) in ranges.iter().rev() {
                 let mut live = follows
                     .iter()
                     .fold(0, |live, block| live | live_in.get(block).copied().unwrap_or(0));
+                let mut receivers = 0_u64;
                 for (&pc, (instruction, _)) in instructions.range(start..=*last).rev() {
-                    live_after.insert(pc, live);
-                    live = match effects(instruction) {
+                    let access = effects(instruction);
+                    // This local hint needs only the first backwards pass. Stop at
+                    // the defining write, even when a temporary is reused in the block.
+                    if live_after.insert(pc, live).is_none() {
+                        if let Instruction::Move { dst, .. } = instruction
+                            && receivers & (1 << register(*dst)) != 0
+                        {
+                            receiver_moves.insert(pc);
+                        }
+                        receivers &= !access.map_or(all, |(_, writes)| writes);
+                        if let Instruction::GetPropertyByValue { object, .. }
+                            | Instruction::SetPropertyByValue { object, .. } = instruction
+                        {
+                            receivers |= 1 << register(*object);
+                        }
+                    }
+                    live = match access {
                         Some((reads, writes)) => live & !writes | reads,
                         None => all,
                     };
@@ -487,6 +506,6 @@ impl Plan {
                 work.push((follow, state.clone()));
             }
         }
-        Some(Self { blocks, live_after })
+        Some(Self { blocks, live_after, receiver_moves })
     }
 }

@@ -614,9 +614,11 @@ after scripts inside pages and the machine code for loops moved to other threads
 Later visits got about 1.3 seconds faster, first visits didn't. After the main script there is one task of
 about 4 seconds in which nothing waits for the network. What to try, most promising first:
 
-- **Look for custom elements once.** `customElements.define` (`native/src/web/nodes.js`) goes through the
-  whole page for every definition (`components` in `native/blitz/script/src/dom/shadow.rs`), and YouTube
-  defines hundreds in a row: 2.7% of that task. Keep the answer while the page's structure stays the same.
+- **Look for custom elements once.** *Codex, `codex/custom-element-lookups`*
+  YouTube registers hundreds of names in a row. Repeated document scans took 2.7% of the
+  profiled task. The branch indexes custom element IDs in shadow-including order and reuses
+  them until the document changes. Three focused page tests passed in a debug build
+  together with the timer branch. The effect on YouTube startup still needs measuring.
 - **Build with recorded use** (profile-guided optimization). The time in the interpreter is spread over many
   tiny functions, which is where it helps. `tools/pgo/raw_to_text.py` turns the profiles of Rust 1.98.1 into
   text that LLVM 23's `llvm-profdata` can read. The first recording failed: all 14 profile files were

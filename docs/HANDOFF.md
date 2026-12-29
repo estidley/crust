@@ -611,7 +611,7 @@ after scripts inside pages and the machine code for loops moved to other threads
 Later visits got about 1.3 seconds faster, first visits didn't. After the main script there is one task of
 about 4 seconds in which nothing waits for the network. What to try, most promising first:
 
-- **Look for custom elements once.** `customElements.define` (`native/src/web/nodes.js`) goes through the
+- **Look for custom elements once.** *Codex, `codex/custom-element-lookups`* `customElements.define` (`native/src/web/nodes.js`) goes through the
   whole page for every definition (`components` in `native/blitz/script/src/dom/shadow.rs`), and YouTube
   defines hundreds in a row: 2.7% of that task. Keep the answer while the page's structure stays the same.
 - **Build with recorded use** (profile-guided optimization). The time in the interpreter is spread over many

@@ -3656,6 +3656,48 @@ mod tests {
         assert_eq!(told.split('"').nth(1), Some(expected), "{told}");
     }
 
+    #[test]
+    fn typed_array_sort_respects_view_bounds_and_numeric_order() {
+        let result = answer(
+            r#"(() => {
+            for (const T of [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array,
+                             Int32Array, Uint32Array, BigInt64Array, BigUint64Array, Float32Array, Float64Array]) {
+                const big = T === BigInt64Array || T === BigUint64Array;
+                const values = big ? [7n, 9007199254740993n, -1n, 0n, 9007199254740992n, 7n]
+                                   : [7, 256, -1, 0, 15, 2, 7, 2147483648, -2147483648];
+                const all = new T([values[0], ...values, values[0]]);
+                const part = all.subarray(1, all.length - 1);
+                const before = all.join();
+                const expected = Array.from(part).sort((a,b) => a < b ? -1 : a > b ? 1 : 0).join();
+                const copy = part.toSorted();
+                if (copy.buffer === all.buffer || copy.join() !== expected || all.join() !== before)
+                    return 'copy ' + T.name;
+                if (part.sort(undefined) !== part || all.join() !== '7,' + expected + ',7')
+                    return 'view ' + T.name;
+                if (new T(0).sort().length !== 0) return 'empty ' + T.name;
+            }
+            for (const T of [Float32Array, Float64Array]) {
+                const a = new T([NaN, 0, Infinity, -0, -3.25, NaN, -Infinity]);
+                for (const b of [a.toSorted(), a.sort()]) {
+                    if (b.join() !== '-Infinity,-3.25,0,0,Infinity,NaN,NaN' ||
+                        !Object.is(b[2], -0) || !Object.is(b[3], 0)) return 'floats';
+                }
+            }
+            const a = new Int32Array([2, 1, 3]);
+            if (a.toSorted((a,b) => b-a).join() !== '3,2,1') return 'comparator';
+            try { a.sort(() => { throw 42; }); return 'no throw'; }
+            catch (e) { if (e !== 42 || a.join() !== '2,1,3') return 'throw'; }
+            const buf = new ArrayBuffer(9, {maxByteLength: 16});
+            const tail = new Uint16Array(buf, 2);
+            tail.set([10, 2, 8]);
+            new Uint8Array(buf)[8] = 123;
+            if (tail.sort().join() !== '2,8,10' || new Uint8Array(buf)[8] !== 123) return 'tail';
+            return 'ok';
+        })()"#,
+        );
+        assert_eq!(result.split('"').nth(1), Some("ok"), "{result}");
+    }
+
     /// Sorting has short cuts for the default order of plain values and for comparators that
     /// subtract one numeric property. They must give what the steps of the specification give:
     /// stable order, undefined last, holes last, and the same when a comparator or a conversion

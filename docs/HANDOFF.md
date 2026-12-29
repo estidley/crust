@@ -411,6 +411,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       scripts.
 - [x] Hidden tabs draw nothing, get no animation frames, and run their timers once a
       second. *Claude*
+- [ ] Avoid scanning pending timers on every page poll. *Codex, `codex/timer-deadlines`*
 - [ ] Put idle tabs to sleep, for real this time ("Memory Saver").
 - [ ] A GitHub page in as little memory as Chrome: 229 MB against 224.
 

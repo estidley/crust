@@ -55,3 +55,24 @@ No native engine or buffer error event was logged. There were no more media even
 of observation. The sustained rate before the pause was about 30 frames per second. This trace cannot
 tell why buffer updates stopped, whether a request failed, or what initiated the pause. Check the
 request lifecycle before changing the decoder. Keep site checks intact.
+
+## Direct binary fetch delivery
+
+The binary-fetch branch hands each streamed fetch piece to Boa as an aligned byte block. This
+removes the intermediate Latin-1 string and its conversion back to bytes. It still copies from
+the network collection buffer. Whole responses keep their original path. With CRUST_MEDIA_TRACE
+set, lines starting with `fetch ` include the page and request numbers, status, size and completion
+or failure on the media clock. They omit URLs, headers and contents.
+
+A fresh release run of the Python lesson clicked Play 12.031 s after launch. In the first minute
+16 streamed chunks delivered 1,975,193 bytes across three responses. All three reached end.
+Player 2, turn 4 played for 39.133 s and added 1,173 frames with zero estimated drops. The last
+buffer update ended 21.959 s before pause. Ten 126-byte HTTP 200 responses arrived between
+30.860 and 49.994 s on the trace clock. Pause came at 50.075 s. Earlier requests included HTTP
+400, HTTP 403 and two blocked fetches. The trace cannot attribute any of these to the video.
+The error was visible at the 60 s screenshot. There was no native error event for that load.
+
+Private memory at 20, 30, 40 and 50 s from launch was 1346, 1356, 1352 and 1356 MiB compared
+with 1358, 1353, 1370 and 1363 MiB previously. These observations do not establish a speed or
+memory win. The window size and title changed during the observation period and another load
+started. Exclude the later samples from comparisons. The run cannot verify uninterrupted playback.

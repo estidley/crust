@@ -1,12 +1,13 @@
 //! Carries messages between a page's scripts and the rest of Crust.
 
-use crate::asks::{Asked, Sent, add_body, for_scripts, head_for_scripts, latin1, lets_in};
+use crate::asks::{Asked, Sent, add_body, for_scripts, head_for_scripts, lets_in};
 use crate::canvas::pictures::{self, Album, Loose};
 use crate::media;
 use crate::net::{Begun, Code, Failure, Net, Reply, describe, origin_of};
 use crate::worker::{Job, Worker};
 use blitz_dom::FontContext;
 use blitz_traits::net::{Request, Url};
+use boa_engine::object::builtins::AlignedVec;
 use image::ImageReader;
 use reqwest::Response;
 use serde::Deserialize;
@@ -93,6 +94,8 @@ pub enum Wish {
 pub enum Mail {
     /// A message for the code in `web/`.
     Say(Value),
+    /// A stream chunk ready for the script engine to own as an ArrayBuffer.
+    Piece { id: u64, bytes: AlignedVec<u8> },
     /// Code to run, for the request with this number.
     Run { id: u64, code: Code },
 }
@@ -271,10 +274,11 @@ impl Mailbox {
         self.fetches.insert(id, stop);
         let (net, page, postman) = (Arc::clone(net), page.clone(), self.postman.clone());
         net.clone().start(async move {
+            media::trace_fetch(postman.album.0, id, format_args!("start"));
             tokio::select! {
                 () = load(&net, &page, &postman, id, asked) => {}
                 // What a page asks for on its way out still goes out.
-                Ok(()) = stopped => {}
+                Ok(()) = stopped => media::trace_fetch(postman.album.0, id, format_args!("cancelled"))
             }
         });
     }
@@ -357,17 +361,43 @@ async fn load(net: &Net, page: &Url, postman: &Postman, id: u64, asked: Asked) {
     };
     let failed = |error: &Failure| {
         let blocked = matches!(error, Failure::Blocked);
+        media::trace_fetch(
+            postman.album.0,
+            id,
+            format_args!("failed blocked={blocked}"),
+        );
         json!({ "error": error.to_string(), "blocked": blocked })
     };
     let (mut reply, _turn, mut saving) = match net.fetch(asked, page).await {
-        Ok(Begun::Here(reply)) => return say(for_scripts(&reply, page)),
+        Ok(Begun::Here(reply)) => {
+            media::trace_fetch(
+                postman.album.0,
+                id,
+                format_args!(
+                    "whole status={} bytes={}",
+                    reply.status.as_u16(),
+                    reply.body.len()
+                ),
+            );
+            return say(for_scripts(&reply, page));
+        }
         Ok(Begun::Coming(reply, turn, saving)) => (reply, turn, saving),
         Err(error) => return say(failed(&error)),
     };
+    media::trace_fetch(
+        postman.album.0,
+        id,
+        format_args!("headers status={}", reply.status().as_u16()),
+    );
     let mut answer = head_for_scripts(reply.status(), reply.url(), reply.headers(), page);
     let mut piece = Vec::new();
     match collect(&mut reply, &mut piece, AT_ONCE).await {
         Ok(true) => {
+            media::trace_fetch(
+                postman.album.0,
+                id,
+                format_args!("whole bytes={}", piece.len()),
+            );
             add_body(&mut answer, &piece);
             if let Some(saving) = saving {
                 saving.whole(piece.into());
@@ -384,7 +414,15 @@ async fn load(net: &Net, page: &Url, postman: &Postman, id: u64, asked: Asked) {
             if let Some(saving) = &mut saving {
                 saving.add(&piece);
             }
-            say(json!({ "piece": latin1(&piece) }));
+            media::trace_fetch(
+                postman.album.0,
+                id,
+                format_args!("piece bytes={}", piece.len()),
+            );
+            postman.send(Mail::Piece {
+                id,
+                bytes: AlignedVec::from_slice(64, &piece),
+            });
             piece.clear();
         }
         match reply.chunk().await {
@@ -393,6 +431,7 @@ async fn load(net: &Net, page: &Url, postman: &Postman, id: u64, asked: Asked) {
                 if let Some(saving) = saving {
                     saving.end();
                 }
+                media::trace_fetch(postman.album.0, id, format_args!("end"));
                 return say(json!({ "end": true }));
             }
             Err(error) => return say(failed(&describe(&error))),

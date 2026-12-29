@@ -455,7 +455,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       Next, try limiting the register comparison to repeated array receivers.
 - [ ] Compare the preview with Chrome on [ten live browsing tasks](../tools/compare/LIVE.md). Six targets appeared in Crust and nine in Chrome. YouTube showed the title in 11 vs 4 seconds. Both played the short clip through, but Crust stopped during the longer lesson. OpenStreetMap showed controls without streets. *Codex, `codex/real-world-comparison`*
 - [ ] Trace longer playback with CRUST_MEDIA_TRACE. The lesson paused after 38.18 s with no native error event. See tools/compare/LIVE.md. Playback remains unresolved. *Codex, `codex/playback-trace`*
-- [ ] Deliver streamed fetch chunks as bytes and correlate request completion with playback. *Codex, `codex/binary-fetch`*
+- [ ] Send streamed fetch chunks as Uint8Arrays without converting through text. Two stream tests passed. The Python lesson still paused after 39 s. See tools/compare/LIVE.md. *Codex, `codex/binary-fetch`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

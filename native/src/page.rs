@@ -600,6 +600,11 @@ pub fn deliver(
         any = true;
         let message = match mail {
             Mail::Say(message) => message,
+            Mail::Piece { id, bytes } => {
+                let token = Value::String(deliver_token.to_owned());
+                script.call_with_bytes("__crust_deliver", &[token, json!({ "id": id })], bytes);
+                continue;
+            }
             Mail::Run { id, code } => {
                 say(script, deliver_token, json!({ "id": id, "starts": true }));
                 match code {
@@ -1438,10 +1443,15 @@ mod tests {
 
     /// A page of 800 by 600 that has been laid out, and then ran `code`.
     fn page_with(markup: &str, code: &str) -> ScriptDocument {
+        page_at(None, markup, code)
+    }
+
+    fn page_at(base_url: Option<String>, markup: &str, code: &str) -> ScriptDocument {
         static TOOLS: std::sync::Once = std::sync::Once::new();
         TOOLS.call_once(crate::tools::give_to_pages);
         let light = blitz_traits::shell::ColorScheme::Light;
         let config = DocumentConfig {
+            base_url,
             viewport: Some(Viewport::new(800, 600, 1.0, light)),
             ..DocumentConfig::default()
         };
@@ -3142,6 +3152,48 @@ mod tests {
         script.inner_mut().poll_subdocuments(None);
         script.eval("it.getBoundingClientRect()");
         assert_eq!(script.inner().changes(), before);
+    }
+
+    #[test]
+    fn streams_keep_binary_pieces_in_order() {
+        use boa_engine::object::builtins::AlignedVec;
+        let mut script = page_at(
+            Some("https://example.org/".into()),
+            "",
+            r#"
+            var result = [];
+            fetch("https://example.org/file").then(async reply => {
+                for await (const part of reply.body) result.push(part instanceof Uint8Array, part.join());
+                result.push("done");
+            }).catch(e => result.push(String(e)));
+        "#,
+        );
+        let requests = script.take_messages();
+        let id = requests
+            .iter()
+            .filter_map(|message| serde_json::from_str::<Value>(message).ok())
+            .find(|request| request["do"] == "fetch")
+            .and_then(|request| request["id"].as_u64())
+            .unwrap_or_else(|| panic!("{requests:?} {}", asked(&mut script, "result.join(' ')")));
+        say(
+            &mut script,
+            "x",
+            json!({"id":id, "coming":true, "status":200, "url":"https://example.org/file", "headers":[]}),
+        );
+        for (token, part) in [
+            ("x", &[0, 128, 255][..]),
+            ("wrong", &[3][..]),
+            ("x", &[195, 169][..]),
+        ] {
+            script.call_with_bytes(
+                "__crust_deliver",
+                &[json!(token), json!({"id":id})],
+                AlignedVec::from_slice(64, part),
+            );
+        }
+        say(&mut script, "x", json!({"id":id, "end":true}));
+        let said = asked(&mut script, "result.join(' ')");
+        assert!(said.contains("true 0,128,255 true 195,169 done"), "{said}");
     }
 
     #[test]

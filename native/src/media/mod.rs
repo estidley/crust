@@ -58,6 +58,18 @@ const BETWEEN_FRAMES: Duration = Duration::from_millis(4);
 static TRACE_START: LazyLock<Option<Instant>> =
     LazyLock::new(|| std::env::var_os("CRUST_MEDIA_TRACE").map(|_| Instant::now()));
 
+/// Script fetches and playback share the same diagnostic clock.
+pub fn trace_fetch(page: u64, id: u64, detail: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    if let Some(start) = *TRACE_START {
+        let ms = start.elapsed().as_millis();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "fetch {ms}ms page={page} id={id} {detail}"
+        );
+    }
+}
+
 fn trace(player: u64, detail: std::fmt::Arguments<'_>) {
     use std::io::Write;
     if let Some(start) = *TRACE_START {

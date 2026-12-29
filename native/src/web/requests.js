@@ -408,9 +408,9 @@
             const id = request("fetch", {
                 url, method: wanted.method, headers: [...wanted.headers], body: own.empty ? null : own.letters ?? encode(own.text),
                 cookies: wanted.credentials !== "omit", cache: wanted.cache,
-            }, (answer) => {
+            }, (answer, bytes) => {
                 if (isOver) return false;
-                if (answer.piece !== undefined) rest.enqueue(toBytes(answer.piece));
+                if (bytes !== undefined) rest.enqueue(bytes);
                 else if (answer.coming) {
                     const stream = new ReadableStream({ start(controller) { rest = controller; }, cancel: stop });
                     done(readReply(answer, url, stream));

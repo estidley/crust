@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use web_time::Instant;
 
 use blitz_dom::BaseDocument;
+use boa_engine::object::builtins::{AlignedVec, JsArrayBuffer, JsUint8Array};
 use boa_engine::{
     Context, Finalize, JsResult, JsString, JsValue, NativeFunction, Source, Trace, js_string,
 };
@@ -193,22 +194,38 @@ impl ScriptRuntime {
     /// Calls a global function, then drains the microtask queue. Unlike with [`Self::eval`],
     /// nothing has to be parsed.
     pub fn call(&mut self, name: &str, args: &[serde_json::Value]) {
-        if let Err(error) = self.call_internal(name, args) {
+        self.call_with_bytes(name, args, None);
+    }
+
+    pub fn call_with_bytes(
+        &mut self,
+        name: &str,
+        args: &[serde_json::Value],
+        bytes: Option<AlignedVec<u8>>,
+    ) {
+        if let Err(error) = self.call_internal(name, args, bytes) {
             report_js_error(&self.ctx, &mut self.context, name, &error);
         }
         self.run_jobs(name);
     }
 
-    fn call_internal(&mut self, name: &str, args: &[serde_json::Value]) -> JsResult<()> {
+    fn call_internal(
+        &mut self,
+        name: &str,
+        args: &[serde_json::Value],
+        bytes: Option<AlignedVec<u8>>,
+    ) -> JsResult<()> {
         let context = &mut self.context;
-        let function = context
-            .global_object()
-            .get(JsString::from(name), context)?;
+        let function = context.global_object().get(JsString::from(name), context)?;
         let Some(function) = function.as_callable() else {
             return Ok(());
         };
         let args = args.iter().map(|arg| JsValue::from_json(arg, context));
-        let args = args.collect::<JsResult<Vec<_>>>()?;
+        let mut args = args.collect::<JsResult<Vec<_>>>()?;
+        if let Some(bytes) = bytes {
+            let buffer = JsArrayBuffer::from_byte_block(bytes, context)?;
+            args.push(JsUint8Array::from_array_buffer(buffer, context)?.into());
+        }
         function.call(&JsValue::undefined(), &args, context)?;
         Ok(())
     }

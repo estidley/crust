@@ -437,6 +437,18 @@ impl ScriptDocument {
         self.arm_timer_thread();
     }
 
+    /// Calls a global function with a final Uint8Array argument, transferring the byte block.
+    pub fn call_with_bytes(
+        &mut self,
+        name: &str,
+        args: &[serde_json::Value],
+        bytes: boa_engine::object::builtins::AlignedVec<u8>,
+    ) {
+        self.runtime.call_with_bytes(name, args, Some(bytes));
+        self.request_redraw();
+        self.arm_timer_thread();
+    }
+
     /// Drain messages sent from JavaScript via the global
     /// `__blitz_send_message(message)` native function.
     ///

@@ -55,7 +55,7 @@
     Object.defineProperty(globalThis, "__crust_deliver", {
         writable: false,
         configurable: false,
-        value(token, message) {
+        value(token, message, bytes) {
             if (!deliverToken || token !== deliverToken || !message || typeof message !== "object") return;
             if (message.arrived !== undefined) return arrived(message);
             if (message.media !== undefined) return heardFilm(message);
@@ -67,7 +67,7 @@
             }
             if (message.full !== undefined) return changeFull(message.full, message.refused);
             if (message.keep !== undefined) return keepBlob(message.keep, message.name);
-            const more = answers.get(message.id)?.(message);
+            const more = answers.get(message.id)?.(message, bytes);
             if (!more) answers.delete(message.id);
         },
     });

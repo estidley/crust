@@ -412,7 +412,8 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [x] Hidden tabs draw nothing, get no animation frames, and run their timers once a
       second. *Claude*
 - [ ] Cache the next timer deadline so idle polls skip the timer list.
-      Two queue tests passed in isolation. Browser checks still pending. *Codex, `codex/timer-deadlines`*
+      Two queue tests passed in isolation. Both page timer tests passed in a debug build
+      with the custom element lookup branch. Release checks still pending. *Codex, `codex/timer-deadlines`*
 - [ ] Put idle tabs to sleep, for real this time ("Memory Saver").
 - [ ] A GitHub page in as little memory as Chrome: 229 MB against 224.
 

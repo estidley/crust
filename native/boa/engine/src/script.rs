@@ -9,6 +9,7 @@
 //! [script]: https://tc39.es/ecma262/#sec-script-records
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -20,13 +21,12 @@ use boa_parser::{Parser, Source, source::ReadChar};
 
 use crate::{
     Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
-    bytecompiler::{
-        ByteCompiler, checks_lazy_functions, global_declaration_instantiation_context,
-    },
+    bytecompiler::{ByteCompiler, checks_lazy_functions, global_declaration_instantiation_context},
     environments::EnvironmentStack,
     js_string,
     realm::Realm,
     spanned_source_text::SourceText,
+    sys::time::{Duration, Instant},
     vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock},
 };
 
@@ -86,7 +86,7 @@ impl ParsedScript {
 
 thread_local! {
     /// Scripts that were compiled, as the parser read them. Nobody needs them any more.
-    static COMPILED: RefCell<Vec<ScriptPhase>> = const { RefCell::new(Vec::new()) };
+    static COMPILED: RefCell<VecDeque<(Instant, ScriptPhase)>> = const { RefCell::new(VecDeque::new()) };
 }
 
 /// Frees what the parser made of the scripts that this thread has compiled.
@@ -95,6 +95,30 @@ thread_local! {
 /// it waits until the thread has nothing else to do.
 pub fn forget_compiled() {
     drop(COMPILED.take());
+}
+
+/// Retires old syntax trees between tasks on threads that never become idle.
+/// Returns the number freed. A single tree cannot be interrupted, so the
+/// budget limits when the next one can start, not how long a drop can take.
+pub fn forget_overdue(age: Duration, budget: Duration) -> usize {
+    COMPILED.with_borrow_mut(|queue| {
+        if queue.is_empty() {
+            return 0;
+        }
+        let start = Instant::now();
+        let mut freed = 0;
+        while queue
+            .front()
+            .is_some_and(|(when, _)| start.duration_since(*when) >= age)
+        {
+            drop(queue.pop_front());
+            freed += 1;
+            if start.elapsed() >= budget {
+                break;
+            }
+        }
+        freed
+    })
 }
 
 impl std::fmt::Debug for Script {
@@ -304,7 +328,7 @@ impl Script {
         let compiled = ScriptPhase::Codeblock(cb.clone());
         let read = std::mem::replace(&mut *self.inner.phase.borrow_mut(), compiled);
         if matches!(read, ScriptPhase::Ast(..)) {
-            COMPILED.with_borrow_mut(|compiled| compiled.push(read));
+            COMPILED.with_borrow_mut(|compiled| compiled.push_back((Instant::now(), read)));
         }
 
         Ok(cb)

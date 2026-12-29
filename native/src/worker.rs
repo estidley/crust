@@ -183,6 +183,8 @@ fn run(
             boa_engine::script::forget_compiled();
             boa_gc::collect_when_idle(IDLE_GARBAGE);
             thread::park();
+        } else {
+            crate::page::retire_old_scripts();
         }
     }
 }

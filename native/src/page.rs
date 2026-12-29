@@ -89,6 +89,15 @@ pub const QUIET: Duration = Duration::from_millis(300);
 /// Some pages always have something to do. Their garbage can't wait for a quiet moment.
 const LATEST: Duration = Duration::from_secs(10);
 
+/// Busy pages and workers can run timers or receive video events forever.
+/// Keep new scripts off the cleanup path while they are starting.
+pub(crate) fn retire_old_scripts() {
+    let freed = boa_engine::script::forget_overdue(LATEST, Duration::from_millis(1));
+    if freed != 0 && std::env::var_os("CRUST_SCRIPT_CLEANUP").is_some() {
+        eprintln!("retired {freed} old syntax trees");
+    }
+}
+
 /// How long after a click or a key a page may open another tab.
 const CLICK_LASTS: Duration = Duration::from_secs(3);
 
@@ -1132,6 +1141,8 @@ impl Document for Page {
         if is_quiet {
             self.busy_until = None;
             boa_engine::script::forget_compiled();
+        } else {
+            retire_old_scripts();
         }
         if is_quiet || self.tidied.elapsed() >= LATEST {
             // Without this, garbage left by page load stays until enough new allocations happen.
@@ -3152,6 +3163,26 @@ mod tests {
         script.inner_mut().poll_subdocuments(None);
         script.eval("it.getBoundingClientRect()");
         assert_eq!(script.inner().changes(), before);
+    }
+
+    #[test]
+    fn busy_script_cleanup_keeps_callable_functions() {
+        use boa_engine::script::{forget_compiled, forget_overdue};
+        let mut script = empty_page();
+        forget_compiled();
+        script.eval("function retained(x) { return x + 7; }");
+        script.eval("var another = (x) => retained(x) * 2;");
+        assert_eq!(forget_overdue(LATEST, Duration::ZERO), 0);
+        assert_eq!(forget_overdue(Duration::ZERO, Duration::ZERO), 1);
+        assert_eq!(forget_overdue(Duration::ZERO, Duration::MAX), 1);
+        assert_eq!(forget_overdue(Duration::ZERO, Duration::MAX), 0);
+        let result = asked(&mut script, "another(14) + ' ' + retained.toString()");
+        assert!(
+            result.contains("42 function retained(x) { return x + 7; }"),
+            "{result}"
+        );
+        forget_compiled();
+        assert_eq!(forget_overdue(Duration::ZERO, Duration::MAX), 0);
     }
 
     #[test]

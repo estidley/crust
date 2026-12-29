@@ -76,3 +76,26 @@ Private memory at 20, 30, 40 and 50 s from launch was 1346, 1356, 1352 and 1356 
 with 1358, 1353, 1370 and 1363 MiB previously. These observations do not establish a speed or
 memory win. The window size and title changed during the observation period and another load
 started. Exclude the later samples from comparisons. The run cannot verify uninterrupted playback.
+
+## Busy page cleanup
+
+Compared with 87a91a9, the busy-script-cleanup branch also frees compiled scripts' discarded
+syntax trees when a page or worker never reaches idle. Trees wait ten seconds. Each pass checks
+a one millisecond budget between trees. Dropping one tree can take longer. Idle cleanup still
+empties the queue. Set CRUST_SCRIPT_CLEANUP=1 to log how many old trees each busy pass frees.
+
+One signed-out release run per build, same Python lesson, 1280 by 900, Play at 12.031 seconds.
+Private memory covers the process tree. Samples are seconds after launch, before the first pause.
+
+|Seconds|87a91a9 MiB|Cleanup MiB|Cumulative trees freed by busy passes|
+|---:|---:|---:|---:|
+|20|1346|976|40|
+|30|1356|1069|43|
+|40|1352|1107|45|
+|50|1356|1094|45|
+
+The four sample means were 1352.5 and 1061.5 MiB (21.5% lower). Live content and allocator
+behavior can differ, and the samples are from one run per build. This does not measure the size
+of the syntax trees directly. The new run played for 39.049 s, adding 1172 native frames with
+zero estimated drops. The player error persisted through the final screenshot at 140 s.
+No speed or playback reliability improvement is established.

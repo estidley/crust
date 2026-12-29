@@ -429,6 +429,13 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       and 246). No overall memory or startup improvement established.
 - [ ] Stream ordinary records with primitive fields in JSON.stringify. Cache one shared layout per call and format numbers directly. Both native JSON tests passed. On Windows, the 120k-record section of PAGE_06_JS_COMPUTE took 271/257 ms on preview 19e8bb3 and 174/182 ms on ec18799 (two pairs in opposite order, same checksum). This includes creation, writing, parsing and sampling. *Codex, `codex/json-records`*
 - [ ] Compile JavaScript conditions on unknown values in loops. Adapted the earlier loop compiler to branch directly on integer payloads. Two focused native loop tests passed. *Codex, `codex/loop-conditions`*
+      On Windows, two pairs of PAGE_06_JS_COMPUTE runs in opposite orders, 4ae1d9b to
+      2136013, had identical checksums. Total time fell from 1276/1309 to 1204/1177 ms,
+      sieve from 546/615 to 442/399. Sort rose from 203/200 to 226/210, regex from
+      151/140 to 153/180. Ray math took 179/177 to 190/175 and JSON 197/177 to 193/213.
+      Opening took 87/91 to 369/85 ms and private memory 246/246 to 318/247 MiB.
+      One Chrome reference run took 102.7 ms total, including 26 ms sieve, 223 MiB.
+      These are short local comparisons, with extra overhead on the new binary's first launch.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

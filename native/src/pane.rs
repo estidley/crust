@@ -99,6 +99,12 @@ pub struct Remote {
 }
 
 impl Remote {
+    pub fn set_memory_saver(&self, enabled: bool) {
+        if self.shared.memory_saver.swap(enabled, Ordering::SeqCst) != enabled {
+            self.shared.wake();
+        }
+    }
+
     pub fn leave_fullscreen(&self) {
         let _ = self.line.send(ToPage::LeaveFullscreen);
         self.shared.wake();
@@ -128,6 +134,7 @@ pub struct Shared {
     dirty: AtomicBool,
     /// Nobody needs the page any more.
     over: AtomicBool,
+    memory_saver: AtomicBool,
     /// Whether the pointer is over the page.
     hovered: AtomicBool,
     /// None hides the cursor.
@@ -153,6 +160,7 @@ impl Shared {
             waiting: AtomicBool::new(false),
             dirty: AtomicBool::new(true),
             over: AtomicBool::new(false),
+            memory_saver: AtomicBool::new(false),
             hovered: AtomicBool::new(false),
             cursor: Mutex::new(Some(CursorIcon::Default)),
             effect: Mutex::default(),
@@ -585,6 +593,32 @@ impl Wake for Wakes {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Visibility {
+    Shown,
+    /// Keep the scene and pixels for a quick switch back.
+    Keeping(Instant),
+    /// The scene is gone but the image cache is still warm.
+    Hidden,
+    /// Memory Saver released the pixels. Events still wake the page.
+    Sleeping,
+}
+
+impl Visibility {
+    fn shown(self) -> bool {
+        self == Self::Shown
+    }
+
+    fn after_grace(self, now: Instant, saver: bool) -> Self {
+        match self {
+            Self::Shown => self,
+            Self::Keeping(since) if now.duration_since(since) < KEPT => self,
+            _ if saver => Self::Sleeping,
+            _ => Self::Hidden,
+        }
+    }
+}
+
 /// Runs a page on its thread.
 struct Runner {
     page: Page,
@@ -594,9 +628,7 @@ struct Runner {
     view: Viewport,
     /// The page has another size, and its scripts don't know yet.
     resized: bool,
-    shown: bool,
-    /// When it was hidden, as long as its last picture is still there.
-    hidden_since: Option<Instant>,
+    visibility: Visibility,
     started: Instant,
     painted: bool,
     resolved: Instant,
@@ -769,9 +801,12 @@ impl Runner {
             }
             ToPage::Shown(shown) => {
                 self.page.attached();
-                if self.shown != shown {
-                    self.shown = shown;
-                    self.hidden_since = (!shown).then(Instant::now);
+                if self.visibility.shown() != shown {
+                    self.visibility = if shown {
+                        Visibility::Shown
+                    } else {
+                        Visibility::Keeping(Instant::now())
+                    };
                     self.page.set_shown(shown);
                     self.shared.dirty.store(true, Ordering::SeqCst);
                 }
@@ -779,17 +814,34 @@ impl Runner {
         }
     }
 
-    /// Makes a new picture if something changed and the window has shown the last one.
-    fn paint(&mut self) -> bool {
-        if self.hidden_since.is_some_and(|at| at.elapsed() > KEPT) {
-            // All images it shows are part of it.
-            self.hidden_since = None;
+    fn trim_hidden(&mut self) {
+        let next = self.visibility.after_grace(
+            Instant::now(),
+            self.shared.memory_saver.load(Ordering::SeqCst),
+        );
+        if next == self.visibility {
+            return;
+        }
+        if matches!(self.visibility, Visibility::Keeping(_)) {
             *lock(&self.shared.picture) = Arc::new(Picture {
                 heard: self.heard,
                 ..Picture::default()
             });
         }
-        let is_animating = self.shown && self.page.inner().is_animating();
+        if next == Visibility::Sleeping {
+            blitz_dom::node::forget_hidden_pixels();
+            crate::memory::share_unused();
+        }
+        self.visibility = next;
+    }
+
+    /// Makes a new picture if something changed and the window has shown the last one.
+    fn paint(&mut self) -> bool {
+        let shown = self.visibility.shown();
+        if !shown {
+            self.trim_hidden();
+        }
+        let is_animating = shown && self.page.inner().is_animating();
         if !self.shared.dirty.load(Ordering::SeqCst) {
             let has_waited = |pace: Duration| self.resolved.elapsed() >= pace;
             let is_due = (is_animating && has_waited(self.animation_pace()))
@@ -799,7 +851,7 @@ impl Runner {
             }
         }
         let is_unsure = std::mem::take(&mut self.is_unsure);
-        if self.shown {
+        if shown {
             if self.shared.waiting.load(Ordering::SeqCst) {
                 return false;
             }
@@ -824,7 +876,7 @@ impl Runner {
             self.named = None;
         }
         self.named = self.named.and_then(|at| self.page.go_to_named_place(at));
-        if !self.shown {
+        if !shown {
             return true;
         }
         if !self.painted && self.started.elapsed() < PATIENCE {
@@ -904,10 +956,11 @@ impl Runner {
     }
 
     fn rest(&self) {
-        let hidden_change = !self.shown && self.shared.dirty.load(Ordering::SeqCst);
-        let waits_for_styles = !self.painted && self.shown;
+        let shown = self.visibility.shown();
+        let hidden_change = !shown && self.shared.dirty.load(Ordering::SeqCst);
+        let waits_for_styles = !self.painted && shown;
         // The window wakes the page when it has shown the last picture.
-        let is_animating = self.shown
+        let is_animating = shown
             && !self.shared.waiting.load(Ordering::SeqCst)
             && self.page.inner().is_animating();
         let left = |pace: Duration| {
@@ -920,6 +973,11 @@ impl Runner {
             () if is_animating => left(self.animation_pace()),
             () if self.is_unsure => left(UNSURE_PACE),
             () if self.page.has_garbage() => page::QUIET,
+            // Input, visibility changes, timers, replies and closing unpark this thread.
+            // With the pixels retired, there is no expiry to poll for.
+            () if self.visibility == Visibility::Sleeping && self.page.finished_starting() => {
+                return thread::park();
+            }
             () => REST,
         });
     }
@@ -1028,8 +1086,7 @@ fn live(
             waker,
             view,
             resized: false,
-            shown: true,
-            hidden_since: None,
+            visibility: Visibility::Shown,
             started: Instant::now(),
             painted: false,
             resolved: Instant::now(),
@@ -1076,3 +1133,113 @@ const _: fn() = || {
     fn crosses_threads<T: Send + Sync>() {}
     crosses_threads::<Picture>();
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_saver_respects_quick_switches_and_live_settings() {
+        let start = Instant::now();
+        let keeping = Visibility::Keeping(start);
+        let end = start + KEPT;
+        assert_eq!(keeping.after_grace(start, true), keeping);
+        assert_eq!(Visibility::Shown.after_grace(end, true), Visibility::Shown);
+        assert_eq!(keeping.after_grace(end, false), Visibility::Hidden);
+        assert_eq!(keeping.after_grace(end, true), Visibility::Sleeping);
+        assert_eq!(
+            Visibility::Hidden.after_grace(end, true),
+            Visibility::Sleeping
+        );
+        assert_eq!(
+            Visibility::Sleeping.after_grace(end, false),
+            Visibility::Hidden
+        );
+    }
+
+    #[test]
+    #[ignore = "waits for the real hidden tab grace period"]
+    fn memory_saver_wakes_for_timer_and_restores_form() {
+        use crate::{
+            downloads::Downloads,
+            net::Net,
+            page::{Order, Orders},
+            settings::Store,
+            shelf::Shelves,
+            shields::Shields,
+        };
+        use blitz_traits::{net::NetWaker, shell::ColorScheme};
+
+        struct Window;
+        impl ShellProvider for Window {}
+        impl NetWaker for Window {
+            fn wake(&self, _: usize) {}
+        }
+
+        let _ = rustls_graviola::default_provider().install_default();
+        crate::tools::give_to_pages();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _inside = rt.enter();
+        let store = Arc::new(Store::open(None));
+        let net = Net::new(
+            rt.handle().clone(),
+            Arc::new(Window),
+            Arc::new(Shields::open(None, None)),
+            Arc::new(Downloads::new(Arc::clone(&store), false)),
+            None,
+        );
+        let (orders, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        let around = Surroundings {
+            net,
+            store,
+            shelves: Arc::new(Shelves::open(None)),
+            picker: Arc::default(),
+            fonts: FontContext::default(),
+            shell: Arc::new(Window),
+            orders: Orders(orders),
+            view: Viewport::new(800, 600, 1.0, ColorScheme::Light),
+            tab: 1,
+            turn: 1,
+        };
+        let url = Url::parse(&format!(
+            "data:text/html,<title>ready</title><input id='field'><script>
+            const field = document.getElementById('field');
+            document.addEventListener('visibilitychange', () => {{
+                if (document.hidden) {{
+                    field.value = 'draft';
+                    setTimeout(() => document.title = 'timer', {});
+                }} else {{
+                    setTimeout(() => document.title = field.value, 0);
+                }}
+            }});</script>",
+            KEPT.as_millis() + 3000
+        ))
+        .unwrap();
+        let loaded = rt.block_on(load(Request::get(url), None, around));
+        assert!(loaded.worked);
+        let remote = &loaded.remote;
+        let show = |shown| {
+            remote.shared.waiting.store(false, Ordering::SeqCst);
+            remote.line.send(ToPage::Shown(shown)).unwrap();
+            remote.shared.wake();
+        };
+        let mut wait_for = |wanted: &str, limit: Duration| {
+            let until = Instant::now() + limit;
+            while Instant::now() < until {
+                if let Ok((_, Order::Rename { title, .. })) = inbox.try_recv()
+                    && title == wanted
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("page failed to report {wanted}");
+        };
+        remote.set_memory_saver(true);
+        show(false);
+        wait_for("timer", KEPT + Duration::from_secs(10));
+        assert!(lock(&remote.shared.picture).parts.is_empty());
+        show(true);
+        wait_for("draft", Duration::from_secs(5));
+    }
+}

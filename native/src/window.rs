@@ -363,6 +363,7 @@ pub fn Window() -> Element {
                     }
                 }
                 tab.shown = turn;
+                loaded.remote.set_memory_saver(store.memory_saver());
                 tab.remote = Some(loaded.remote);
                 let at = tab.at;
                 tab.icon = loaded.icon.filter(|icon| may_show(icon, &loaded.url));
@@ -854,7 +855,11 @@ pub fn Window() -> Element {
                             }
                         }
                         Order::RefreshChrome => {
-                            let new = store_ref.settings().appearance.default_zoom;
+                            let settings = store_ref.settings();
+                            for remote in tabs.peek().iter().filter_map(|tab| tab.remote.as_ref()) {
+                                remote.set_memory_saver(settings.performance.memory_saver);
+                            }
+                            let new = settings.appearance.default_zoom;
                             if std::mem::replace(&mut usual_zoom, new) != new {
                                 zoom.set(new);
                                 pane::set_zoom(new);

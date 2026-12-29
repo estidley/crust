@@ -192,7 +192,7 @@ show their content.
       Reading mode, Find, Cast, Developer tools. *Claude*
 - [x] Settings that nothing reads are gray and say so: third-party cookies, Do Not
       Track, HTTPS-First and the blocker switch under Privacy (Shields has the working
-      ones), Memory Saver, preloading, worker threads, font size, "ask where to save",
+      ones), preloading, worker threads, font size, "ask where to save",
       all of Accessibility, background apps, graphics acceleration and
       notifications. *Claude*
 - [x] The extensions page says that extensions don't run yet. It keeps a list, and
@@ -412,6 +412,12 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [x] Hidden tabs draw nothing, get no animation frames, and run their timers once a
       second. *Claude*
 - [ ] Put idle tabs to sleep (Memory Saver). *Codex, `codex/idle-tab-sleep`*
+      After 20 seconds hidden, the page releases its decoded images and shares unused
+      allocation lists. When idle it waits for events instead of polling every two seconds.
+      Timers, messages and visibility changes still wake it. This keeps the document and
+      form state in memory. The Performance setting applies to open tabs and defaults to on.
+      Five focused browser tests and three image tests passed in debug builds. To exercise
+      the real grace period, run the ignored test `memory_saver_wakes_for_timer_and_restores_form`.
 - [ ] A GitHub page in as little memory as Chrome: 229 MB against 224.
 
 #### Phase 6: What websites expect

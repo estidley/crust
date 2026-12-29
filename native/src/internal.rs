@@ -371,6 +371,11 @@ async fn apply_action(
             store.set_notice("Deleted browsing history, cookies and what sites saved.");
         }
 
+        "performance_save" => {
+            store.update_settings(|s| s.performance.memory_saver = is_on("memory_saver"));
+            store.set_notice("Performance settings saved.");
+        }
+
         // ---- Appearance ----
         "appearance_save" => {
             let zoom = get("default_zoom").parse::<u16>().unwrap_or(100);
@@ -1226,14 +1231,14 @@ fn render_settings(
           <input type="hidden" name="ret" value="crust:settings#performance">
           <div class="row">
             <div>
-              <strong>Memory Saver</strong> <span class="pill">Not working yet</span>
-              <div class="muted">Frees memory from inactive tabs and idle Web Workers</div>
+              <strong>Memory Saver</strong>
+              <div class="muted">Put idle tabs to sleep after 20 seconds in the background</div>
               <details style="margin-top:4px">
                 <summary>Learn about Memory Saver</summary>
-                <p class="muted">When enabled, Crust triggers garbage collection on idle Web Workers and trims unused buffers so active tabs and your system stay responsive.</p>
+                <p class="muted">Crust releases decoded images and lets quiet tabs sleep until they have work to do. Pages stay open, so you keep your place and any text you entered. Images may take a moment to reappear. Background tasks can still run.</p>
               </details>
             </div>
-            <input type="checkbox" name="memory_saver" disabled value="1" {mem_saver}>
+            <input type="checkbox" aria-label="Memory Saver" name="memory_saver" value="1" {mem_saver}>
           </div>
           <div class="row">
             <div><strong>Preload pages for faster browsing</strong> <span class="pill">Not working yet</span><div class="muted">Off by default for privacy</div></div>
@@ -1243,6 +1248,7 @@ fn render_settings(
             <div><strong>Multi-core worker concurrency</strong> <span class="pill">Not working yet</span><div class="muted">Use up to {cores} CPU cores detected on this computer</div></div>
             <input type="number" name="worker_threads" disabled min="1" max="{cores}" value="{worker_threads}" style="width:76px">
           </div>
+          <div style="margin-top:10px"><button class="btn primary" type="submit">Save performance settings</button></div>
         </form>
       </div>
     </section>
@@ -1930,6 +1936,18 @@ mod tests {
 
             let tok = csrf_token();
             let act = |q: &str| Url::parse(&format!("crust:action?csrf={tok}&{q}")).unwrap();
+
+            let before = store.settings().performance;
+            for (field, enabled) in [("", false), ("&memory_saver=1", true)] {
+                let url = act(&format!("op=performance_save{field}&ret=crust:settings%23performance"));
+                let reply = handle(&url, &store, &shelves, &shields, 0).await;
+                assert!(reply.chrome_changed);
+                assert_eq!(store.memory_saver(), enabled);
+                assert_eq!(Store::open(Some(&dir)).memory_saver(), enabled);
+                let saved = store.settings().performance;
+                assert_eq!(saved.worker_threads, before.worker_threads);
+                assert_eq!(saved.preload_pages, before.preload_pages);
+            }
 
             // Unauthenticated action without CSRF token must be blocked with zero state change.
             let forged = handle(

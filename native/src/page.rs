@@ -712,6 +712,10 @@ impl Page {
         self.busy_until.is_some()
     }
 
+    pub fn finished_starting(&self) -> bool {
+        !self.is_starting
+    }
+
     /// Its scripts can arrive before it's polled for the first time.
     pub fn wake_with(&self, waker: &Waker) {
         self.mailbox.wake_with(waker);

@@ -864,6 +864,10 @@ impl Store {
         self.lock().settings.clone()
     }
 
+    pub fn memory_saver(&self) -> bool {
+        self.lock().settings.performance.memory_saver
+    }
+
     pub fn profiles(&self) -> ProfilesData {
         self.lock().profiles.clone()
     }

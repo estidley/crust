@@ -33,6 +33,8 @@ const HIDDEN_PACE: Duration = Duration::from_secs(1);
 pub(crate) struct TimerQueue {
     next_id: u64,
     timers: Vec<Timer>,
+    /// Earliest runnable deadline, accounting for hidden frames and throttling.
+    next: Option<Timestamp>,
     /// While the page is hidden, when delayed timers may run next.
     hidden: Option<Timestamp>,
     /// The timers that were taken last and may still be canceled.
@@ -51,19 +53,28 @@ impl TimerQueue {
     ) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
-        self.timers.push(Timer {
+        let timer = Timer {
             id,
             deadline: now + delay,
             kind,
             interval,
             callback,
             args,
-        });
+        };
+        if let Some(due) = self.due(&timer) {
+            self.next = Some(self.next.map_or(due, |next| next.min(due)));
+        }
+        self.timers.push(timer);
         id
     }
 
     pub fn remove(&mut self, id: u64) {
-        self.timers.retain(|timer| timer.id != id);
+        if let Some(index) = self.timers.iter().position(|timer| timer.id == id) {
+            let removed = self.timers.remove(index);
+            if self.next.is_some() && self.due(&removed) == self.next {
+                self.refresh_deadline();
+            }
+        }
         self.taken.retain(|taken| *taken != id);
     }
 
@@ -75,6 +86,7 @@ impl TimerQueue {
 
     pub fn set_hidden(&mut self, hidden: bool, now: Timestamp) {
         self.hidden = hidden.then_some(now);
+        self.refresh_deadline();
     }
 
     /// When a timer runs, if the page stays as it is.
@@ -88,12 +100,19 @@ impl TimerQueue {
 
     /// The deadline of the timer which is due soonest (if any)
     pub fn next_deadline(&self) -> Option<Timestamp> {
-        self.timers.iter().filter_map(|timer| self.due(timer)).min()
+        self.next
+    }
+
+    fn refresh_deadline(&mut self) {
+        self.next = self.timers.iter().filter_map(|timer| self.due(timer)).min();
     }
 
     /// Remove and return all timers that are due at `now`, soonest first.
     /// Interval timers are rescheduled.
     pub fn take_due(&mut self, now: Timestamp) -> Vec<Timer> {
+        if self.next.is_none_or(|deadline| now < deadline) {
+            return Vec::new();
+        }
         let mut due: Vec<Timer> = Vec::new();
         let mut idx = 0;
         while idx < self.timers.len() {
@@ -123,7 +142,68 @@ impl TimerQueue {
             }
         }
 
+        self.refresh_deadline();
         due.sort_by_key(|timer| timer.deadline);
         due
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(queue: &mut TimerQueue, kind: TimerKind, ms: u64, repeat: bool) -> u64 {
+        let delay = Duration::from_millis(ms);
+        queue.add(
+            Timestamp::ZERO,
+            kind,
+            delay,
+            repeat.then_some(delay),
+            JsObject::with_null_proto(),
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn earliest_timer_can_change_before_it_fires() {
+        let mut queue = TimerQueue::default();
+        let start = Timestamp::ZERO;
+        let later = add(&mut queue, TimerKind::Delay, 20, false);
+        let first = add(&mut queue, TimerKind::Delay, 5, false);
+        assert_eq!(
+            queue.next_deadline(),
+            Some(start + Duration::from_millis(5))
+        );
+        assert!(queue.take_due(start).is_empty());
+        queue.remove(first);
+        let deadline = start + Duration::from_millis(20);
+        assert_eq!(queue.next_deadline(), Some(deadline));
+        assert_eq!(queue.take_due(deadline)[0].id, later);
+        assert_eq!(queue.next_deadline(), None);
+    }
+
+    #[test]
+    fn hidden_interval_yields_to_tasks_and_frames_resume_when_shown() {
+        let mut queue = TimerQueue::default();
+        let start = Timestamp::ZERO;
+        let frame = add(&mut queue, TimerKind::Frame, 1, false);
+        queue.set_hidden(true, start);
+        assert_eq!(queue.next_deadline(), None);
+        let interval = add(&mut queue, TimerKind::Delay, 5, true);
+        let now = start + Duration::from_millis(5);
+        assert_eq!(queue.take_due(now)[0].id, interval);
+        assert_eq!(queue.next_deadline(), Some(now + HIDDEN_PACE));
+        let task = add(&mut queue, TimerKind::Task, 6, false);
+        assert_eq!(queue.take_due(start + Duration::from_millis(6))[0].id, task);
+        assert_eq!(queue.next_deadline(), Some(now + HIDDEN_PACE));
+        queue.remove(interval);
+        assert_eq!(queue.next_deadline(), None);
+        queue.set_hidden(false, now + HIDDEN_PACE);
+        assert_eq!(
+            queue.next_deadline(),
+            Some(start + Duration::from_millis(1))
+        );
+        assert_eq!(queue.take_due(now + HIDDEN_PACE)[0].id, frame);
+        assert_eq!(queue.next_deadline(), None);
     }
 }

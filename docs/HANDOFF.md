@@ -457,6 +457,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [ ] Trace longer playback with CRUST_MEDIA_TRACE. The lesson paused after 38.18 s with no native error event. See tools/compare/LIVE.md. Playback remains unresolved. *Codex, `codex/playback-trace`*
 - [ ] Send streamed fetch chunks as Uint8Arrays without converting through text. Two stream tests passed. The Python lesson still paused after 39 s. See tools/compare/LIVE.md. *Codex, `codex/binary-fetch`*
 - [ ] Release discarded syntax trees gradually on continuously busy pages and workers. Two focused tests passed. One YouTube pair averaged 1,353 vs 1,062 MiB over four playback samples. See tools/compare/LIVE.md for limits. *Codex, `codex/busy-script-cleanup`*
+- [ ] Trim buffered video when tabs move to the background and restore normal buffering on return. *Codex, `codex/background-video`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

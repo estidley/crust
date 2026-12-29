@@ -842,6 +842,7 @@ pub(crate) fn element_at(object: &JsObject, index: u32) -> Option<JsValue> {
 }
 
 /// Writes a number the short way. `false` means that the general way has to do it.
+#[inline]
 pub(crate) fn set_number_at(object: &JsObject, index: u32, value: &JsValue) -> bool {
     if !value.is_number() {
         return false;

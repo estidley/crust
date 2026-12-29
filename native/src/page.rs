@@ -3763,6 +3763,42 @@ mod tests {
     }
 
     #[test]
+    fn integer_stores_switch_receivers_and_preserve_setters() {
+        let result = answer(
+            r#"(() => {
+                'use strict';
+                const bytes = new Uint8Array(4);
+                const dense = [0, 0, 0, 0];
+                let calls = 0, last = 0;
+                const proxy = new Proxy({}, {
+                    set(o, k, v) { calls++; last = v; o[k] = v; return true; }
+                });
+                const targets = [bytes, dense, proxy];
+                for (let i = 0; i < 30000; i++) {
+                    const target = targets[i % 3];
+                    target[(i & 3) - 1] = i + 1;
+                }
+                if (calls !== 10000 || last !== 30000 || proxy[-1] !== 29997) return 'proxy';
+                if (dense[-1] !== 29993 || dense[0] !== 29990 || dense[2] !== 29996) return 'dense';
+                if (bytes[0] !== (29998 & 255) || bytes[2] !== (29992 & 255)) return 'bytes';
+                const frozen = Object.freeze([0]);
+                let stopped = -1;
+                try {
+                    for (let i = 0; i < 20000; i++) {
+                        const target = i === 19000 ? frozen : bytes;
+                        stopped = i;
+                        target[0] = i;
+                    }
+                } catch (e) {
+                    if (e instanceof TypeError && stopped === 19000) return 'ok';
+                }
+                return 'exception';
+            })()"#,
+        );
+        assert_eq!(result.split('"').nth(1), Some("ok"), "{result}");
+    }
+
+    #[test]
     fn typed_array_loops_keep_numeric_conversions_and_bounds() {
         let result = answer(
             r#"(() => {

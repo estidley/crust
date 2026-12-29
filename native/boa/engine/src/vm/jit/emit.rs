@@ -588,6 +588,45 @@ impl Emitter<'_, '_> {
         self.builder.switch_to_block(next);
     }
 
+    /// Pass integer operands directly, spilling them only if the write needs the VM.
+    /// No array or buffer address survives the call.
+    fn integer_store(
+        &mut self,
+        values: &Values,
+        state: &State,
+        pc: u32,
+        instruction: &Instruction,
+    ) -> Done<bool> {
+        let Instruction::SetPropertyByValue { value, key, receiver, object } = *instruction else {
+            return Ok(false);
+        };
+        let (object, key, value) = (register(object), register(key), register(value));
+        let key_kind = state.kinds[key as usize];
+        let value_kind = state.kinds[value as usize];
+        if register(receiver) != object || state.kinds[object as usize] != Kind::Any
+            || !key_kind.is_int() || !value_kind.is_int()
+        {
+            return Ok(false);
+        }
+
+        let object = self.place(values, object);
+        let key = self.current(values, key, key_kind).ok_or(Refused)?;
+        let value = self.current(values, value, value_kind).ok_or(Refused)?;
+        let args = [(I64, object), (I32, key), (I32, value)];
+        let written = self.call(run::write_integer as *const (), &args, Some(I32)).ok_or(Refused)?;
+        let next = self.builder.create_block();
+        let fallback = self.builder.create_block();
+        self.builder.ins().brif(written, next, &[], fallback, &[]);
+
+        self.builder.switch_to_block(fallback);
+        // Only the fallback stores the operands, so those stores cannot be assumed
+        // at the join. The VM may move the stack, which updates values.base.
+        self.step(values, &mut state.clone(), &mut Vec::new(), pc, instruction)?;
+        self.builder.ins().jump(next, &[]);
+        self.builder.switch_to_block(next);
+        Ok(true)
+    }
+
     /// Runs the interpreter's code for an instruction.
     fn step(
         &mut self,
@@ -667,6 +706,7 @@ impl Emitter<'_, '_> {
                 Way::Leave => {
                     return self.leave(values, &state, &pushed, pc, Cause::Expected, None);
                 }
+                Way::Step if pushed.is_empty() && self.integer_store(values, &state, pc, &instruction)? => {}
                 Way::Step => {
                     let base = self.step(values, &mut state, &mut pushed, pc, &instruction)?;
                     if let Some(target) = plan::target(&instruction) {

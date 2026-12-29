@@ -409,15 +409,27 @@ pub(super) extern "C" fn set_element(context: &mut Context, registers: u64, at: 
 
 fn write_element(value: usize, key: usize, object: usize, context: &Context) -> Option<()> {
     let index = u32::try_from(context.vm.get_register(key).as_i32()?).ok()?;
-    let object = context.vm.get_register(object).object_ref()?;
+    let object = context.vm.get_register(object);
     let value = context.vm.get_register(value);
-    let written = if object.is_array() {
+    write_index(object, index, value).then_some(())
+}
+
+/// A miss has no side effects. The caller can still execute the original instruction.
+pub(super) extern "C" fn write_integer(object: &JsValue, key: i32, value: i32) -> u32 {
+    u32::from(key >= 0 && write_index(object, key as u32, &JsValue::from(value)))
+}
+
+#[inline]
+fn write_index(object: &JsValue, index: u32, value: &JsValue) -> bool {
+    let Some(object) = object.object_ref() else {
+        return false;
+    };
+    if object.is_array() {
         let mut object = object.borrow_mut();
         object.extensible && object.properties_mut().set_dense_property(index, value)
     } else {
         set_number_at(&object, index, value)
-    };
-    written.then_some(())
+    }
 }
 
 fn stopped(context: &mut Context, record: CompletionRecord) -> u64 {

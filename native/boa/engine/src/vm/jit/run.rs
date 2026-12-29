@@ -534,6 +534,10 @@ pub(super) extern "C" fn discard(value: u64) {
     drop(owned(value));
 }
 
+pub(super) extern "C" fn truthy(value: &JsValue) -> u32 {
+    u32::from(value.to_boolean())
+}
+
 /// Writes a value and its reference to a register.
 pub(super) extern "C" fn store(register: &mut JsValue, value: u64) {
     *register = owned(value);

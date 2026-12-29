@@ -1503,6 +1503,27 @@ mod tests {
     }
 
     #[test]
+    fn loop_conditions_keep_operands_and_skip_side_effects() {
+        let result = answer(
+            r#"(() => {
+                const list = [0, -0, NaN, null, undefined, false, '', 0n, 1, -256, 0.5,
+                    Infinity, true, 'yes', 1n, {}, Symbol(), document.all];
+                const flags = new Uint8Array([0, 255, 1, 0]);
+                let and = 0, or = 0, missing = 0, wrong = 0;
+                for (let i = 0; i < 18000; i++) {
+                    const value = list[i % 18];
+                    const a = value && ++and;
+                    const b = value || ++or;
+                    if (!Object.is(i % 18 >= 8 && i % 18 < 17 ? b : a, value)) wrong++;
+                    if (!flags[i % 4]) missing++;
+                }
+                return [and, or, missing, wrong].join();
+            })()"#,
+        );
+        assert!(result.contains("9000,9000,9000,0"), "{result}");
+    }
+
+    #[test]
     fn loops_go_on_while_their_machine_code_is_written() {
         let mut script = empty_page();
         // What the loops work with changes while the code for them is on its way, and after.

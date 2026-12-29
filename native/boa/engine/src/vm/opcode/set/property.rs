@@ -263,7 +263,7 @@ impl SetPropertyByValue {
                 && receiver
                     .as_object()
                     .is_some_and(|receiver| JsObject::equals(&receiver, &object))
-                && set_number_at(&object, index.get(), &value, context)
+                && set_number_at(&object, index.get(), &value)
             {
                 return Ok(());
             }

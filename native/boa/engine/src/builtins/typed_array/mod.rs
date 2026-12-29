@@ -14,7 +14,9 @@
 
 use crate::{
     Context, JsArgs, JsResult, JsString,
-    builtins::{BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject},
+    builtins::{
+        BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, number::f64_to_int32,
+    },
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
@@ -509,45 +511,51 @@ impl TypedArrayKind {
         context: &mut Context,
     ) -> JsResult<TypedArrayElement> {
         match self {
-            TypedArrayKind::Int8 => value.to_int8(context).map(TypedArrayElement::Int8),
-            TypedArrayKind::Uint8 => value.to_uint8(context).map(TypedArrayElement::Uint8),
-            TypedArrayKind::Uint8Clamped => value
-                .to_uint8_clamp(context)
-                .map(|u| TypedArrayElement::Uint8Clamped(ClampedU8(u))),
-            TypedArrayKind::Int16 => value.to_int16(context).map(TypedArrayElement::Int16),
-            TypedArrayKind::Uint16 => value.to_uint16(context).map(TypedArrayElement::Uint16),
-            TypedArrayKind::Int32 => value.to_i32(context).map(TypedArrayElement::Int32),
-            TypedArrayKind::Uint32 => value.to_u32(context).map(TypedArrayElement::Uint32),
             TypedArrayKind::BigInt64 => {
                 value.to_big_int64(context).map(TypedArrayElement::BigInt64)
             }
             TypedArrayKind::BigUint64 => value
                 .to_big_uint64(context)
                 .map(TypedArrayElement::BigUint64),
-            #[cfg(feature = "float16")]
-            TypedArrayKind::Float16 => value
-                .to_f16(context)
-                .map(|f| TypedArrayElement::Float16(Float16(f))),
-            TypedArrayKind::Float32 => value
-                .to_number(context)
-                .map(|f| TypedArrayElement::Float32(f as f32)),
-            TypedArrayKind::Float64 => value.to_number(context).map(TypedArrayElement::Float64),
+            _ => match self.get_number_element(value) {
+                Some(element) => Ok(element),
+                None => value.to_number(context).map(|n| self.to_element_f64(n)),
+            },
         }
+    }
+
+    /// Converts an already numeric value without running JavaScript.
+    pub(crate) fn get_number_element(self, value: &JsValue) -> Option<TypedArrayElement> {
+        if self.content_type() == ContentType::BigInt {
+            return None;
+        }
+        let integer = value.as_i32();
+        let number = match integer {
+            Some(n) => f64::from(n),
+            None => value.as_number()?,
+        };
+        Some(self.to_number_element(number, integer))
     }
 
     /// Convert `value` into the typed array element corresponding to this `TypedArrayKind`,
     /// assuming the `ContentType` of this kind is `Number`.
     pub(crate) fn to_element_f64(self, value: f64) -> TypedArrayElement {
+        self.to_number_element(value, None)
+    }
+
+    fn to_number_element(self, value: f64, integer: Option<i32>) -> TypedArrayElement {
+        // The low bits of ToInt32 also give the wrapping 8-bit and 16-bit conversions.
+        let int = || integer.unwrap_or_else(|| f64_to_int32(value));
         match self {
-            TypedArrayKind::Int8 => TypedArrayElement::Int8(value as i8),
-            TypedArrayKind::Uint8 => TypedArrayElement::Uint8(value as u8),
+            TypedArrayKind::Int8 => TypedArrayElement::Int8(int() as i8),
+            TypedArrayKind::Uint8 => TypedArrayElement::Uint8(int() as u8),
             TypedArrayKind::Uint8Clamped => {
-                TypedArrayElement::Uint8Clamped(ClampedU8(value.clamp(0.0, 255.0).round() as u8))
+                TypedArrayElement::Uint8Clamped(ClampedU8(value.round_ties_even() as u8))
             }
-            TypedArrayKind::Int16 => TypedArrayElement::Int16(value as i16),
-            TypedArrayKind::Uint16 => TypedArrayElement::Uint16(value as u16),
-            TypedArrayKind::Int32 => TypedArrayElement::Int32(value as i32),
-            TypedArrayKind::Uint32 => TypedArrayElement::Uint32(value as u32),
+            TypedArrayKind::Int16 => TypedArrayElement::Int16(int() as i16),
+            TypedArrayKind::Uint16 => TypedArrayElement::Uint16(int() as u16),
+            TypedArrayKind::Int32 => TypedArrayElement::Int32(int()),
+            TypedArrayKind::Uint32 => TypedArrayElement::Uint32(int() as u32),
             #[cfg(feature = "float16")]
             TypedArrayKind::Float16 => {
                 TypedArrayElement::Float16(Float16(float16::f16::from_f64(value)))

@@ -413,6 +413,12 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       1,818 ms before, 1,496 and 1,502 ms after. All checksums matched. Window opening
       was 86 and 90 ms before, 316 and 88 ms after. Private memory after the test was
       246 and 246 MiB before, 288 and 245 MiB after. No general startup or memory claim.
+- [ ] Speed up typed array reads and writes. *Codex, `codex/typed-array-access`*
+      Borrow the values used by a compiled store, check the current view bounds and
+      use direct integer loads and stores on private buffers. Shared access stays atomic.
+      Narrow integers wrap even outside i64 range, including in DataView. The browser test
+      `typed_array_loops_keep_numeric_conversions_and_bounds` covers these conversions,
+      changes to buffer size, detachment and clamping.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

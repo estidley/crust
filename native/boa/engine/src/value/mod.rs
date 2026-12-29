@@ -4,7 +4,7 @@
 
 use num_bigint::BigInt;
 use num_integer::Integer;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::ToPrimitive;
 use std::{
     marker::PhantomData,
     mem::ManuallyDrop,
@@ -1172,26 +1172,8 @@ impl JsValue {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-toint8
     pub fn to_int8(&self, context: &mut Context) -> JsResult<i8> {
-        // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int8bit be int modulo 2^8.
-        let int_8_bit = int % 2i64.pow(8);
-
-        // 5. If int8bit ≥ 2^7, return 𝔽(int8bit - 2^8); otherwise return 𝔽(int8bit).
-        if int_8_bit >= 2i64.pow(7) {
-            Ok((int_8_bit - 2i64.pow(8)) as i8)
-        } else {
-            Ok(int_8_bit as i8)
-        }
+        // ToInt32 already truncates and wraps, even beyond the range of i64.
+        Ok(self.to_i32(context)? as i8)
     }
 
     /// `7.1.11 ToUint8 ( argument )`
@@ -1201,22 +1183,8 @@ impl JsValue {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-touint8
     pub fn to_uint8(&self, context: &mut Context) -> JsResult<u8> {
-        // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int8bit be int modulo 2^8.
-        let int_8_bit = int % 2i64.pow(8);
-
-        // 5. Return 𝔽(int8bit).
-        Ok(int_8_bit as u8)
+        // ToInt32 already truncates and wraps, even beyond the range of i64.
+        Ok(self.to_i32(context)? as u8)
     }
 
     /// `7.1.12 ToUint8Clamp ( argument )`
@@ -1273,26 +1241,8 @@ impl JsValue {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-toint16
     pub fn to_int16(&self, context: &mut Context) -> JsResult<i16> {
-        // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int16bit be int modulo 2^16.
-        let int_16_bit = int % 2i64.pow(16);
-
-        // 5. If int16bit ≥ 2^15, return 𝔽(int16bit - 2^16); otherwise return 𝔽(int16bit).
-        if int_16_bit >= 2i64.pow(15) {
-            Ok((int_16_bit - 2i64.pow(16)) as i16)
-        } else {
-            Ok(int_16_bit as i16)
-        }
+        // ToInt32 already truncates and wraps, even beyond the range of i64.
+        Ok(self.to_i32(context)? as i16)
     }
 
     /// `7.1.9 ToUint16 ( argument )`
@@ -1302,22 +1252,8 @@ impl JsValue {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-touint16
     pub fn to_uint16(&self, context: &mut Context) -> JsResult<u16> {
-        // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int16bit be int modulo 2^16.
-        let int_16_bit = int % 2i64.pow(16);
-
-        // 5. Return 𝔽(int16bit).
-        Ok(int_16_bit as u16)
+        // ToInt32 already truncates and wraps, even beyond the range of i64.
+        Ok(self.to_i32(context)? as u16)
     }
 
     /// `7.1.15 ToBigInt64 ( argument )`

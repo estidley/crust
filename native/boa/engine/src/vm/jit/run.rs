@@ -407,15 +407,15 @@ pub(super) extern "C" fn set_element(context: &mut Context, registers: u64, at: 
     step(context, at, count)
 }
 
-fn write_element(value: usize, key: usize, object: usize, context: &mut Context) -> Option<()> {
+fn write_element(value: usize, key: usize, object: usize, context: &Context) -> Option<()> {
     let index = u32::try_from(context.vm.get_register(key).as_i32()?).ok()?;
-    let object = context.vm.get_register(object).as_object()?;
-    let value = context.vm.get_register(value).clone();
+    let object = context.vm.get_register(object).object_ref()?;
+    let value = context.vm.get_register(value);
     let written = if object.is_array() {
         let mut object = object.borrow_mut();
-        object.extensible && object.properties_mut().set_dense_property(index, &value)
+        object.extensible && object.properties_mut().set_dense_property(index, value)
     } else {
-        set_number_at(&object, index, &value, context)
+        set_number_at(&object, index, value)
     };
     written.then_some(())
 }

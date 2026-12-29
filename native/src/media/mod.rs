@@ -53,6 +53,22 @@ const LINGER: Duration = Duration::from_secs(1);
 const FOR_A_FRAME: Duration = Duration::from_millis(100);
 const BETWEEN_FRAMES: Duration = Duration::from_millis(4);
 
+/// Optional diagnostics use a monotonic clock and numeric player IDs only.
+/// Avoid panicking across Windows callbacks if the log pipe closes.
+static TRACE_START: LazyLock<Option<Instant>> =
+    LazyLock::new(|| std::env::var_os("CRUST_MEDIA_TRACE").map(|_| Instant::now()));
+
+fn trace(player: u64, detail: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    if let Some(start) = *TRACE_START {
+        let ms = start.elapsed().as_millis();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "media {ms}ms player={player} {detail}"
+        );
+    }
+}
+
 /// The events of pages, by the numbers that Windows gives them.
 const EVENTS: [&str; 22] = [
     "loadstart",
@@ -227,7 +243,7 @@ struct Ear {
 }
 
 impl mf::IMFMediaEngineNotify_Impl for Ear_Impl {
-    fn EventNotify(&self, event: u32, _: usize, _: u32) -> Result<()> {
+    fn EventNotify(&self, event: u32, first: usize, second: u32) -> Result<()> {
         let name = (event as usize).checked_sub(1);
         let name = name.and_then(|at| EVENTS.get(at)).copied().unwrap_or("");
         if !matches!(name, "timeupdate" | "progress" | "suspend") {
@@ -239,6 +255,17 @@ impl mf::IMFMediaEngineNotify_Impl for Ear_Impl {
         }
         if !name.is_empty() {
             let turn = self.turn.load(Ordering::Relaxed);
+            if TRACE_START.is_some() {
+                let total = self.shared.frames.load(Ordering::Relaxed);
+                let dropped = self.shared.dropped.load(Ordering::Relaxed);
+                trace(
+                    self.id,
+                    format_args!("turn={turn} {name} total={total} estimated_drops={dropped}"),
+                );
+                if name == "error" {
+                    trace(self.id, format_args!("code={first} extended={second:#x}"));
+                }
+            }
             let message = json!({ "media": self.id, "event": name, "turn": turn });
             self.postman.say(message);
         }

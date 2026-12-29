@@ -79,6 +79,7 @@ struct Opened {
 
 impl Opened {
     fn say(&self, what: &str) {
+        super::trace(self.player, format_args!("turn={} {what}", self.turn));
         let news = json!({ "media": self.player, "turn": self.turn, "source": what });
         self.postman.say(news);
     }
@@ -108,6 +109,9 @@ struct Filled {
 
 impl Filled {
     fn say(&self, what: &str) {
+        if matches!(what, "updateend" | "abort" | "error") {
+            super::trace(self.player, format_args!("buffer={} {what}", self.number));
+        }
         let news = json!({ "media": self.player, "buffer": self.number, "event": what });
         self.postman.say(news);
     }
@@ -122,7 +126,8 @@ impl mf::IMFSourceBufferNotify_Impl for Filled_Impl {
         self.say("abort");
     }
 
-    fn OnError(&self, _: HRESULT) {
+    fn OnError(&self, code: HRESULT) {
+        super::trace(self.player, format_args!("buffer={} {code:?}", self.number));
         self.say("error");
     }
 

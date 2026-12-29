@@ -31,3 +31,27 @@ The title and channel appeared at 11 s in Crust and 4 s in Chrome. Both showed m
 2. Inspect OpenStreetMap tile requests and painting. Page controls alone were a false indication of readiness.
 3. Check why the Allrecipes page waited on a script and cookie prompt. Investigate BBC and GitHub layout differences separately from first paint.
 4. Record website challenges separately from timings. A failed page can consume less memory simply because its content never loaded.
+
+## Longer playback trace
+
+Set CRUST_MEDIA_TRACE=1 and redirect standard error to a local file. Filter for lines beginning with
+`media `. Times are milliseconds from the first traced media activity in this process. Player IDs
+distinguish elements and turn numbers distinguish loads. The frame total includes estimated skipped
+intervals. It counts the native frame pipeline, not final screen presentation. The trace excludes
+addresses and media bytes. Other standard error output may contain site details.
+
+A single release run on the preview with tracing added opened the Python lesson above in a fresh
+profile. Play was clicked at 12.028 s from launch. The last screenshot at 140 s still showed the
+player error. Private memory sampled every 10 s from 20 through 140 s ranged from 1340 to 1370 MiB.
+
+|Seconds from native playing event|Observation|
+|---:|---|
+|0|Player 2, turn 4, frame total 1|
+|8.416, 16.290, 20.239|Stalled events while the frame count continued advancing|
+|16.860|Last source buffer updateend, 21.321 s before pause|
+|38.181|Pause at frame total 1147, zero estimated drops|
+
+No native engine or buffer error event was logged. There were no more media events through the end
+of observation. The sustained rate before the pause was about 30 frames per second. This trace cannot
+tell why buffer updates stopped, whether a request failed, or what initiated the pause. Check the
+request lifecycle before changing the decoder. Keep site checks intact.

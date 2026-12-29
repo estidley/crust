@@ -407,6 +407,12 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       Default sort and toSorted work on the exact bytes of ordinary integer, BigInt,
       Float32 and Float64 views. Comparators and shared buffers use the general code.
       The focused typed array and regular array sorting tests passed in a debug build.
+      On stress suite page 06, the combined preview before and after this change ran in
+      opposite orders in two pairs with fresh profiles. The 600,000 integer fill and sort
+      took 418 and 442 ms before, 202 and 206 ms after. The full page took 1,666 and
+      1,818 ms before, 1,496 and 1,502 ms after. All checksums matched. Window opening
+      was 86 and 90 ms before, 316 and 88 ms after. Private memory after the test was
+      246 and 246 MiB before, 288 and 245 MiB after. No general startup or memory claim.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

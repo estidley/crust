@@ -9,6 +9,7 @@
     /** Sounds go on even if the page has forgotten about them. */
     const playing = new Set();
     let lastFilm = 0;
+    let compactVideo = false;
     // `source.js` fills these in.
     let sourceAt = () => null;
     let openFilm = () => false;
@@ -28,6 +29,7 @@
             films.set(element, known);
             filmNumbers.set(number, new WeakRef(element));
             if (player) {
+                if (compactVideo && element.localName === "video") film.act(player, "compact", true);
                 film.set(player, "loop", element.hasAttribute("loop"));
                 if (element.hasAttribute("muted")) {
                     known.hushed.add("volumechange");

@@ -99,3 +99,30 @@ behavior can differ, and the samples are from one run per build. This does not m
 of the syntax trees directly. The new run played for 39.049 s, adding 1172 native frames with
 zero estimated drops. The player error persisted through the final screenshot at 140 s.
 No speed or playback reliability improvement is established.
+
+## Background video and Memory Saver
+
+The background-video branch starts trimming when a tab becomes hidden with Memory Saver on.
+This is separate from the 20 second grace period for images. Returning to the tab or turning
+off Memory Saver restores the normal buffering policy. Closing the tab shuts down its players.
+
+- For files served with HTTP 206 and Content-Range, Crust keeps the current 256 KiB block and
+  up to eight ahead. Whole files and sources without proven range support keep their normal
+  behavior. The limit applies to Crust's range cache, excluding decoder memory and other data.
+- For open, finite MediaSource video, the browser requests removal of played material at roughly
+  ten second intervals, leaving a ten second margin for decoding. A paused player can also drop
+  material beyond fifteen seconds ahead once per hidden visit. A site may append again. A playing
+  video retains the forward buffer for uninterrupted sound. Explicit live ranges, infinite
+  durations, ended sources and audio-only elements are excluded. Sites must provide discarded
+  data again for a long seek or continued playback beyond a trimmed range.
+
+The local Windows test loaded a muted 70 second fragmented H.264 video, sought to 30 s and hid
+the tab. The range narrowed to 20-45 s. On return, the page appended the remaining video,
+reported a buffered end beyond 65 s and played past 31 s. The site saw only its own two updates.
+This checks playback and buffer ranges, not process RAM, network savings or YouTube compatibility.
+Three other checks covered range retention, whole-file reads and Memory Saver transitions.
+
+To reproduce the ignored integration test, set CRUST_TEST_FMP4 to the absolute path of a local
+70 second H.264 fragmented MP4 with one keyframe per second. The test used a silent blue frame
+at 160 by 90, five frames per second, baseline profile, empty_moov and frag_keyframe.
+From native run `cargo test --locked --offline -j 1 --bin crust-native -- background_video_trims_and_resumes --ignored --test-threads=1`.

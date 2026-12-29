@@ -210,6 +210,7 @@ pub struct State {
     whole: bool,
     /// The page hands it over in pieces.
     in_pieces: bool,
+    compact: bool,
     pub frame: Option<Arc<Pixels>>,
     pub poster: Option<Arc<Pixels>>,
 }
@@ -220,7 +221,9 @@ impl Shared {
     }
 
     fn give(&self, feed: Arc<Feed>) {
-        self.lock().next = Some(feed);
+        let mut state = self.lock();
+        feed.compact(state.compact);
+        state.next = Some(feed);
         self.news.notify_all();
     }
 
@@ -868,6 +871,14 @@ fn act(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
                 done
             }
             "pause" => player.engine.Pause(),
+            "compact" => {
+                let mut state = player.shared.lock();
+                state.compact = arguments.get_or_undefined(2).to_boolean();
+                for feed in state.next.iter().chain(state.now.iter()) {
+                    feed.compact(state.compact);
+                }
+                Ok(())
+            }
             // The page wants none of this anymore.
             "leave" => {
                 let feeds = {

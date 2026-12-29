@@ -629,6 +629,7 @@ struct Runner {
     /// The page has another size, and its scripts don't know yet.
     resized: bool,
     visibility: Visibility,
+    compact_video: bool,
     started: Instant,
     painted: bool,
     resolved: Instant,
@@ -669,6 +670,11 @@ impl Runner {
         let mut busy = !heard.is_empty();
         for message in heard {
             self.hear(message);
+        }
+        let compact = !self.visibility.shown() && self.shared.memory_saver.load(Ordering::SeqCst);
+        if compact != self.compact_video {
+            self.compact_video = compact;
+            self.page.set_compact_video(compact);
         }
         // Timers and answers come after the scripts that are there, like when a page loads at once.
         let first = self.page.run_first_scripts();
@@ -1087,6 +1093,7 @@ fn live(
             view,
             resized: false,
             visibility: Visibility::Shown,
+            compact_video: false,
             started: Instant::now(),
             painted: false,
             resolved: Instant::now(),
@@ -1160,6 +1167,87 @@ mod tests {
     #[test]
     #[ignore = "waits for the real hidden tab grace period"]
     fn memory_saver_wakes_for_timer_and_restores_form() {
+        let url = Url::parse(&format!(
+            "data:text/html,<title>ready</title><input id='field'><script>
+            const field = document.getElementById('field');
+            document.addEventListener('visibilitychange', () => {{
+                if (document.hidden) {{
+                    field.value = 'draft';
+                    setTimeout(() => document.title = 'timer', {});
+                }} else {{
+                    setTimeout(() => document.title = field.value, 0);
+                }}
+            }});</script>",
+            KEPT.as_millis() + 3000
+        ))
+        .unwrap();
+        run_tab_test(url, |show, wait_for, empty| {
+            show(false);
+            wait_for("timer", KEPT + Duration::from_secs(10));
+            assert!(empty());
+            show(true);
+            wait_for("draft", Duration::from_secs(5));
+        });
+    }
+
+    /// Use a local 70 second fragmented H.264 MP4 with one keyframe per second.
+    #[test]
+    #[ignore = "needs a local CRUST_TEST_FMP4 clip and Windows Media Foundation"]
+    fn background_video_trims_and_resumes() {
+        use base64::Engine;
+        let data = std::fs::read(std::env::var_os("CRUST_TEST_FMP4").unwrap()).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+        let html = r#"<title>start</title><video muted></video><script>
+            const video = document.querySelector('video');
+            const source = new MediaSource();
+            const bytes = Uint8Array.from(atob('DATA'), c => c.charCodeAt(0));
+            let buffer, updates = 0, hiddenOnce = false;
+            source.addEventListener('sourceopen', () => {
+                buffer = source.addSourceBuffer('video/mp4; codecs="avc1.42C00B"');
+                buffer.addEventListener('updateend', () => {
+                    if (++updates === 1) {
+                        source.duration = 70;
+                        video.currentTime = 30;
+                    }
+                });
+                buffer.appendBuffer(bytes);
+            });
+            video.src = URL.createObjectURL(source);
+            setInterval(() => {
+                if (!buffer || !buffer.buffered.length) return;
+                const start = buffer.buffered.start(0), end = buffer.buffered.end(0);
+                if (!hiddenOnce && !document.hidden && video.readyState >= 2 && !video.seeking &&
+                    video.currentTime >= 29 && start < 1 && end > 65) document.title = 'ready';
+                if (document.hidden && start >= 18 && start < 30 && end >= 44 && end < 47 && updates === 1) {
+                    hiddenOnce = true;
+                    document.title = 'trimmed';
+                }
+                if (hiddenOnce && !document.hidden && video.currentTime > 31 && updates === 2 && end > 65)
+                    document.title = 'resumed';
+            }, 200);
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && hiddenOnce) {
+                    buffer.appendWindowStart = 45;
+                    buffer.appendBuffer(bytes);
+                    video.play();
+                }
+            });
+        </script>"#.replace("DATA", &encoded);
+        let url = Url::parse(&format!("data:text/html,{html}")).unwrap();
+        run_tab_test(url, |show, wait_for, _| {
+            show(true);
+            wait_for("ready", Duration::from_secs(15));
+            show(false);
+            wait_for("trimmed", Duration::from_secs(8));
+            show(true);
+            wait_for("resumed", Duration::from_secs(8));
+        });
+    }
+
+    fn run_tab_test(
+        url: Url,
+        check: impl FnOnce(&dyn Fn(bool), &mut dyn FnMut(&str, Duration), &dyn Fn() -> bool),
+    ) {
         use crate::{
             downloads::Downloads,
             net::Net,
@@ -1201,20 +1289,6 @@ mod tests {
             tab: 1,
             turn: 1,
         };
-        let url = Url::parse(&format!(
-            "data:text/html,<title>ready</title><input id='field'><script>
-            const field = document.getElementById('field');
-            document.addEventListener('visibilitychange', () => {{
-                if (document.hidden) {{
-                    field.value = 'draft';
-                    setTimeout(() => document.title = 'timer', {});
-                }} else {{
-                    setTimeout(() => document.title = field.value, 0);
-                }}
-            }});</script>",
-            KEPT.as_millis() + 3000
-        ))
-        .unwrap();
         let loaded = rt.block_on(load(Request::get(url), None, around));
         assert!(loaded.worked);
         let remote = &loaded.remote;
@@ -1236,10 +1310,8 @@ mod tests {
             panic!("page failed to report {wanted}");
         };
         remote.set_memory_saver(true);
-        show(false);
-        wait_for("timer", KEPT + Duration::from_secs(10));
-        assert!(lock(&remote.shared.picture).parts.is_empty());
-        show(true);
-        wait_for("draft", Duration::from_secs(5));
+        check(&show, &mut wait_for, &|| {
+            lock(&remote.shared.picture).parts.is_empty()
+        });
     }
 }

@@ -787,6 +787,10 @@ impl Page {
         self.say(json!({ "shown": shown }));
     }
 
+    pub fn set_compact_video(&mut self, compact: bool) {
+        self.say(json!({ "compactVideo": compact }));
+    }
+
     fn send(&mut self, order: Order) {
         match &mut self.held {
             Some(held) => held.push(order),

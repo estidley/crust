@@ -34,12 +34,13 @@
     // meanwhile. Pages can't know about that, so what they want has to wait. Tasks give null if
     // it's too early for them.
     const attempt = (inside, task) => {
-        const went = inside.queue.length ? null : task();
+        const went = inside.trimming || inside.queue.length ? null : task();
         if (went === null) inside.queue.push(task);
         return went;
     };
     /** Does what had to wait, as far as that's possible now. */
     const catchUp = (inside) => {
+        if (inside.trimming) return;
         while (inside.queue.length) {
             const went = inside.queue[0]();
             if (went === null) return;
@@ -281,10 +282,71 @@
             if (films.get(element)?.source === source) fire(element, "progress");
         }, 350);
     };
+    // A hidden player still needs its current keyframe and audio. Only remove the
+    // distant future once per visit to the background, to avoid a refill loop.
+    let backgroundVisit = 0;
+    const trimFilm = (element) => {
+        if (!compactVideo || element?.localName !== "video") return;
+        const known = films.get(element);
+        if (!known?.source || known.fresh || known.loading) return;
+        const source = within(known.source);
+        if (source.state !== "open" || source.live || source.lasts !== null) return;
+        const at = look(element, "currentTime");
+        if (!Number.isFinite(at) || at < 0 || look(element, "seeking") || look(element, "readyState") < 2) return;
+        const paused = !known.wants && look(element, "paused");
+        const duration = look(element, "duration");
+        if (!Number.isFinite(duration) || duration <= at) return;
+        for (const buffer of source.buffers) {
+            const mine = within(buffer);
+            if (mine.updating || mine.stopped || mine.trimming || mine.queue.length) continue;
+            if (mine.visit !== backgroundVisit) {
+                mine.visit = backgroundVisit;
+                mine.nextTrim = 0;
+                mine.cutAhead = false;
+            }
+            if (at < mine.nextTrim && (!paused || mine.cutAhead)) continue;
+            if (film.fill(mine.handle, "busy")) continue;
+            const spans = film.fill(mine.handle, "buffered");
+            let here = false;
+            for (let i = 0; i < spans.length; i += 2) {
+                if (spans[i] <= at && spans[i + 1] > at) here = true;
+            }
+            if (!here) continue;
+            if (at >= mine.nextTrim) {
+                mine.nextTrim = at + 10;
+                if (spans[0] < at - 10 && film.fill(mine.handle, "remove", 0, at - 10)) {
+                    mine.trimming = true;
+                    continue;
+                }
+            }
+            if (paused && !mine.cutAhead && spans[spans.length - 1] > at + 15) {
+                mine.cutAhead = true;
+                mine.trimming = film.fill(mine.handle, "remove", at + 15, duration) === true;
+            }
+        }
+    };
+    const compactFilms = (enabled) => {
+        compactVideo = enabled;
+        backgroundVisit++;
+        for (const [id, ref] of filmNumbers) {
+            const element = ref.deref();
+            if (!element) { filmNumbers.delete(id); continue; }
+            if (element.localName !== "video") continue;
+            const player = films.get(element)?.player;
+            if (player) film.act(player, "compact", enabled);
+            if (enabled) trimFilm(element);
+        }
+    };
     const heardPieces = heardFilm;
     heardFilm = (message) => {
         const { media, source: state, buffer: number, event } = message;
-        if (state === undefined && number === undefined) return heardPieces(message);
+        if (state === undefined && number === undefined) {
+            heardPieces(message);
+            if (compactVideo && (event === "pause" || event === "timeupdate" || event === "loadeddata" || event === "seeked")) {
+                trimFilm(filmNumbers.get(media)?.deref());
+            }
+            return;
+        }
         const element = filmNumbers.get(media)?.deref();
         const source = films.get(element)?.source;
         if (!source || (state !== undefined && message.turn !== films.get(element).turn)) return;
@@ -301,11 +363,13 @@
         if (!buffer || within(buffer).stopped || event === "abort") return;
         const mine = within(buffer);
         if (event === "updateend") {
+            mine.trimming = false;
             for (const one of inside.buffers) catchUp(within(one));
+            if (compactVideo) trimFilm(element);
             return;
         }
         // Otherwise it's Windows tidying up, which is none of the page's business.
-        if (!mine.updating || mine.queue.length) return;
+        if (mine.trimming || !mine.updating || mine.queue.length) return;
         if (event === "updatestart") return void fire(buffer, event);
         mine.updating = false;
         fire(buffer, event);

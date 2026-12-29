@@ -21,6 +21,8 @@ use windows_core::{HRESULT, Ref, Result, implement};
 const BLOCK: u64 = 256 << 10;
 /// How much is loaded before it's needed.
 const AHEAD: u64 = 16 << 20;
+/// In a background tab, keep the current block and eight more.
+const BACKGROUND_BLOCKS: u64 = 8;
 /// It's quicker to wait for this much than to ask again.
 const NEAR: u64 = 1 << 20;
 /// How many blocks are kept.
@@ -52,6 +54,10 @@ struct Place {
 #[derive(Default)]
 struct State {
     blocks: BTreeMap<u64, Vec<u8>>,
+    seekable: bool,
+    compact: bool,
+    /// The active download was ahead of the retained window. Restart on a miss.
+    parked: bool,
     /// Where the download is.
     at: u64,
     /// What was read last.
@@ -64,7 +70,29 @@ struct State {
     failures: u32,
 }
 
+impl State {
+    fn trim(&mut self) {
+        let first = self.wanted / BLOCK;
+        let last = first + BACKGROUND_BLOCKS;
+        self.blocks
+            .retain(|&number, _| (first..=last).contains(&number));
+        if self.at > (last + 1) * BLOCK && !self.parked {
+            self.run += 1;
+            self.parked = true;
+        }
+    }
+}
+
 impl Feed {
+    pub fn compact(&self, enabled: bool) {
+        let mut state = self.lock();
+        // A Content-Length alone doesn't mean discarded ranges can be fetched again.
+        state.compact = enabled && state.seekable;
+        if state.compact {
+            state.trim();
+        }
+    }
+
     /// Starts loading, and returns once the site has answered.
     pub async fn open(
         net: Arc<Net>,
@@ -100,7 +128,10 @@ impl Feed {
             kind,
             own,
             open,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                seekable: reply.status().as_u16() == 206 && headers.contains_key(CONTENT_RANGE),
+                ..State::default()
+            }),
             news: Condvar::new(),
         });
         let weak = Arc::downgrade(&feed);
@@ -148,7 +179,11 @@ impl Feed {
             return Ok(0);
         }
         let mut state = self.lock();
+        let moved = state.wanted / BLOCK != place / BLOCK;
         state.wanted = place;
+        if moved && state.compact {
+            state.trim();
+        }
         loop {
             if state.closed {
                 return Err(());
@@ -168,7 +203,8 @@ impl Feed {
                 return Err(());
             }
             let coming = (state.at..state.at + NEAR).contains(&place);
-            if state.failed || !coming {
+            if state.parked || state.failed || !coming {
+                state.parked = false;
                 let again = std::mem::take(&mut state.failed);
                 state.run += 1;
                 state.at = place / BLOCK * BLOCK;
@@ -258,7 +294,12 @@ async fn keep(feed: &Weak<Feed>, run: u64, mut chunk: Bytes) -> bool {
             if state.run != run || state.closed {
                 return false;
             }
-            if state.at < state.wanted + AHEAD {
+            let ahead = if state.compact {
+                BACKGROUND_BLOCKS * BLOCK
+            } else {
+                AHEAD
+            };
+            if state.at < state.wanted.saturating_add(ahead) {
                 while !chunk.is_empty() {
                     let (number, offset) = (state.at / BLOCK, state.at % BLOCK);
                     let part = chunk.split_to(chunk.len().min((BLOCK - offset) as usize));
@@ -266,6 +307,9 @@ async fn keep(feed: &Weak<Feed>, run: u64, mut chunk: Bytes) -> bool {
                     block.truncate(offset as usize);
                     block.extend_from_slice(&part);
                     state.at += part.len() as u64;
+                }
+                if state.compact {
+                    state.trim();
                 }
                 let wanted = state.wanted / BLOCK;
                 while state.blocks.len() > MOST_BLOCKS {
@@ -415,6 +459,38 @@ mod tests {
         assert_eq!(feed.parts(), [(0, 600_000)]);
         feed.close();
         assert!(feed.read(0, &mut into).is_err());
+    }
+
+    #[test]
+    fn background_video_keeps_the_read_position_and_a_short_tail() {
+        let feed = Feed::whole(&[7; 1024], None, true, true);
+        feed.compact(true);
+        assert!(!feed.lock().compact);
+        {
+            let mut state = feed.lock();
+            state.seekable = true;
+            state.blocks = (0..100).map(|n| (n, vec![n as u8])).collect();
+            state.wanted = BLOCK * 19 + 10;
+            state.at = BLOCK * 100;
+        }
+        feed.compact(true);
+        {
+            let mut state = feed.lock();
+            assert_eq!(
+                state.blocks.keys().copied().collect::<Vec<_>>(),
+                (19..=27).collect::<Vec<_>>()
+            );
+            assert!(state.parked);
+            assert_eq!(state.run, 1);
+            state.wanted += BLOCK;
+            state.trim();
+            assert!(!state.blocks.contains_key(&19));
+            assert_eq!(state.blocks[&20], [20]);
+        }
+        feed.compact(false);
+        assert!(!feed.lock().compact);
+        feed.close();
+        assert!(feed.parts().is_empty());
     }
 
     #[test]

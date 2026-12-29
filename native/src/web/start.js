@@ -60,6 +60,7 @@
             if (message.arrived !== undefined) return arrived(message);
             if (message.media !== undefined) return heardFilm(message);
             if (message.layout !== undefined) return lookAround();
+            if (message.compactVideo !== undefined && !worker) return compactFilms(message.compactVideo);
             if (message.shown !== undefined) return changeShown(message.shown);
             if (message.resized !== undefined) {
                 globalThis.dispatchEvent(new Event("resize"));

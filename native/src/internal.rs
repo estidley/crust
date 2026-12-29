@@ -1235,7 +1235,7 @@ fn render_settings(
               <div class="muted">Put idle tabs to sleep after 20 seconds in the background</div>
               <details style="margin-top:4px">
                 <summary>Learn about Memory Saver</summary>
-                <p class="muted">Crust releases decoded images and lets quiet tabs sleep until they have work to do. Pages stay open, so you keep your place and any text you entered. Images may take a moment to reappear. Background tasks can still run.</p>
+                <p class="muted">Crust reduces video buffering in background tabs, releases decoded images after 20 seconds and lets quiet tabs sleep until they have work to do. Seeking back may need another download. Pages stay open, so you keep your place and any text you entered. Images may take a moment to reappear. Background tasks can still run.</p>
               </details>
             </div>
             <input type="checkbox" aria-label="Memory Saver" name="memory_saver" value="1" {mem_saver}>

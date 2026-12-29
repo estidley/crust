@@ -19,6 +19,8 @@ thread_local! {
     static FRAME: Cell<u64> = const { Cell::new(0) };
     /// The pictures that have pixels at the moment.
     static DECODED: RefCell<Vec<Weak<Mutex<Pixels>>>> = const { RefCell::new(Vec::new()) };
+    /// Between frames, only a picture already off screen can expire.
+    static NEXT_EXPIRY: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 #[derive(Debug)]
@@ -107,16 +109,36 @@ impl RasterImageData {
 /// Says that a frame was painted.
 pub fn frame_painted() {
     FRAME.set(FRAME.get() + 1);
-    forget_unused_pixels();
+    sweep(Instant::now());
 }
 
 /// Frees the pixels of pictures that haven't been on the screen for a while.
 pub fn forget_unused_pixels() {
+    if let Some(deadline) = NEXT_EXPIRY.get() {
+        let now = Instant::now();
+        if now >= deadline {
+            sweep(now);
+        }
+    }
+}
+
+/// A hidden page will not paint another frame to retire its last visible images.
+/// Keep the original files so showing the page again needs no network request.
+pub fn forget_hidden_pixels() {
+    NEXT_EXPIRY.set(None);
+    for picture in DECODED.take().into_iter().filter_map(|weak| weak.upgrade()) {
+        let mut pixels = lock(&picture);
+        if matches!(*pixels, Pixels::Ready { .. }) {
+            *pixels = Pixels::Waiting;
+        }
+    }
+}
+
+fn sweep(now: Instant) {
     let current = FRAME.get();
-    let decoded = DECODED.take();
-    let mut kept: Vec<_> = decoded
-        .into_iter()
-        .filter(|picture| {
+    let mut next: Option<Instant> = None;
+    DECODED.with_borrow_mut(|decoded| {
+        decoded.retain(|picture| {
             let Some(picture) = picture.upgrade() else {
                 return false;
             };
@@ -127,14 +149,16 @@ pub fn forget_unused_pixels() {
             if *frame + 1 >= current {
                 return true;
             }
-            let keep = unused.get_or_insert_with(Instant::now).elapsed() < KEPT;
-            if !keep {
+            let expires = *unused.get_or_insert(now) + KEPT;
+            if now >= expires {
                 *pixels = Pixels::Waiting;
+                return false;
             }
-            keep
-        })
-        .collect();
-    DECODED.with_borrow_mut(|all| all.append(&mut kept));
+            next = Some(next.map_or(expires, |at| at.min(expires)));
+            true
+        });
+    });
+    NEXT_EXPIRY.set(next);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -170,6 +194,25 @@ mod tests {
         forget_unused_pixels();
         assert!(matches!(*lock(&picture.pixels), Pixels::Waiting));
         assert_eq!(picture.pixels().unwrap().data().len(), 24);
+    }
+
+    #[test]
+    fn hidden_pixels_can_be_decoded_again() {
+        let picture = picture();
+        let first = picture.pixels().unwrap();
+        frame_painted();
+        assert!(NEXT_EXPIRY.get().is_none());
+        forget_hidden_pixels();
+        assert!(matches!(*lock(&picture.pixels), Pixels::Waiting));
+        let restored = picture.pixels().unwrap();
+        assert_eq!(first.data(), restored.data());
+        assert_ne!(first.data().as_ptr(), restored.data().as_ptr());
+        frame_painted();
+        frame_painted();
+        assert!(NEXT_EXPIRY.get().is_some());
+        forget_hidden_pixels();
+        assert!(NEXT_EXPIRY.get().is_none());
+        assert!(DECODED.with_borrow(Vec::is_empty));
     }
 
     #[test]

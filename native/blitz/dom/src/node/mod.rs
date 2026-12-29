@@ -27,7 +27,7 @@ pub use element::{
 };
 pub use node::*;
 pub use parley_web::Affinity;
-pub use raster::{RasterImageData, forget_unused_pixels, frame_painted};
+pub use raster::{RasterImageData, forget_hidden_pixels, forget_unused_pixels, frame_painted};
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 pub use stylo_data::ComputedStyleRef;
 #[cfg(feature = "svg")]

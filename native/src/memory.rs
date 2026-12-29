@@ -23,6 +23,11 @@ const KEPT: usize = 64 * 1024;
 
 pub struct Memory;
 
+/// Let active tabs reuse a sleeping page thread's free lists.
+pub fn share_unused() {
+    LOCAL.with(Local::give_all);
+}
+
 /// A freed piece. Its memory holds the list it's in.
 struct Piece {
     next: *mut Piece,

@@ -811,10 +811,21 @@ impl Emitter<'_, '_> {
                 self.set(values, state, dst, kind, None);
             }
             I::Move { dst, src } => {
-                if kind == Kind::Any {
+                if kind == Kind::Any && register(dst) != register(src) {
+                    // The same array is often copied to the same temporary every iteration.
+                    // Compare the representation, not JS equality (notably +0 and -0).
+                    let old = self.load(values, register(dst));
+                    let new = self.load(values, register(src));
+                    let same = self.builder.ins().icmp(IntCC::Equal, old, new);
+                    let copy = self.builder.create_block();
+                    let done = self.builder.create_block();
+                    self.builder.ins().brif(same, done, &[], copy, &[]);
+                    self.builder.switch_to_block(copy);
                     let to = self.place(values, register(dst));
                     let from = self.place(values, register(src));
                     self.call(run::copy as *const (), &[(I64, to), (I64, from)], None);
+                    self.builder.ins().jump(done, &[]);
+                    self.builder.switch_to_block(done);
                 }
                 let value = self.current(values, register(src), kind);
                 self.set(values, state, dst, kind, value);

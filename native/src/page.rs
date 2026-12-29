@@ -3763,6 +3763,32 @@ mod tests {
     }
 
     #[test]
+    fn compiled_fills_keep_their_operands() {
+        let result = answer(
+            r#"(() => {
+                function fill(a,b) {
+                    for (let i = 0; i < 60000; i++) a[i] = 1;
+                    for (let i = 0; i < 60000; i++) b[i] = i ^ 12345;
+                }
+                const a = new Uint8Array(60000), b = new Int32Array(60000);
+                fill(a,b);
+                let bad = 0;
+                for (let i = 0; i < 60000; i++) if (a[i] !== 1 || b[i] !== (i ^ 12345)) bad++;
+                const one = {}, two = {};
+                const list = [one, one, two, two, 0, -0, NaN, '', 0n, Symbol()];
+                let previous;
+                for (let i = 0; i < 10000; i++) {
+                    const current = list[i % list.length];
+                    if (i && !Object.is(previous, list[(i - 1) % list.length])) bad++;
+                    previous = current;
+                }
+                return bad;
+            })()"#,
+        );
+        assert_eq!(result.split('"').nth(1), Some("0"), "{result}");
+    }
+
+    #[test]
     fn integer_stores_switch_receivers_and_preserve_setters() {
         let result = answer(
             r#"(() => {

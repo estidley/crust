@@ -443,8 +443,8 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       A separate page filled 2 million Uint8 entries with 1 and 2 million Int32 entries
       with i ^ 12345. After one warmup the three fills took 55/55/55 ms before and
       54/60/58 after. Both verified every element and used 111 MiB of private memory.
-      Keep this off the preview pending a repeatable gain. Check the generated code for
-      register copies and confirm which stores use the helper before more tuning.
+      A debug trace confirmed both fills emitted direct stores and a redundant array
+      copy each iteration. Skip the copy for identical bits. Three focused tests passed.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

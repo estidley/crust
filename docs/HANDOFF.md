@@ -453,6 +453,13 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       201/204 to 205/202, ray math 165/171 to 178/185, JSON 182/190 to 198/198,
       regex 146/149 to 154/163. Checksums matched. Private memory was 246 to 245 MiB.
 - [ ] Limit identical-value checks to moves used for indexed access. Identify receivers during the first liveness pass. Three focused native tests passed. *Codex, `codex/indexed-receivers`, based on the performance preview*
+      Keep this experiment separate. On Windows, faf4946 to 0826f28, the same array
+      fills took 39/38/38 to 38/37/36 ms and verified every element. First launch for
+      that page took 90 to 347 ms, private memory 110 to 153 MiB.
+      In opposite-order pairs of PAGE_06_JS_COMPUTE the checksum always matched.
+      Total was 972/975 to 1084/944 ms. Sieve 298/295 to 323/281, sort 186/183 to
+      205/186, ray math 163/168 to 179/162, JSON 182/185 to 206/176, regex 143/144 to
+      171/139. Private memory 247/247 to 246/247 MiB. No consistent improvement.
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

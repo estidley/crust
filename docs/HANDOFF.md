@@ -453,7 +453,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       201/204 to 205/202, ray math 165/171 to 178/185, JSON 182/190 to 198/198,
       regex 146/149 to 154/163. Checksums matched. Private memory was 246 to 245 MiB.
       Next, try limiting the register comparison to repeated array receivers.
-- [ ] Compare the preview with Chrome on ten live browsing tasks. *Codex, `codex/real-world-comparison`*
+- [ ] Compare the preview with Chrome on [ten live browsing tasks](../tools/compare/LIVE.md). Six targets appeared in Crust and nine in Chrome. YouTube showed the title in 11 vs 4 seconds. Both played the short clip through, but Crust stopped during the longer lesson. OpenStreetMap showed controls without streets. *Codex, `codex/real-world-comparison`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

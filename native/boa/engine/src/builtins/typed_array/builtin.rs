@@ -2283,6 +2283,10 @@ impl BuiltinTypedArray {
         // 4. Let len be TypedArrayLength(taRecord).
         let len = ta.borrow().data().array_length(buf_len);
 
+        if compare_fn.is_none() && sort_numeric(ta.borrow().data(), len, None).is_some() {
+            return Ok(this.clone());
+        }
+
         // 5. NOTE: The following closure performs a numeric comparison rather than the string comparison used in 23.1.3.30.
         // 6. Let SortCompare be a new Abstract Closure with parameters (x, y) that captures comparefn and performs the following steps when called:
         let sort_compare =
@@ -2337,6 +2341,11 @@ impl BuiltinTypedArray {
 
         // 5. Let A be ? TypedArrayCreateSameType(O, « 𝔽(len) »).
         let new_array = Self::from_kind_and_length(ta.borrow().data().kind(), len, context)?;
+
+        if compare_fn.is_none() && sort_numeric(ta.borrow().data(), len, Some(&new_array)).is_some()
+        {
+            return Ok(new_array.into());
+        }
 
         // 6. NOTE: The following closure performs a numeric comparison rather than the string comparison used in 23.1.3.34.
         // 7. Let SortCompare be a new Abstract Closure with parameters (x, y) that captures comparefn and performs the following steps when called:
@@ -3173,6 +3182,78 @@ impl BuiltinTypedArray {
 enum U64OrPositiveInfinity {
     U64(u64),
     PositiveInfinity,
+}
+
+/// With no comparator, sorting an ordinary buffer cannot run JS. Work on the
+/// validated view alone. Shared buffers still need atomic reads and writes.
+fn sort_numeric(view: &TypedArray, len: u64, copy: Option<&JsObject>) -> Option<()> {
+    let kind = view.kind();
+    #[cfg(feature = "float16")]
+    if kind == TypedArrayKind::Float16 {
+        return None;
+    }
+    let BufferObject::Buffer(buffer) = view.viewed_array_buffer() else {
+        return None;
+    };
+    let offset = view.byte_offset() as usize;
+    let size = (len * kind.element_size()) as usize;
+    let mut buffer = buffer.borrow_mut();
+    let source = buffer
+        .data_mut()
+        .bytes_mut()?
+        .get_mut(offset..offset + size)?;
+    if let Some(copy) = copy {
+        // toSorted created a fresh, full-length view of the same kind.
+        let target = copy.downcast_ref::<TypedArray>()?;
+        let BufferObject::Buffer(buffer) = target.viewed_array_buffer() else {
+            return None;
+        };
+        let mut buffer = buffer.borrow_mut();
+        let bytes = buffer.data_mut().bytes_mut()?;
+        bytes.copy_from_slice(source);
+        sort_bytes(bytes, kind);
+    } else {
+        sort_bytes(source, kind);
+    }
+    Some(())
+}
+
+fn sort_bytes(bytes: &mut [u8], kind: TypedArrayKind) {
+    // Equal integers have identical bytes, so an in-place unstable sort is
+    // indistinguishable from a stable sort. No alignment assumptions are needed.
+    fn integers<const N: usize, T: Ord>(bytes: &mut [u8], read: impl Fn([u8; N]) -> T) {
+        bytes
+            .as_chunks_mut::<N>()
+            .0
+            .sort_unstable_by_key(|x| read(*x));
+    }
+
+    // Keep NaNs in input order at the end, and put -0 before +0.
+    fn floats<const N: usize>(bytes: &mut [u8], read: impl Fn([u8; N]) -> f64) {
+        bytes.as_chunks_mut::<N>().0.sort_by(|a, b| {
+            let (a, b) = (read(*a), read(*b));
+            if a.is_nan() || b.is_nan() {
+                a.is_nan().cmp(&b.is_nan())
+            } else {
+                a.total_cmp(&b)
+            }
+        });
+    }
+
+    match kind {
+        TypedArrayKind::Int8 => integers(bytes, i8::from_ne_bytes),
+        TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => bytes.sort_unstable(),
+        TypedArrayKind::Int16 => integers(bytes, i16::from_ne_bytes),
+        TypedArrayKind::Uint16 => integers(bytes, u16::from_ne_bytes),
+        TypedArrayKind::Int32 => integers(bytes, i32::from_ne_bytes),
+        TypedArrayKind::Uint32 => integers(bytes, u32::from_ne_bytes),
+        TypedArrayKind::BigInt64 => integers(bytes, i64::from_ne_bytes),
+        TypedArrayKind::BigUint64 => integers(bytes, u64::from_ne_bytes),
+        #[cfg(feature = "float16")]
+        TypedArrayKind::Float16 => unreachable!("handled by the generic sort"),
+        TypedArrayKind::Float32 => floats(bytes, |x| f64::from(f32::from_ne_bytes(x))),
+        TypedArrayKind::Float64 => floats(bytes, f64::from_ne_bytes),
+    }
 }
 
 /// `CompareTypedArrayElements ( x, y, comparefn )`

@@ -4,7 +4,7 @@ use blitz_traits::devtools::DevtoolsProvider;
 use blitz_traits::time::Timestamp;
 use blitz_traits::{
     navigation::NavigationProvider,
-    net::{AbortSignal, NetProvider},
+    net::{AbortSignal, NetProvider, http},
     shell::{ShellProvider, Viewport},
 };
 use parley::FontContext;
@@ -29,12 +29,17 @@ pub enum StyleThreading {
     Sequential,
 }
 
+/// The embedder decides which image destinations can receive the document origin.
+pub type ImageReferrer = Arc<dyn Fn(&url::Url) -> Option<http::HeaderValue> + Send + Sync>;
+
 /// Options used when constructing a [`BaseDocument`](crate::BaseDocument)
 pub struct DocumentConfig {
     /// The initial `Viewport`
     pub viewport: Option<Viewport>,
     /// The base url which relative URLs are resolved against
     pub base_url: Option<String>,
+    /// Optional image policy bound to the navigation URL, independent of HTML base changes.
+    pub image_referrer: Option<ImageReferrer>,
     /// User Agent stylesheets, in cascade order. Defaults to `vec![UserAgentStylesheet::default_sheet()]`.
     ///
     /// The list is used as given, so replacing it removes the default sheet unless it is
@@ -82,6 +87,7 @@ impl Default for DocumentConfig {
         Self {
             viewport: None,
             base_url: None,
+            image_referrer: None,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
             net_provider: None,
             navigation_provider: None,

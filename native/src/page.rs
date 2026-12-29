@@ -274,7 +274,7 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
                 "Something on it was too much for Crust. Reload the page to try again.",
             );
             let (orders, tab, turn) = (around.orders.clone(), around.tab, around.turn);
-            let (page, facts) = build(url, &text, false, around, shell).await;
+            let (page, facts) = build(url, &text, false, None, around, shell).await;
             let title = facts.title.clone();
             let _ = orders.0.send((tab, Order::Rename { turn, title }));
             return (page, facts);
@@ -288,6 +288,7 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
                 asked,
                 &message("Blocked", "Web pages cannot open internal Crust pages."),
                 false,
+                None,
                 around,
                 shell,
             )
@@ -311,7 +312,7 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
             .canonical_url
             .and_then(|u| Url::parse(&u).ok())
             .unwrap_or(asked);
-        return build(target_url, &reply.html, true, around, shell).await;
+        return build(target_url, &reply.html, true, None, around, shell).await;
     }
     match around.net.visit(request, from).await {
         Ok(reply) => {
@@ -320,7 +321,8 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
             if url.fragment().is_none() {
                 url.set_fragment(asked.fragment());
             }
-            build(url, &as_html(&reply), true, around, shell).await
+            let referrer = image_origin(&url, &reply.headers);
+            build(url, &as_html(&reply), true, referrer, around, shell).await
         }
         Err(error) => {
             let (text, saving) = match error {
@@ -330,17 +332,50 @@ pub async fn open(start: Start, around: Surroundings, shell: Arc<PageShell>) -> 
                 }
                 error => (problem(&asked, &error), false),
             };
-            let (page, mut facts) = build(asked, &text, false, around, shell).await;
+            let (page, mut facts) = build(asked, &text, false, None, around, shell).await;
             facts.saving = saving;
             (page, facts)
         }
     }
 }
 
+// Never send paths, credentials, query strings or fragments. Keep unrelated sites
+// and insecure destinations out even if the document requests a looser policy.
+fn image_origin(page: &Url, headers: &http::HeaderMap) -> Option<blitz_dom::ImageReferrer> {
+    if page.scheme() != "https" {
+        return None;
+    }
+    for value in headers.get_all("referrer-policy") {
+        if value.to_str().ok()?.split(',').any(|part| {
+            matches!(
+                part.trim().to_ascii_lowercase().as_str(),
+                "no-referrer" | "same-origin"
+            )
+        }) {
+            return None;
+        }
+    }
+    let domain = addr::parse_domain_name(page.domain()?).ok()?;
+    if !domain.has_known_suffix() {
+        return None;
+    }
+    let root = domain.root()?.to_owned();
+    let origin =
+        http::HeaderValue::from_str(&format!("{}/", page.origin().ascii_serialization())).ok()?;
+    Some(Arc::new(move |url| {
+        if url.scheme() != "https" {
+            return None;
+        }
+        let target = addr::parse_domain_name(url.domain()?).ok()?;
+        (target.root()? == root).then(|| origin.clone())
+    }))
+}
+
 async fn build(
     url: Url,
     html: &str,
     worked: bool,
+    image_referrer: Option<blitz_dom::ImageReferrer>,
     around: Surroundings,
     shell: Arc<PageShell>,
 ) -> (Page, Facts) {
@@ -370,6 +405,13 @@ async fn build(
     static PAGE_CSS: LazyLock<UserAgentStylesheet> =
         LazyLock::new(|| UserAgentStylesheet::parse(include_str!("web/page.css")));
     let mut ua_stylesheets = vec![UserAgentStylesheet::default_sheet(), PAGE_CSS.clone()];
+    let policy = net.shields.effective_for_url(&url);
+    let block_scripts = is_web(&url) && policy.should_block_scripts();
+    if !block_scripts {
+        static SCRIPT_CSS: LazyLock<UserAgentStylesheet> =
+            LazyLock::new(|| UserAgentStylesheet::parse("noscript { display: none !important }"));
+        ua_stylesheets.push(SCRIPT_CSS.clone());
+    }
     let hiding = net.hiding_rules(&url);
     if !hiding.is_empty() {
         ua_stylesheets.push(UserAgentStylesheet::parse(&hiding));
@@ -377,6 +419,7 @@ async fn build(
     let config = DocumentConfig {
         viewport: Some(view),
         base_url: Some(url.to_string()),
+        image_referrer,
         net_provider: Some(Arc::new(parts)),
         navigation_provider: Some(Arc::new(links)),
         shell_provider: Some(shell),
@@ -388,8 +431,6 @@ async fn build(
     };
     let script = ScriptDocument::from_markup(html, config);
 
-    let policy = net.shields.effective_for_url(&url);
-    let block_scripts = is_web(&url) && policy.should_block_scripts();
     let arrivals = Arc::new(Arrivals::default());
     for ExternalScript {
         url: address,
@@ -887,6 +928,12 @@ impl Page {
     }
 
     fn grant(&mut self, wish: Wish) {
+        if let Wish::Picture { url, asks, policy } = wish {
+            let origin = self.script.inner().image_referrer(&url, &policy);
+            self.mailbox
+                .picture(&self.net, &self.url, url, asks, origin);
+            return;
+        }
         let Some(wish) = self.mailbox.handle(&self.net, &self.url, wish) else {
             return;
         };
@@ -1316,6 +1363,48 @@ mod tests {
         let errors = script.take_js_errors();
         assert!(errors.is_empty(), "{errors:?}");
         script
+    }
+
+    #[test]
+    fn image_origin_is_limited_to_secure_related_hosts() {
+        let page = Url::parse("https://me:pass@www.example.co.uk:8443/private?q=1#part").unwrap();
+        let mut headers = http::HeaderMap::new();
+        let origin = image_origin(&page, &headers).unwrap();
+        let tiles = Url::parse("https://tiles.example.co.uk/picture.png").unwrap();
+        assert_eq!(origin(&tiles).unwrap(), "https://www.example.co.uk:8443/");
+        for target in [
+            "https://unrelated.co.uk/",
+            "https://example.co.uk.other.com/",
+            "http://tiles.example.co.uk/",
+            "data:,test",
+            "https://127.0.0.1/",
+        ] {
+            assert!(origin(&Url::parse(target).unwrap()).is_none());
+        }
+        headers.insert("referrer-policy", "origin, No-Referrer".parse().unwrap());
+        assert!(image_origin(&page, &headers).is_none());
+        let document = |html| {
+            ScriptDocument::from_markup(
+                html,
+                DocumentConfig {
+                    image_referrer: Some(origin.clone()),
+                    ..Default::default()
+                },
+            )
+        };
+        let plain = document("<head><base href='https://other.com'></head><body>");
+        assert_eq!(
+            plain.inner().image_referrer(&tiles, "").unwrap(),
+            "https://www.example.co.uk:8443/"
+        );
+        assert!(
+            plain
+                .inner()
+                .image_referrer(&tiles, "same-origin")
+                .is_none()
+        );
+        let private = document("<head><meta name='Referrer' content='no-referrer'></head><body>");
+        assert!(private.inner().image_referrer(&tiles, "").is_none());
     }
 
     #[test]

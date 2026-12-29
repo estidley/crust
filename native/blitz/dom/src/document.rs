@@ -291,6 +291,7 @@ pub struct BaseDocument {
     // Config
     /// Base url for resolving linked resources (stylesheets, images, fonts, etc)
     pub(crate) url: DocumentUrl,
+    image_referrer: Option<crate::ImageReferrer>,
     // Devtool settings. Currently used to render debug overlays
     pub(crate) devtool_settings: DevtoolSettings,
     // Viewport details such as the dimensions, HiDPI scale, and zoom factor,
@@ -647,6 +648,7 @@ impl BaseDocument {
             subdocument_depth: config.subdocument_depth,
             devtool_settings: DevtoolSettings::default(),
             url: base_url,
+            image_referrer: config.image_referrer,
             nodes_to_stylesheet: BTreeMap::new(),
             shadow_roots: Vec::new(),
             stale_shadow_styles: HashSet::new(),
@@ -859,6 +861,34 @@ impl BaseDocument {
         crate::net::stamped_request(url, self.abort_signal.as_ref())
     }
 
+    /// Origin only. A stricter image or head policy can still suppress the header.
+    pub fn image_referrer(&self, url: &url::Url, policy: &str) -> Option<http::HeaderValue> {
+        let origin = self.image_referrer.as_ref()?(url)?;
+        let restricts = |value: &str| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "no-referrer" | "never" | "same-origin"
+            )
+        };
+        if restricts(policy) {
+            return None;
+        }
+        if let Some(head) = self.find_head_node() {
+            for &id in &head.children {
+                let data = &self.nodes[id].data;
+                if data.is_element_with_tag_name(&local_name!("meta"))
+                    && data
+                        .attr(local_name!("name"))
+                        .is_some_and(|s| s.eq_ignore_ascii_case("referrer"))
+                    && data.attr(local_name!("content")).is_some_and(restricts)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(origin)
+    }
+
     /// Fetch the image at `url` for `node_id`, unless it is already being fetched,
     /// in which case `node_id` is queued for it. Callers check `image_cache` first.
     pub(crate) fn fetch_image(&mut self, url: url::Url, node_id: NodeId, image_type: ImageType) {
@@ -877,6 +907,18 @@ impl BaseDocument {
         self.pending_images
             .insert(url.as_str().to_string(), vec![waiting]);
         let mut request = self.build_request(url.clone());
+        if image_type == ImageType::Image
+            && let Some(node) = self.get_node(node_id)
+            && node.data.is_element_with_tag_name(&local_name!("img"))
+            && let Some(origin) = self.image_referrer(
+                &url,
+                node.data
+                    .attr(LocalName::from("referrerpolicy"))
+                    .unwrap_or_default(),
+            )
+        {
+            request.headers.insert(http::header::REFERER, origin);
+        }
         request.headers.insert(
             http::header::ACCEPT,
             http::HeaderValue::from_static("image/*, */*;q=0.8"),

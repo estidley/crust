@@ -58,6 +58,8 @@ pub enum Wish {
     /// Load a picture that isn't on the page yet.
     Picture {
         url: Url,
+        #[serde(default)]
+        policy: String,
         /// Ask its site whether scripts may read it.
         #[serde(default)]
         asks: bool,
@@ -218,7 +220,7 @@ impl Mailbox {
                     url,
                 ));
             }
-            Wish::Picture { url, asks } => self.picture(net, page, url, asks),
+            Wish::Picture { url, asks, .. } => self.picture(net, page, url, asks, None),
             Wish::Socket { id, url, protocols } => self.socket(net, page, id, url, protocols),
             Wish::Send { id, what } => self.send(id, what),
             Wish::Worker {
@@ -289,10 +291,20 @@ impl Mailbox {
         });
     }
 
-    fn picture(&self, net: &Arc<Net>, page: &Url, url: Url, asks: bool) {
+    pub fn picture(
+        &self,
+        net: &Arc<Net>,
+        page: &Url,
+        url: Url,
+        asks: bool,
+        referer: Option<http::HeaderValue>,
+    ) {
         let (net, page, postman) = (Arc::clone(net), page.clone(), self.postman.clone());
         net.clone().start(async move {
-            let request = Request::get(url.clone());
+            let mut request = Request::get(url.clone());
+            if let Some(origin) = referer {
+                request.headers.insert(http::header::REFERER, origin);
+            }
             let origin = asks.then(|| origin_of(&page));
             let reply = net.part_for(request, Some(page.clone()), "image", origin);
             let reply = reply.await.ok().filter(|reply| {

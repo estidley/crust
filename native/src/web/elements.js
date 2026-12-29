@@ -476,7 +476,7 @@
             else if (!element.isConnected && /^(https?|data):/.test(element.src)) {
                 // The engine only loads pictures that are on the page.
                 loose.add(element);
-                tell("picture", { url: element.src, asks: asksFor(element) });
+                tell("picture", { url: element.src, asks: asksFor(element), policy: element.getAttribute("referrerpolicy") || "" });
             }
         }
     };

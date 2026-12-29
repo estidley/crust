@@ -69,6 +69,7 @@ impl BaseDocument {
         DocumentConfig {
             viewport: None,
             base_url,
+            image_referrer: None,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
             net_provider: Some(self.net_provider.clone()),
             navigation_provider: Some(Arc::new(IframeNavigationProvider {

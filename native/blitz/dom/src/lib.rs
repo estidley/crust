@@ -99,7 +99,7 @@ pub use parley_web::{full_size_kana, full_width};
 pub use blitz_traits::node_id::NodeId;
 // Re-export taffy: it is part of blitz-dom's public API (e.g. `Node::style`,
 // `Node::final_layout`)
-pub use config::{DocumentConfig, StyleThreading};
+pub use config::{DocumentConfig, ImageReferrer, StyleThreading};
 pub use document::{BaseDocument, BoundingRect, DocGuard, DocGuardMut, Document, PlainDocument};
 pub use markup5ever::{
     ExpandedName, LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName,

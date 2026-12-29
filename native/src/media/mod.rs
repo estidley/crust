@@ -208,9 +208,14 @@ pub struct State {
     shown: Option<(u32, u32)>,
     /// Scripts want frames as they are, not as they're shown.
     whole: bool,
+    /// A canvas may keep requesting frames, but one snapshot should not keep
+    /// a hidden tab copying every frame for the rest of the video.
+    canvas_until: Option<Instant>,
     /// The page hands it over in pieces.
     in_pieces: bool,
     compact: bool,
+    /// A hidden player can have advanced without transferring its latest frame.
+    refresh_frame: bool,
     pub frame: Option<Arc<Pixels>>,
     pub poster: Option<Arc<Pixels>>,
 }
@@ -606,10 +611,37 @@ impl Projector {
                 // SAFETY: a plain call. The page hears about it as an error.
                 let _ = unsafe { self.engine.SetErrorCode(broken) };
             }
+            if self.rest_hidden() {
+                continue;
+            }
             if !self.look() {
                 thread::sleep(BETWEEN_FRAMES);
             }
         }
+    }
+
+    /// Windows needs video ticks even when a player starts in the background.
+    /// Skip the GPU transfer, pixel conversion and repaint until a tab or canvas
+    /// needs the picture. The usual wait above still parks paused players.
+    fn rest_hidden(&mut self) -> bool {
+        let mut state = self.shared.lock();
+        if !state.compact
+            || state
+                .canvas_until
+                .is_some_and(|until| until > Instant::now())
+        {
+            return false;
+        }
+        state.refresh_frame = true;
+        drop(state);
+        self.easel = None;
+        self.last = -1;
+        self.step = 0;
+        self.waits = None;
+        // SAFETY: a plain question on the projector thread.
+        let _ = unsafe { self.engine.OnVideoStreamTick() };
+        thread::sleep(Duration::from_millis(16));
+        true
     }
 
     /// Waits until there may be something to do. Returns a new file, if there is one, or nothing
@@ -692,13 +724,15 @@ impl Projector {
         let Some((size, painter)) = size_of(&self.engine).zip(PAINTER.as_ref()) else {
             return false;
         };
-        let size = {
+        let (size, refresh) = {
             let state = self.shared.lock();
             let shown = state.shown.filter(|_| !state.whole);
-            shown.map_or(size, |shown| (shown.0.min(size.0), shown.1.min(size.1)))
+            let size = shown.map_or(size, |shown| (shown.0.min(size.0), shown.1.min(size.1)));
+            (size, state.refresh_frame)
         };
         let fits = self.easel.as_ref().is_some_and(|easel| easel.size == size);
-        if time < 0 || time == self.last && fits {
+        // A paused player may have no new tick on return, even after a hidden seek.
+        if !refresh && (time < 0 || time == self.last && fits) {
             self.push_if_stuck();
             return false;
         }
@@ -724,7 +758,11 @@ impl Projector {
             self.shared.frames.fetch_add(1, Ordering::Relaxed);
             self.last = time;
             (self.waits, self.pushes) = (None, 0);
-            self.shared.lock().frame = Some(Arc::new(Pixels(frame)));
+            {
+                let mut state = self.shared.lock();
+                state.frame = Some(Arc::new(Pixels(frame)));
+                state.refresh_frame = false;
+            }
             self.shared.news.notify_all();
             self.shared.redraw();
             return true;
@@ -877,6 +915,8 @@ fn act(_: &JsValue, arguments: &[JsValue], context: &mut Context) -> JsResult<Js
                 for feed in state.next.iter().chain(state.now.iter()) {
                     feed.compact(state.compact);
                 }
+                state.until = Some(Instant::now() + LINGER);
+                player.shared.news.notify_all();
                 Ok(())
             }
             // The page wants none of this anymore.
@@ -1001,10 +1041,12 @@ fn frame(_: &JsValue, arguments: &[JsValue], _: &mut Context) -> JsResult<JsValu
     let mut state = player.shared.lock();
     let full = |state: &State| {
         let frame = state.frame.as_ref();
-        frame.is_none_or(|frame| Some((frame.0.width(), frame.0.height())) == size)
+        !state.refresh_frame
+            && frame.is_none_or(|frame| Some((frame.0.width(), frame.0.height())) == size)
     };
-    if !state.whole && !full(&state) {
-        // So far, frames were only as large as the window shows them.
+    state.canvas_until = Some(Instant::now() + LINGER);
+    if state.refresh_frame || (!state.whole && !full(&state)) {
+        // Until now, frames were either hidden or only as large as the window.
         state.whole = true;
         state.until = Some(Instant::now() + LINGER);
         let news = &player.shared.news;

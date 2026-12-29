@@ -1190,6 +1190,44 @@ mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "needs a local CRUST_TEST_FMP4 clip and Windows Media Foundation"]
+    fn background_video_starts_hidden() {
+        use base64::Engine;
+        let data = std::fs::read(std::env::var_os("CRUST_TEST_FMP4").unwrap()).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+        let html = r#"<title>start</title><video muted></video><script>
+            const video = document.querySelector('video');
+            const source = new MediaSource();
+            source.addEventListener('sourceopen', () => {
+                const buffer = source.addSourceBuffer('video/mp4; codecs="avc1.42C00B"');
+                buffer.addEventListener('updateend', () => {
+                    source.duration = 70;
+                    video.play();
+                }, { once: true });
+                buffer.appendBuffer(Uint8Array.from(atob('DATA'), c => c.charCodeAt(0)));
+            });
+            const startHidden = () => {
+                if (document.hidden && !video.hasAttribute('src')) video.src = URL.createObjectURL(source);
+            };
+            document.addEventListener('visibilitychange', startHidden);
+            startHidden();
+            setInterval(() => {
+                if (video.currentTime < 1) return;
+                const count = video.getVideoPlaybackQuality().totalVideoFrames;
+                if (document.hidden && count === 0) document.title = 'started hidden';
+                if (!document.hidden && count >= 2) document.title = 'showing';
+            }, 200);
+        </script>"#.replace("DATA", &encoded);
+        let url = Url::parse(&format!("data:text/html,{html}")).unwrap();
+        run_tab_test(url, |show, wait_for, _| {
+            show(false);
+            wait_for("started hidden", Duration::from_secs(12));
+            show(true);
+            wait_for("showing", Duration::from_secs(8));
+        });
+    }
+
     /// Use a local 70 second fragmented H.264 MP4 with one keyframe per second.
     #[test]
     #[ignore = "needs a local CRUST_TEST_FMP4 clip and Windows Media Foundation"]
@@ -1201,7 +1239,8 @@ mod tests {
             const video = document.querySelector('video');
             const source = new MediaSource();
             const bytes = Uint8Array.from(atob('DATA'), c => c.charCodeAt(0));
-            let buffer, updates = 0, hiddenOnce = false;
+            let buffer, updates = 0, hiddenOnce = false, parked = null, frames = 0;
+            let snapshot = false, sampled = null;
             source.addEventListener('sourceopen', () => {
                 buffer = source.addSourceBuffer('video/mp4; codecs="avc1.42C00B"');
                 buffer.addEventListener('updateend', () => {
@@ -1222,11 +1261,32 @@ mod tests {
                     hiddenOnce = true;
                     document.title = 'trimmed';
                 }
-                if (hiddenOnce && !document.hidden && video.currentTime > 31 && updates === 2 && end > 65)
-                    document.title = 'resumed';
+                if (hiddenOnce && !document.hidden && video.currentTime > 31 && updates === 2 && end > 65) {
+                    const count = video.getVideoPlaybackQuality().totalVideoFrames;
+                    if (parked === null) document.title = 'resumed';
+                    else if (count > frames + 1) {
+                        snapshot = true;
+                        document.title = 'visible frames';
+                    }
+                }
+                if (document.hidden && updates === 2 && !video.paused) {
+                    const count = video.getVideoPlaybackQuality().totalVideoFrames;
+                    if (snapshot) {
+                        if (sampled === null) {
+                            const ctx = document.createElement('canvas').getContext('2d');
+                            ctx.drawImage(video, 0, 0);
+                            if (ctx.getImageData(1, 1, 1, 1).data[3] === 255) sampled = count;
+                        } else if (count > sampled) document.title = 'canvas frame';
+                    } else if (parked === null) {
+                        parked = video.currentTime;
+                        frames = count;
+                    } else if (video.currentTime > parked + 1 && count === frames) {
+                        document.title = 'clock only';
+                    }
+                }
             }, 200);
             document.addEventListener('visibilitychange', () => {
-                if (!document.hidden && hiddenOnce) {
+                if (!document.hidden && hiddenOnce && updates === 1) {
                     buffer.appendWindowStart = 45;
                     buffer.appendBuffer(bytes);
                     video.play();
@@ -1241,6 +1301,12 @@ mod tests {
             wait_for("trimmed", Duration::from_secs(8));
             show(true);
             wait_for("resumed", Duration::from_secs(8));
+            show(false);
+            wait_for("clock only", Duration::from_secs(8));
+            show(true);
+            wait_for("visible frames", Duration::from_secs(8));
+            show(false);
+            wait_for("canvas frame", Duration::from_secs(8));
         });
     }
 

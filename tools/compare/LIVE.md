@@ -126,3 +126,32 @@ To reproduce the ignored integration test, set CRUST_TEST_FMP4 to the absolute p
 70 second H.264 fragmented MP4 with one keyframe per second. The test used a silent blue frame
 at 160 by 90, five frames per second, baseline profile, empty_moov and frag_keyframe.
 From native run `cargo test --locked --offline -j 1 --bin crust-native -- background_video_trims_and_resumes --ignored --test-threads=1`.
+
+## Hidden frame transfers
+
+With Memory Saver on, Crust continues to ask Windows for video ticks while hidden. It skips
+copying pixels from the GPU, converting them and requesting repaints. A canvas request wakes
+frame transfers for one second after the last request. Returning to the video refreshes the frame
+and resets the cadence estimate so the hidden interval does not count as dropped frames.
+
+Two Windows integration checks passed with the local fragmented MP4 described above. Run the
+same command with the filter `background_video_` to include both. One starts playback in a
+hidden tab and verifies new frames on return. The other checks trimming, refill, switching away
+during playback, advancing media time, visible frames after return and a hidden canvas read.
+An earlier experiment that stopped video ticks entirely left a newly hidden player at zero
+seconds. That version was discarded.
+
+Single release comparison, fresh profiles, Memory Saver and media tracing enabled. Open a
+local muted 25 s fragmented H.264 video at 1280 by 720 and 30 fps in the first tab with a
+blank second tab selected. The video is a solid color. Measure process tree user and system
+CPU time from 5 to 15 seconds after launch and private memory at 15 seconds. The shared sample
+at about 11.86 seconds of playback showed 356 frame transfers before and zero afterward.
+
+|Build|CPU seconds in 10 s|Private MiB|Playback clock at shared sample|
+|---|---:|---:|---:|
+|cec5a7a|0.921875|224|11.865 s|
+|Hidden frame change|0.171875|155|11.864 s|
+
+These are single observations. The frame count measures Crust transfers, not hardware decoder
+work. The clip has no audio track. This does not establish YouTube reliability, sound quality,
+or savings across many tabs.

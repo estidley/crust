@@ -70,6 +70,34 @@ fn functions_are_compiled() {
 }
 
 #[test]
+fn compiled_conditions_preserve_truthiness_and_short_circuiting() {
+    let code = "(() => {
+        const values = [0, 1, -2, 0.125, NaN, -0, Infinity, null, undefined,
+            false, true, '', 'yes', 0n, 4n, {}, Symbol()];
+        let yes = 0, no = 0, and = 0, or = 0;
+        for (let i = 0; i < 1700; i++) {
+            const value = values[i % 17];
+            if (value) yes++;
+            if (!value) no++;
+            value && and++;
+            value || or++;
+        }
+        return [yes, no, and, or].join();
+    })()";
+    for compiled in [false, true] {
+        assert_eq!(run(code, compiled), r#""900,800,900,800""#);
+    }
+    same("(() => {
+        let sum = 0;
+        for (let i = 0; i < 1000; i++) {
+            const value = (i % 3) * -0.5;
+            if (value || null) sum += i;
+        }
+        return sum;
+    })()");
+}
+
+#[test]
 fn numbers_grow() {
     same("(() => { let x = 1; for (let i = 0; i < 3000; i++) x += x / 100; return x })()");
     same("(() => { let x = 2147480000; for (let i = 0; i < 9000; i++) x++; return x })()");

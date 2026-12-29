@@ -403,7 +403,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [ ] Work out styles only for what changed, not for the whole page.
 - [x] Run a page's scripts in the right order, and show it before all of them have run (Claude,
       `run_next_script` in `native/blitz/script/src/document.rs`).
-- [ ] Compile JavaScript conditions on unknown values in loops. *Codex, `codex/loop-conditions`*
+- [ ] Compile JavaScript conditions on unknown values in loops. Adapted the earlier loop compiler to branch directly on integer payloads. Two focused native loop tests passed. *Codex, `codex/loop-conditions`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

@@ -217,6 +217,43 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Return an integer condition. Only zero is false, so integer payloads can be used as-is.
+    fn truthy(&mut self, values: &Values, state: &State, register: u32) -> Done<Value> {
+        let kind = state.kinds[register as usize];
+        match kind {
+            Kind::Int | Kind::Whole(_) | Kind::Bool => self.current(values, register, kind).ok_or(Refused),
+            Kind::Float => {
+                let value = self.current(values, register, kind).ok_or(Refused)?;
+                let zero = self.builder.ins().f64const(0.0);
+                Ok(self.builder.ins().fcmp(FloatCC::OrderedNotEqual, value, zero))
+            }
+            Kind::Same(NULL | UNDEFINED) => Ok(self.builder.ins().iconst(I32, 0)),
+            Kind::Any if self.framed() => {
+                let bits = self.load(values, register);
+                let tag = self.builder.ins().ushr_imm_u(bits, 32);
+                let is_int = self.builder.ins().icmp_imm_s(IntCC::Equal, tag, (INT >> 32) as i64);
+                let integer = self.builder.create_block();
+                let boxed = self.builder.create_block();
+                let join = self.builder.create_block();
+                self.builder.append_block_param(join, I32);
+                self.builder.ins().brif(is_int, integer, &[], boxed, &[]);
+
+                self.builder.switch_to_block(integer);
+                let value = self.builder.ins().ireduce(I32, bits);
+                self.builder.ins().jump(join, &[value.into()]);
+
+                self.builder.switch_to_block(boxed);
+                let place = self.place(values, register);
+                let value = self.call(run::truthy as *const (), &[(I64, place)], Some(I32)).ok_or(Refused)?;
+                self.builder.ins().jump(join, &[value.into()]);
+
+                self.builder.switch_to_block(join);
+                Ok(self.builder.block_params(join)[0])
+            }
+            _ => Err(Refused),
+        }
+    }
+
     /// The value the way the interpreter stores it. Objects aren't counted.
     fn boxed(&mut self, kind: Kind, value: Option<Value>) -> Done<Value> {
         Ok(match (kind, value) {
@@ -868,8 +905,8 @@ impl Emitter<'_, '_> {
                 self.set(values, state, place, kind, Some(value));
             }
             I::LogicalNot { value: place } => {
-                let a = operand!(place);
-                let value = self.builder.ins().icmp_imm_s(IntCC::Equal, a.1, 0);
+                let truthy = self.truthy(values, state, register(place))?;
+                let value = self.builder.ins().icmp_imm_s(IntCC::Equal, truthy, 0);
                 let value = self.builder.ins().uextend(I32, value);
                 self.set(values, state, place, kind, Some(value));
             }
@@ -902,10 +939,11 @@ impl Emitter<'_, '_> {
                 self.branch(values, blocks, state, stay, next, address.as_u32())?;
                 return Ok(true);
             }
-            I::JumpIfTrue { address, value } | I::JumpIfFalse { address, value } => {
-                let (_, value) = operand!(value);
+            I::JumpIfTrue { address, value } | I::JumpIfFalse { address, value }
+            | I::LogicalAnd { address, value } | I::LogicalOr { address, value } => {
+                let value = self.truthy(values, state, register(value))?;
                 self.flush(values, pushed)?;
-                let (yes, no) = if matches!(instruction, I::JumpIfTrue { .. }) {
+                let (yes, no) = if matches!(instruction, I::JumpIfTrue { .. } | I::LogicalOr { .. }) {
                     (address.as_u32(), next)
                 } else {
                     (next, address.as_u32())

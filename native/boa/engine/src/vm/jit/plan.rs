@@ -237,6 +237,10 @@ pub(super) fn way(instruction: &Instruction, state: &State, level: u8, framed: b
     let other = if framed { Way::Step } else { Way::Leave };
     let kind = |operand: &RegisterOperand| state.kinds[register(*operand) as usize];
     let number = |kind: Kind| kind.is_int() || kind == Float || (kind == Any && level < 2);
+    let truthy = |kind: Kind| {
+        matches!(kind, Int | Whole(_) | Bool | Float | Same(super::NULL | super::UNDEFINED))
+            || (framed && kind == Any)
+    };
     let result = |ok: bool, kind: Kind| if ok { Way::Inline(kind) } else { other };
     let whole = |lhs: Kind, rhs: Kind| level == 0 && lhs != Float && rhs != Float;
     match instruction {
@@ -273,7 +277,7 @@ pub(super) fn way(instruction: &Instruction, state: &State, level: u8, framed: b
         I::Neg { value } => result(number(kind(value)), if whole(kind(value), Int) { Int } else { Float }),
         I::Pos { value } => result(number(kind(value)), if whole(kind(value), Int) { Int } else { Float }),
         I::BitNot { value } => result(number(kind(value)), Int),
-        I::LogicalNot { value } => result(matches!(kind(value), Int | Whole(_) | Bool), Bool),
+        I::LogicalNot { value } => result(truthy(kind(value)), Bool),
         I::Eq { lhs, rhs, .. }
         | I::NotEq { lhs, rhs, .. }
         | I::StrictEq { lhs, rhs, .. }
@@ -287,9 +291,8 @@ pub(super) fn way(instruction: &Instruction, state: &State, level: u8, framed: b
         | I::JumpIfNotGreaterThan { lhs, rhs, .. }
         | I::JumpIfNotGreaterThanOrEqual { lhs, rhs, .. }
         | I::JumpIfNotEqual { lhs, rhs, .. } => result(number(kind(lhs)) && number(kind(rhs)), Bool),
-        I::JumpIfTrue { value, .. } | I::JumpIfFalse { value, .. } => {
-            result(matches!(kind(value), Int | Whole(_) | Bool), Bool)
-        }
+        I::JumpIfTrue { value, .. } | I::JumpIfFalse { value, .. }
+        | I::LogicalAnd { value, .. } | I::LogicalOr { value, .. } => result(truthy(kind(value)), Bool),
         I::Jump { .. } | I::IncrementLoopIteration | I::PushFromRegister { .. } | I::Pop | I::Call { .. } => {
             Way::Inline(Any)
         }
@@ -333,7 +336,10 @@ pub(super) fn after(
             state.set(register(*dst), kind);
         }
         (way, _) => {
-            if way != Way::Step && !matches!(instruction, I::Move { .. } | I::PushFromRegister { .. }) {
+            if way != Way::Step && !matches!(instruction,
+                I::Move { .. } | I::PushFromRegister { .. } | I::LogicalNot { .. }
+                | I::JumpIfTrue { .. } | I::JumpIfFalse { .. } | I::LogicalAnd { .. } | I::LogicalOr { .. }
+            ) {
                 // Once checked, the registers it reads are known to hold numbers.
                 let reads = effects(instruction).map_or(0, |(reads, _)| reads);
                 for i in 0..state.kinds.len() as u32 {

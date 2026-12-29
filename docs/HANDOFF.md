@@ -427,6 +427,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       204 and 200 ms (197 and 203), ray math 177 and 175 ms (175 and 163). Window
       opening took 306 and 82 ms (85 and 84), private memory 288 and 246 MiB (247
       and 246). No overall memory or startup improvement established.
+- [ ] Stream ordinary records with primitive fields in JSON.stringify. Cache one shared layout per call and format numbers directly. Both native JSON tests passed. *Codex, `codex/json-records`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

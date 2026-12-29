@@ -2,6 +2,7 @@
 
 use crate::{
     Context, JsExpect, JsNativeError, JsObject, JsResult, JsStr, JsString, JsValue, js_string,
+    object::shape::{Shape, slot::SlotAttributes},
     property::{PropertyKey, PropertyNameKind},
 };
 use boa_string::JsStrVariant;
@@ -111,6 +112,26 @@ impl Text {
         self.latin1(&[b'\\', short]);
     }
 
+    /// Write a primitive after any toJSON and replacer calls.
+    fn primitive(&mut self, value: &JsValue) -> bool {
+        if let Some(text) = value.as_string() {
+            self.quoted(&text);
+        } else if value.is_null() {
+            self.latin1(b"null");
+        } else if let Some(boolean) = value.as_boolean() {
+            self.latin1(if boolean { b"true" } else { b"false" });
+        } else if let Some(number) = value.as_number() {
+            if number.is_finite() {
+                self.latin1(ryu_js::Buffer::new().format_finite(number).as_bytes());
+            } else {
+                self.latin1(b"null");
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn finish(self) -> JsString {
         match self {
             Self::Latin1(text) => JsString::from(JsStr::latin1(&text)),
@@ -123,7 +144,36 @@ const fn escape(unit: u16) -> bool {
     unit < 0x20 || unit == 0x22 || unit == 0x5c
 }
 
+/// Keep the shared shape alive while its slot indices are cached.
+struct Record {
+    shape: Shape,
+    fields: Vec<(JsString, usize)>,
+}
+
+impl Record {
+    fn new(shape: &Shape) -> Option<Self> {
+        let mut fields = Vec::new();
+        for key in shape.keys() {
+            let PropertyKey::String(name) = &key else {
+                continue;
+            };
+            let slot = shape.lookup(&key)?;
+            if slot.attributes.contains(SlotAttributes::ENUMERABLE) {
+                if slot.attributes.is_accessor_descriptor() {
+                    return None;
+                }
+                fields.push((name.clone(), slot.index as usize));
+            }
+        }
+        Some(Self {
+            shape: shape.clone(),
+            fields,
+        })
+    }
+}
+
 pub(super) struct Writer {
+    record: Option<Record>,
     pub(super) replacer: Option<JsObject>,
     /// The only properties to write, if the page named some.
     pub(super) names: Option<Vec<JsString>>,
@@ -141,6 +191,7 @@ impl Writer {
         gap: JsString,
     ) -> Self {
         Self {
+            record: None,
             replacer,
             names,
             gap,
@@ -206,9 +257,7 @@ impl Writer {
             }
         }
 
-        if let Some(text) = value.as_string() {
-            self.text.quoted(&text);
-        } else if let Some(object) = value.as_object() {
+        if let Some(object) = value.as_object() {
             if object.is_callable() {
                 return Ok(false);
             }
@@ -223,25 +272,64 @@ impl Writer {
                 self.object(&object, context)?;
             }
             self.around.remove(&object);
-        } else if value.is_null() {
-            self.text.latin1(b"null");
-        } else if let Some(boolean) = value.as_boolean() {
-            self.text.latin1(if boolean { b"true" } else { b"false" });
-        } else if let Some(number) = value.as_number() {
-            if number.is_finite() {
-                let number = value
-                    .to_string(context)
-                    .js_expect("ToString should never fail here")?;
-                self.text.string(&number);
-            } else {
-                self.text.latin1(b"null");
-            }
-        } else if value.is_bigint() {
-            return Err(big());
-        } else {
-            return Ok(false);
+            return Ok(true);
         }
-        Ok(true)
+        if value.is_bigint() {
+            return Err(big());
+        }
+        Ok(self.text.primitive(&value))
+    }
+
+    /// After toJSON, a flat ordinary object can be written without any more
+    /// calls into JS. Check every field before writing or invoking a getter.
+    fn record(&mut self, object: &JsObject) -> bool {
+        if self.replacer.is_some()
+            || self.names.is_some()
+            || !self.gap.is_empty()
+            || !object.is_ordinary()
+        {
+            return false;
+        }
+        let data = object.borrow();
+        let props = data.properties();
+        let shape = data.shape();
+        // Indexed properties are independent of the shape, even on a cache hit.
+        if !shape.is_shared() || props.index_property_keys().next().is_some() {
+            return false;
+        }
+        if self
+            .record
+            .as_ref()
+            .is_none_or(|r| r.shape.to_addr_usize() != shape.to_addr_usize())
+        {
+            self.record = Record::new(shape);
+        }
+        let Some(record) = &self.record else {
+            return false;
+        };
+        for &(_, index) in &record.fields {
+            let value = &props.storage[index];
+            if value.is_object() || value.is_bigint() {
+                return false;
+            }
+        }
+        self.text.push(b'{');
+        let mut first = true;
+        for (name, index) in &record.fields {
+            let value = &props.storage[*index];
+            if value.is_undefined() || value.is_symbol() {
+                continue;
+            }
+            if !first {
+                self.text.push(b',');
+            }
+            first = false;
+            self.text.quoted(name);
+            self.text.push(b':');
+            self.text.primitive(value);
+        }
+        self.text.push(b'}');
+        true
     }
 
     /// A new line for what is inside `levels` objects.
@@ -257,6 +345,9 @@ impl Writer {
     /// `25.5.2.4 SerializeJSONObject ( state, value )`
     fn object(&mut self, object: &JsObject, context: &mut Context) -> JsResult<()> {
         let level = self.around.len();
+        if self.record(object) {
+            return Ok(());
+        }
         let names = if let Some(names) = &self.names {
             names.clone()
         } else {

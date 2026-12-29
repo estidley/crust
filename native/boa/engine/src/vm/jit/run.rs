@@ -4,7 +4,7 @@ use super::{Jit, THROWN, plan};
 use crate::{
     Context, JsObject, JsResult, JsValue,
     builtins::{
-        Array, Number,
+        Array, Math, Number,
         array::fast,
         number::f64_to_int32,
         typed_array::{element_at, set_number_at},
@@ -437,6 +437,38 @@ fn stopped(context: &mut Context, record: CompletionRecord) -> u64 {
         jit.record = Some(record);
     }
     0
+}
+
+/// Try a non-throwing numeric call with the argument still in a machine register.
+/// A miss leaves both the receiver and callee on the stack for a normal call.
+pub(super) extern "C" fn unary_math(context: &mut Context, x: f64) -> u64 {
+    let Some(function) = context.vm.stack.stack.last()
+        .and_then(JsValue::object_ref)
+        .and_then(|object| object.downcast_ref::<NativeFunctionObject>()?.plain(context))
+    else {
+        return super::UNDEFINED;
+    };
+    let is = |builtin: NativeFunctionPointer| std::ptr::fn_addr_eq(function, builtin);
+    let result = if is(Math::sqrt) {
+        x.sqrt()
+    } else if is(Math::abs) {
+        x.abs()
+    } else if is(Math::floor) {
+        x.floor()
+    } else if is(Math::ceil) {
+        x.ceil()
+    } else if is(Math::trunc) {
+        x.trunc()
+    } else if is(Math::sin) {
+        x.sin()
+    } else if is(Math::cos) {
+        x.cos()
+    } else {
+        return super::UNDEFINED;
+    };
+    let stack = &mut context.vm.stack.stack;
+    stack.truncate(stack.len() - 2);
+    bits(JsValue::from(result))
 }
 
 /// Calls a builtin function the short way. Returns `None` for any other function.

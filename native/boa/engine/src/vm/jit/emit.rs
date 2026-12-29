@@ -1084,7 +1084,30 @@ impl Emitter<'_, '_> {
             }
             I::Call { argument_count } => {
                 if self.framed() {
-                    self.step(values, state, pushed, pc, instruction)?;
+                    if u32::from(argument_count) == 1
+                        && let [Pushed::Known(kind, Some(value))] = pushed[..]
+                        && (kind.is_int() || kind == Kind::Float)
+                    {
+                        let x = self.float((kind, value));
+                        let args = [(I64, values.context), (F64, x)];
+                        let result = self.call(run::unary_math as *const (), &args, Some(I64)).ok_or(Refused)?;
+                        let miss = self.builder.ins().icmp_imm_s(IntCC::Equal, result, UNDEFINED as i64);
+                        let normal = self.builder.create_block();
+                        let done = self.builder.create_block();
+                        self.builder.append_block_param(done, I64);
+                        self.builder.ins().brif(miss, normal, &[], done, &[result.into()]);
+
+                        // Only the normal call may move the stack or spill registers.
+                        // Keep the pre-call register state valid on both paths.
+                        self.builder.switch_to_block(normal);
+                        self.step(values, &mut state.clone(), pushed, pc, instruction)?;
+                        let result = self.pop(values, pushed)?;
+                        self.builder.ins().jump(done, &[result.into()]);
+                        self.builder.switch_to_block(done);
+                        pushed.push(Pushed::Returned(self.builder.block_params(done)[0]));
+                    } else {
+                        self.step(values, state, pushed, pc, instruction)?;
+                    }
                 } else {
                     let count = u32::from(argument_count) as usize;
                     self.call_function(values, state, pushed, pc, count)?;

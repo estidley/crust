@@ -453,7 +453,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
       201/204 to 205/202, ray math 165/171 to 178/185, JSON 182/190 to 198/198,
       regex 146/149 to 154/163. Checksums matched. Private memory was 246 to 245 MiB.
       Next, try limiting the register comparison to repeated array receivers.
-- [ ] Pass numeric arguments directly to unary Math builtins in compiled loops. *Codex, `codex/unary-math`, based on the performance preview*
+- [ ] Pass numeric arguments directly to unary Math builtins in compiled loops. Check the actual builtin before handling sqrt, abs, ceil, floor, trunc, sin and cos. Three native tests passed including replacement, exceptions and signed zero. *Codex, `codex/unary-math`, based on the performance preview*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

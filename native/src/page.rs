@@ -1503,6 +1503,46 @@ mod tests {
     }
 
     #[test]
+    fn compiled_math_calls_follow_replacements_and_keep_signed_zero() {
+        let result = answer(
+            r#"(() => {
+                const root = Math.sqrt;
+                let wrong = 0, calls = 0, caught = 0;
+                try {
+                    for (let i = 0; i < 20000; i++) {
+                        if (i === 12000) Math.sqrt = function(x) {
+                            calls++;
+                            if (this !== Math) wrong++;
+                            if (x === 13000) throw 'sentinel';
+                            return {x};
+                        };
+                        if (i === 15000) Math.sqrt = root;
+                        try {
+                            const v = Math.sqrt(i + 0);
+                            if (i >= 12000 && i < 15000) {
+                                if (v.x !== i) wrong++;
+                            } else if (v !== root(i)) wrong++;
+                        } catch (e) {
+                            if (e !== 'sentinel' || i !== 13000) wrong++;
+                            caught++;
+                        }
+                    }
+                } finally { Math.sqrt = root; }
+                for (let i = 0; i < 12000; i++) {
+                    const x = (i % 2) * -0.25;
+                    if (1 / Math.ceil(x) !== -Infinity || 1 / Math.trunc(x) !== -Infinity) wrong++;
+                    if (!Object.is(Math.floor(x), i % 2 ? -1 : -0)) wrong++;
+                    if (Math.abs(x) !== (i % 2) / 4) wrong++;
+                    if (!Object.is(Math.sin(x * 0), -0) || Math.cos(x * 0) !== 1) wrong++;
+                    if (!Object.is(Math.sqrt(x), i % 2 ? NaN : -0)) wrong++;
+                }
+                return [wrong, calls, caught].join();
+            })()"#,
+        );
+        assert_eq!(result.split('"').nth(1), Some("0,3000,1"), "{result}");
+    }
+
+    #[test]
     fn loop_conditions_keep_operands_and_skip_side_effects() {
         let result = answer(
             r#"(() => {

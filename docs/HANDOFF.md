@@ -459,6 +459,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [ ] Release discarded syntax trees gradually on continuously busy pages and workers. Two focused tests passed. One YouTube pair averaged 1,353 vs 1,062 MiB over four playback samples. See tools/compare/LIVE.md for limits. *Codex, `codex/busy-script-cleanup`*
 - [ ] Trim background video immediately with Memory Saver. Range feeds retain the current 256 KiB block and eight ahead. Open finite MediaSource video keeps a keyframe margin behind and trims excess ahead once while paused. Four focused checks passed, including a local Windows tab switch and refill. Live YouTube and many-tab savings remain unverified. See tools/compare/LIVE.md. *Codex, `codex/background-video`*
 - [ ] Skip hidden video frame transfers while keeping Windows media ticks and allowing canvas requests. Two Windows tab tests passed. One local hidden 720p pair used 0.922 vs 0.172 CPU seconds in ten seconds. See tools/compare/LIVE.md. *Codex, `codex/hidden-video-frames`*
+- [ ] Verify the hidden video path on a live video tab and measure the return to playback. *Codex, `codex/live-video-switch`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).

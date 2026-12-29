@@ -615,7 +615,13 @@ about 4 seconds in which nothing waits for the network. What to try, most promis
   YouTube registers hundreds of names in a row. Repeated document scans took 2.7% of the
   profiled task. The branch indexes custom element IDs in shadow-including order and reuses
   them until the document changes. Three focused page tests passed in a debug build
-  together with the timer branch. The effect on YouTube startup still needs measuring.
+  together with the timer branch. In a combined release build, a local page with 250
+  sections of 19 empty spans registered 300 absent names in 1–2 ms per batch, versus
+  9–12 ms on v0.1.12. Three batches per fresh profile, two runs in opposite order,
+  with a warm-up definition and one matching element upgraded afterward. Private
+  memory at 3 seconds was 211 vs 117 MB on first launch and 119 vs 120 MB on the
+  second. Window times were 395 vs 410 ms, then 87 vs 72 ms. No consistent startup
+  or memory win. The effect on YouTube startup still needs measuring.
 - **Build with recorded use** (profile-guided optimization). The time in the interpreter is spread over many
   tiny functions, which is where it helps. `tools/pgo/raw_to_text.py` turns the profiles of Rust 1.98.1 into
   text that LLVM 23's `llvm-profdata` can read. The first recording failed: all 14 profile files were

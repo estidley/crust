@@ -403,7 +403,7 @@ today), and the first page shows as soon as in Chrome (twice as late today).
 - [ ] Work out styles only for what changed, not for the whole page.
 - [x] Run a page's scripts in the right order, and show it before all of them have run (Claude,
       `run_next_script` in `native/blitz/script/src/document.rs`).
-- [ ] Stream ordinary records with primitive fields in JSON.stringify. Cache one shared layout per call and format numbers directly. Both native JSON tests passed. *Codex, `codex/json-records`*
+- [ ] Stream ordinary records with primitive fields in JSON.stringify. Cache one shared layout per call and format numbers directly. Both native JSON tests passed. On Windows, the 120k-record section of PAGE_06_JS_COMPUTE took 271/257 ms on preview 19e8bb3 and 174/182 ms on ec18799 (two pairs in opposite order, same checksum). This includes creation, writing, parsing and sampling. *Codex, `codex/json-records`*
 - [ ] Start on scripts and styles while the page is still arriving.
 - [x] Scroll without waiting for scripts, with a scrollbar and the keys (Claude, `native/src/scroll.rs`
       and `pane.rs`).
